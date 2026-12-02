@@ -11,6 +11,14 @@ django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
 Requires stapel-core 0.100.0 (delegated tokens). Inert unless
 `AUTH_OAUTH_SERVER` is on.
 
+### Changed — contract artifacts under stapel-core 0.100.0
+
+- Contract artifacts regenerated against stapel-core 0.100.0 (core's new
+  `error.403.delegation_scope` in `docs/errors.json`, llms.txt and README
+  counts; the username `pattern` in `docs/schema*.json` now refuses the
+  reserved `shadow_<32 hex>` form); floor raised to `stapel-core>=0.100.0`.
+  No behaviour change here.
+
 ### Added — OAuth 2.1 authorization server (`stapel_auth.oauth_server`)
 
 - New extra `oauth-server` (`django-oauth-toolkit==3.4.1`, `oauthlib>=4.0.1`,
