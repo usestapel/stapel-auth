@@ -269,7 +269,7 @@ def test_resource_servers_must_be_configured_resources(settings):
     _configure(settings, {**CONFIG, "RESOURCE_SERVERS": {"rs": "https://elsewhere.example.com/api"}})
     assert _ids(_run_check()) == ["stapel_auth.E018"]
     _configure(settings, {**CONFIG, "RESOURCE_SERVERS": ["rs"]})
-    assert _ids(_run_check()) == ["stapel_auth.E018"]
+    assert _ids(_run_check()) == ["stapel_auth.E023"]
     _configure(settings, {**CONFIG, "RESOURCE_SERVERS": {"rs": CONFIG["RESOURCES"][0]}})
     assert _run_check() == []
 
@@ -452,6 +452,129 @@ def test_missing_app_is_an_error(settings, monkeypatch):
     _configure(settings, provider={})
     monkeypatch.setattr(checks, "_installed", lambda: False)
     assert _ids(_run_check()) == ["stapel_auth.E009"]
+
+
+# ------------------------------------------------------------------ types
+
+#: name -> (key, a value of the wrong type)
+WRONG_TYPES = {
+    "bool as str False": ("CIMD_ENABLED", "False"),
+    "bool as int": ("CIMD_ENABLED", 0),
+    "assertion flag as str": ("CLIENT_ID_FROM_ASSERTION", "false"),
+    "issuer path flag as str": ("ISSUER_ALLOW_PATH", "no"),
+    "lifetime as bool": ("ACCESS_TOKEN_LIFETIME_SECONDS", True),
+    "lifetime as str": ("ACCESS_TOKEN_LIFETIME_SECONDS", "3600"),
+    "lifetime as float": ("REFRESH_TOKEN_IDLE_SECONDS", 86400.0),
+    "hosts as one str": ("CIMD_ALLOWED_HOSTS", "clients.example.com"),
+    "hosts holding an int": ("CIMD_ALLOWED_HOSTS", ["clients.example.com", 1]),
+    "resources as one str": ("RESOURCES", "https://mcp.example.com/mcp"),
+    "scopes as a list": ("SCOPES", ["read"]),
+    "scope description not a str": ("SCOPES", {"read": 1}),
+    "default scopes as one str": ("DEFAULT_SCOPES", "read"),
+    "default resource not a str": ("DEFAULT_RESOURCE", 1),
+    "resource servers as a list": ("RESOURCE_SERVERS", [("rs", "https://mcp.example.com/mcp")]),
+    "issuer as bytes": ("ISSUER", b"https://auth.example.com"),
+    "policy neither path nor callable": ("PRINCIPAL_POLICY", 1),
+}
+
+
+def test_defaults_have_the_enforced_types():
+    from stapel_auth.oauth_server.config import CONFIG_DEFAULTS, type_problems
+
+    assert type_problems(CONFIG_DEFAULTS) == []
+
+
+@pytest.mark.parametrize("case", sorted(WRONG_TYPES))
+def test_builder_never_raises_on_a_wrong_type(case):
+    """The builder runs inside a settings module: a wrong type is the boot
+    check's to report, never an exception at settings import."""
+    key, value = WRONG_TYPES[case]
+    built = build_oauth2_provider_settings({**CONFIG, key: value})
+    assert isinstance(built, dict)
+
+
+@needs_dot
+@pytest.mark.parametrize("case", sorted(WRONG_TYPES))
+def test_wrong_types_are_an_error(settings, case):
+    """A truthy string is not True: every key has one type, and anything
+    else is E023, at boot and at mount."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    from stapel_auth.urls import get_oauth_server_urls
+
+    key, value = WRONG_TYPES[case]
+    _configure(settings, {**CONFIG, key: value})
+    errors = [e for e in _run_check() if e.id == "stapel_auth.E023"]
+    assert len(errors) == 1, _run_check()
+    assert key in errors[0].msg
+    with pytest.raises(ImproperlyConfigured, match="stapel_auth.E023"):
+        get_oauth_server_urls(enabled=True)
+
+
+@needs_dot
+@pytest.mark.parametrize("value", [["ISSUER"], "https://auth.example.com", 1])
+def test_non_dict_oauth_server_is_the_closed_dict_error(settings, value):
+    _configure(settings, value)
+    assert "stapel_auth.E020" in _ids(_run_check())
+
+
+@needs_dot
+@pytest.mark.parametrize(
+    "setting,label",
+    [
+        ("OAUTH2_PROVIDER_APPLICATION_MODEL", "oauth2_provider.application"),
+        ("OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL", "oauth2_provider.accesstoken"),
+        ("OAUTH2_PROVIDER_ID_TOKEN_MODEL", "oauth2_provider.idtoken"),
+    ],
+)
+def test_lowercase_stock_model_label_is_not_a_swap(settings, setting, label):
+    """Django resolves a model name case-insensitively: the stock model
+    spelt in lower case is the stock model."""
+    _configure(settings)
+    setattr(settings, setting, label)
+    assert _run_check() == []
+
+
+@needs_dot
+def test_gate_on_without_dot_installed_as_an_app_is_e009(tmp_path):
+    """Gate on, oauth2_provider importable but not in INSTALLED_APPS: the
+    factory refuses with E009 before importing a DOT model, and the check
+    names E009 (not a RuntimeError from an early import)."""
+    script = textwrap.dedent(
+        """
+        from django.conf import settings
+        from stapel_auth._codegen_settings import settings_kwargs
+
+        kwargs = settings_kwargs()
+        kwargs["INSTALLED_APPS"] = [a for a in kwargs["INSTALLED_APPS"] if a != "oauth2_provider"]
+        kwargs["STAPEL_AUTH"] = {
+            **kwargs.get("STAPEL_AUTH", {}),
+            "AUTH_OAUTH_SERVER": True,
+            "OAUTH_SERVER": {"ISSUER": "https://auth.example.com", "RESOURCES": ["https://mcp.example.com/mcp"],
+                             "CIMD_ALLOWED_HOSTS": ["clients.example.com"]},
+        }
+        settings.configure(**kwargs)
+        import django
+        django.setup()
+
+        from django.core.exceptions import ImproperlyConfigured
+        from stapel_auth.oauth_server.checks import check_oauth_server
+        from stapel_auth.urls import get_oauth_server_urls
+
+        assert [m.id for m in check_oauth_server()] == ["stapel_auth.E009"]
+        try:
+            get_oauth_server_urls()
+        except ImproperlyConfigured as exc:
+            assert "stapel_auth.E009" in str(exc), exc
+        else:
+            raise AssertionError("the factory mounted without oauth2_provider installed")
+        print("E009-OK")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=120
+    )
+    assert "E009-OK" in result.stdout, result.stdout + result.stderr
 
 
 # --------------------------------------------------------------- gate / extra

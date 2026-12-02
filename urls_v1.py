@@ -326,7 +326,7 @@ def get_oauth_server_urls(enabled=None):
 
     Building the patterns verifies the posture (Django runs no system checks
     at WSGI/ASGI boot): ``ImproperlyConfigured`` unless AUTH_OAUTH_SERVER is
-    on and boot checks E009-E018, E020 and E022 are clean, ``enabled=True``
+    on and boot checks E009-E018, E020, E022 and E023 are clean, ``enabled=True``
     included. Mount it under a path without ``/api/`` (stapel_auth.E019), and
     never django-oauth-toolkit's own ``oauth2_provider.urls`` (E021).
     """
@@ -341,6 +341,16 @@ def get_oauth_server_urls(enabled=None):
         raise ImproperlyConfigured(
             "AUTH_OAUTH_SERVER is on but django-oauth-toolkit is not installed: "
             "pip install 'stapel-auth[oauth-server]'"
+        )
+    # The posture check first: it imports no DOT model, so a server whose
+    # oauth2_provider app is not installed is refused with E009 here rather
+    # than by a RuntimeError from importing the views.
+    from .oauth_server.checks import mount_refusal
+
+    refusal = mount_refusal()
+    if refusal:
+        raise ImproperlyConfigured(
+            "get_oauth_server_urls() refuses to mount the authorization server:\n  " + "\n  ".join(refusal)
         )
     from .oauth_server.urls import urlpatterns_for_mount
 

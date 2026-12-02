@@ -19,11 +19,15 @@
 - ``stapel_auth.E020`` — ``STAPEL_AUTH["OAUTH_SERVER"]`` holds a key this
   server does not read (a misspelt key would leave its default in force).
 - ``stapel_auth.E022`` — a django-oauth-toolkit model is swapped
-  (``OAUTH2_PROVIDER_*_MODEL``). The posture is verified against DOT's own
+  (``OAUTH2_PROVIDER_*_MODEL`` naming anything but the stock model; the
+  model name is compared case-insensitively, as Django resolves it). The posture is verified against DOT's own
   models: hashed ``token_checksum`` columns, ``token_family`` with
   ``revoke_family``, ``resource``, ``registration_source``, and their
   ``revoke``/``is_valid``. A swapped model may store plaintext or skip
   family revocation through an override no check can see, so it is refused.
+- ``stapel_auth.E023`` — an ``OAUTH_SERVER`` value has the wrong type
+  (``config.CONFIG_TYPES``: a real bool, an int that is not a bool, a list
+  or tuple of str, ...). A truthy string such as ``"False"`` is not False.
 - ``stapel_auth.E019`` — the server is mounted under a path containing
   ``/api/``, where stapel-core's ``CsrfExemptAPIMiddleware`` strips the CSRF
   cookie the consent form needs.
@@ -43,7 +47,7 @@
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 
-E009–E018, E020 and E022 are also verified when ``get_oauth_server_urls()`` builds the URL
+E009–E018, E020, E022 and E023 are also verified when ``get_oauth_server_urls()`` builds the URL
 patterns (:func:`mount_refusal`): Django runs no system checks at WSGI/ASGI
 boot, so the factory refuses to mount a server whose posture is not the
 builder's.
@@ -67,6 +71,7 @@ from .config import (
     resource_problems,
     resource_server_problems,
     scope_problems,
+    type_problems,
     unknown_key_problems,
 )
 
@@ -106,6 +111,16 @@ def _installed() -> bool:
     )
 
 
+def _is_stock_model(value, stock: str) -> bool:
+    """Whether *value* names *stock*: Django matches the app label exactly
+    and the model name case-insensitively."""
+    if not isinstance(value, str):
+        return False
+    app_label, _, model = value.partition(".")
+    stock_app, _, stock_model = stock.partition(".")
+    return app_label == stock_app and model.lower() == stock_model.lower()
+
+
 def _normalise(value):
     if isinstance(value, tuple):
         return list(value)
@@ -141,7 +156,7 @@ def settings_drift() -> list[str]:
 
 
 def posture_errors() -> list:
-    """E009–E018, E020 and E022 for a server whose gate is on. Settings only: no URLconf."""
+    """E009–E018, E020, E022 and E023 for a server whose gate is on. Settings only: no URLconf."""
     if not _installed():
         return [
             checks.Error(
@@ -219,7 +234,7 @@ def posture_errors() -> list:
 
     for setting, stock in STOCK_MODELS.items():
         value = getattr(settings, setting, stock)
-        if value != stock:
+        if not _is_stock_model(value, stock):
             errors.append(
                 checks.Error(
                     f"{setting} = {value!r}: the authorization server is verified against "
@@ -234,6 +249,14 @@ def posture_errors() -> list:
 
     for message in unknown_key_problems(auth_settings.OAUTH_SERVER):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E020"))
+    for message in type_problems(auth_settings.OAUTH_SERVER):
+        errors.append(
+            checks.Error(
+                f"STAPEL_AUTH['OAUTH_SERVER']: {message}.",
+                hint="Write True/False, not a string; a number of seconds as an int.",
+                id="stapel_auth.E023",
+            )
+        )
     return errors
 
 

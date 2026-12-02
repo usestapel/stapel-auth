@@ -185,10 +185,69 @@ def _copy(value):
     return value
 
 
-def resolve_config(config: dict | None) -> dict:
-    """``CONFIG_DEFAULTS`` overlaid with *config*; unknown keys are kept."""
+def _is_bool(value) -> bool:
+    return isinstance(value, bool)
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_str_sequence(value) -> bool:
+    return isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value)
+
+
+def _is_str_mapping(value) -> bool:
+    return isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+
+
+#: The one type each ``OAUTH_SERVER`` key accepts (stapel_auth.E023). A
+#: truthy string is not ``True``: ``"False"`` would switch a feature on.
+CONFIG_TYPES: dict = {
+    "ISSUER": ("a str", lambda v: isinstance(v, str)),
+    "ISSUER_ALLOW_PATH": ("a bool", _is_bool),
+    "RESOURCES": ("a list or tuple of str", _is_str_sequence),
+    "DEFAULT_RESOURCE": ("None or a str", lambda v: v is None or isinstance(v, str)),
+    "CIMD_ENABLED": ("a bool", _is_bool),
+    "CIMD_ALLOWED_HOSTS": ("a list or tuple of str", _is_str_sequence),
+    "SCOPES": ("a dict of str to str", _is_str_mapping),
+    "DEFAULT_SCOPES": ("None or a list or tuple of str", lambda v: v is None or _is_str_sequence(v)),
+    "ACCESS_TOKEN_LIFETIME_SECONDS": ("an int (not a bool)", _is_int),
+    "REFRESH_TOKEN_IDLE_SECONDS": ("an int (not a bool)", _is_int),
+    "RESOURCE_SERVERS": ("a dict of str to str", _is_str_mapping),
+    "PRINCIPAL_POLICY": (
+        "None, a dotted path or a callable",
+        lambda v: v is None or isinstance(v, str) or callable(v),
+    ),
+    "CLIENT_ID_FROM_ASSERTION": ("a bool", _is_bool),
+}
+
+
+def type_problems(config) -> list[str]:
+    """Keys of ``OAUTH_SERVER`` holding a value of the wrong type."""
+    if not isinstance(config, dict):
+        return []
+    problems = []
+    for key, (expected, accepts) in CONFIG_TYPES.items():
+        if key in config and not accepts(config[key]):
+            problems.append(f"{key} must be {expected}, not {type(config[key]).__name__} {config[key]!r}")
+    return problems
+
+
+def resolve_config(config) -> dict:
+    """``CONFIG_DEFAULTS`` overlaid with *config*; unknown keys are kept.
+
+    A value of the wrong type (``stapel_auth.E023``) and a *config* that is
+    not a dict (``stapel_auth.E020``) are replaced by the defaults here, so
+    nothing that reads the configuration raises on them; the boot checks and
+    the mount refusal report them.
+    """
     resolved = dict(CONFIG_DEFAULTS)
-    resolved.update(config or {})
+    if isinstance(config, dict):
+        resolved.update(config)
+    for key, (_, accepts) in CONFIG_TYPES.items():
+        if not accepts(resolved[key]):
+            resolved[key] = CONFIG_DEFAULTS[key]
     return resolved
 
 
@@ -203,9 +262,10 @@ def default_resource(config: dict) -> str | None:
 def build_oauth2_provider_settings(config: dict | None) -> dict:
     """The ``OAUTH2_PROVIDER`` dict for ``STAPEL_AUTH["OAUTH_SERVER"]``.
 
-    Pure: validation is the boot checks' job (``stapel_auth.E011``–``E014``),
-    so a bad value is reported by ``manage.py check`` instead of crashing the
-    settings import.
+    Pure and never raises: validation is the boot checks' job
+    (``stapel_auth.E011``–``E023``), so a bad value is reported by
+    ``manage.py check`` and refused at mount instead of crashing the settings
+    import. A value of the wrong type is built as that key's default.
     """
     resolved = resolve_config(config)
     scopes = dict(resolved["SCOPES"] or {})
