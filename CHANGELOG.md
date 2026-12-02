@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Contract artifacts regenerated against stapel-core 0.100.0 (core's new
+  `error.403.delegation_scope` in `docs/errors.json`, llms.txt and README
+  counts; the username `pattern` in `docs/schema*.json` now refuses the
+  reserved `shadow_<32 hex>` form); floor raised to `stapel-core>=0.100.0`.
+  No behaviour change here.
+
 ## [0.54.1] — 2026-11-20
 
 Patch. No migration. Requires stapel-core 0.99.5.

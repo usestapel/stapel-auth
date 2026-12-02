@@ -1,6 +1,6 @@
 # Errors — Русский
 
-`146` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
+`147` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
 
 | Код | Статус | Параметры | Действие | Текст |
 |---|---|---|---|---|
@@ -85,6 +85,7 @@
 | `error.401.user_not_found` | 401 | — | `reauthenticate` | Пользователь не найден |
 | `error.402.payment_required` | 402 | — | `retry` | Требуется оплата |
 | `error.403.change_requires_current` | 403 | — | `verify` | Чтобы изменить подтверждённые эл. почту или телефон, нужен код, отправленный на текущие. Воспользуйтесь процедурой смены. |
+| `error.403.delegation_scope` | 403 | — | `bug` | Делегированный доступ не распространяется на этот запрос |
 | `error.403.forbidden` | 403 | — | `retry` | У вас нет прав для выполнения этого действия |
 | `error.403.gdpr.account_closed` | 403 | — | `retry` | Эта учётная запись удаляется и больше не может использоваться. |
 | `error.403.gdpr.closure_token_scope` | 403 | — | `reauthenticate` | Эта ссылка относится к более раннему закрытию этой учётной записи. |

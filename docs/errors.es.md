@@ -1,6 +1,6 @@
 # Errors — Español
 
-`146` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
+`147` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
 
 | Código | Estado | Parámetros | Acción | Texto |
 |---|---|---|---|---|
@@ -85,6 +85,7 @@
 | `error.401.user_not_found` | 401 | — | `reauthenticate` | Usuario no encontrado |
 | `error.402.payment_required` | 402 | — | `retry` | Se requiere pago |
 | `error.403.change_requires_current` | 403 | — | `verify` | Para cambiar un correo o un teléfono verificados hace falta un código enviado al actual. Usa el flujo de cambio. |
+| `error.403.delegation_scope` | 403 | — | `bug` | El acceso delegado no cubre esta solicitud |
 | `error.403.forbidden` | 403 | — | `retry` | No tienes permiso para realizar esta acción |
 | `error.403.gdpr.account_closed` | 403 | — | `retry` | Esta cuenta se está eliminando y ya no se puede utilizar. |
 | `error.403.gdpr.closure_token_scope` | 403 | — | `reauthenticate` | Este enlace de cierre pertenece a un cierre anterior de esta cuenta. |
