@@ -773,6 +773,45 @@ def test_user_delete_blacklists_minted_tokens(server, browser, app, user, settin
     user.delete()
     assert _connections().count() == 0
     assert resource_service_status(minted, settings) == 401
+    from stapel_core.core.token_blacklist import TokenBlacklist
+    from stapel_core.django.jwt.provider import jwt_provider
+
+    jti = jwt_provider.handler.decode_token(minted, verify=False)["jti"]
+    assert TokenBlacklist().is_blacklisted(jti)
+
+
+def test_code_obtained_before_a_password_change_does_not_redeem(server, browser, app, user):
+    """A pending connection ends with the user's other connections: the code
+    the page issued before the password change is refused after it."""
+    from stapel_core.django.outbox.models import OutboxEvent
+
+    from stapel_auth.password.services import PasswordService
+
+    code, verifier = obtain_code(browser, app)
+    assert _only_connection().status == "pending"
+    PasswordService._revoke_all_sessions(user)
+    assert _only_connection().status == "ended" and _only_connection().end_reason == "revoke_all"
+    assert exchange(Client(), app, code, verifier).status_code == 400
+    # Never active: no user.connection_ended (and no created) for it.
+    assert not OutboxEvent.objects.filter(topic__in=("user.connection_ended", "user.connection_created")).exists()
+
+
+def test_a_failing_account_listener_propagates(server, browser, app, user):
+    """A listener that raises surfaces to the trigger's caller instead of
+    being swallowed with a credential left alive."""
+    from stapel_auth.sessions import services
+
+    _connect(browser, app)
+
+    def broken(event, user_id, **details):
+        raise RuntimeError("listener down")
+
+    services.register_account_listener(broken)
+    try:
+        with pytest.raises(RuntimeError, match="listener down"):
+            services.SessionService.revoke_all(user)
+    finally:
+        services._ACCOUNT_LISTENERS.remove(broken)
 
 
 def test_replay_ends_one_connection(server, browser, app, settings):

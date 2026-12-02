@@ -457,3 +457,32 @@ def test_answer_racing_sign_out_everywhere_free_running(server, user):
         outcomes["refused" if code is None else "code ended"] += 1
         _assert_no_survivor(user, app, code, verifier)
     print("answer vs sign out everywhere:", outcomes)
+
+
+def test_cap_under_concurrent_answers(server, user, settings):
+    """Two Allow answers at the cap minus one: at most one connection is
+    written (the user's row lock serialises the cap check and the write)."""
+    from stapel_auth.oauth_server.models import Connection
+
+    settings.STAPEL_AUTH = {
+        **settings.STAPEL_AUTH,
+        "OAUTH_SERVER": {**settings.STAPEL_AUTH["OAUTH_SERVER"], "CONNECTION_MAX_PER_USER": 1},
+    }
+    jar = Client()
+    sign_in_tracked(jar, user)
+    app = make_application()
+    outcomes = {}
+    for _ in range(ROUNDS):
+        Connection.objects.all().delete()
+        transactions = [_open_page(jar, app)[1] for _ in range(2)]
+        out = []
+        _together(
+            *[
+                (lambda tx=tx: out.append(jar.post("/authorize/", {"transaction": tx, "action": "allow"}).status_code))
+                for tx in transactions
+            ]
+        )
+        key = tuple(sorted(out))
+        outcomes[key] = outcomes.get(key, 0) + 1
+        assert Connection.objects.count() <= 1, Connection.objects.count()
+    print("cap race:", outcomes)
