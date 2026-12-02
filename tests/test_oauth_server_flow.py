@@ -476,60 +476,7 @@ def test_interleaved_double_refresh_is_reuse(oauth_server, signed_in, client, mo
     assert not get_access_token_model().objects.filter(token_checksum=checksum(winner["access_token"])).exists()
 
 
-@pytest.mark.django_db(transaction=True)
-def test_concurrent_double_refresh_on_postgres(oauth_server, user, monkeypatch):
-    """The same race with two real threads and real row locks (PostgreSQL only;
-    SQLite in memory gives every connection its own database)."""
-    import threading
-
-    from django.db import connection as default_connection
-    from django.test import Client
-
-    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
-
-    if default_connection.vendor != "postgresql":
-        pytest.skip("needs STAPEL_TEST_DATABASE_URL pointing at PostgreSQL")
-
-    owner = Client()
-    owner.force_login(user)
-    app = make_application()
-    first = full_flow(owner, app)
-
-    barrier = threading.Barrier(2, timeout=20)
-    original = StapelOAuth2Validator.validate_refresh_token
-
-    def both_validated(self, *args, **kwargs):
-        ok = original(self, *args, **kwargs)
-        barrier.wait()  # both requests validated before either saves
-        return ok
-
-    monkeypatch.setattr(StapelOAuth2Validator, "validate_refresh_token", both_validated)
-    results, errors = [], []
-
-    def worker():
-        from django.db import connection as thread_connection
-
-        try:
-            results.append(refresh(Client(), app, first["refresh_token"]))
-        except Exception as exc:  # noqa: BLE001 - a 500 in production
-            errors.append(repr(exc))
-        finally:
-            thread_connection.close()
-
-    threads = [threading.Thread(target=worker) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(30)
-    monkeypatch.setattr(StapelOAuth2Validator, "validate_refresh_token", original)
-
-    assert errors == []
-    statuses = sorted(r.status_code for r in results)
-    assert statuses == [200, 400], [(r.status_code, r.content) for r in results]
-    loser = next(r for r in results if r.status_code == 400)
-    assert body(loser)["error"] == "invalid_grant"
-    winner = next(r for r in results if r.status_code == 200).json()
-    assert refresh(Client(), app, winner["refresh_token"]).status_code == 400
+# The same race with real threads and row locks: test_oauth_server_race_pg.py.
 
 
 # --------------------------------------------------------------- introspection
