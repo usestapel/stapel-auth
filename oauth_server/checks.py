@@ -17,6 +17,12 @@
 - ``stapel_auth.E018`` — RESOURCE_SERVERS names a resource outside RESOURCES.
 - ``stapel_auth.E020`` — ``STAPEL_AUTH["OAUTH_SERVER"]`` holds a key this
   server does not read (a misspelt key would leave its default in force).
+- ``stapel_auth.E022`` — a django-oauth-toolkit model is swapped
+  (``OAUTH2_PROVIDER_*_MODEL``). The posture is verified against DOT's own
+  models: hashed ``token_checksum`` columns, ``token_family`` with
+  ``revoke_family``, ``resource``, ``registration_source``, and their
+  ``revoke``/``is_valid``. A swapped model may store plaintext or skip
+  family revocation through an override no check can see, so it is refused.
 - ``stapel_auth.E019`` — the server is mounted under a path containing
   ``/api/``, where stapel-core's ``CsrfExemptAPIMiddleware`` strips the CSRF
   cookie the consent form needs.
@@ -29,7 +35,7 @@
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 
-E009–E018 and E020 are also verified when ``get_oauth_server_urls()`` builds the URL
+E009–E018, E020 and E022 are also verified when ``get_oauth_server_urls()`` builds the URL
 patterns (:func:`mount_refusal`): Django runs no system checks at WSGI/ASGI
 boot, so the factory refuses to mount a server whose posture is not the
 builder's.
@@ -55,6 +61,16 @@ from .config import (
     scope_problems,
     unknown_key_problems,
 )
+
+#: Swappable django-oauth-toolkit models and their stock values (E022).
+STOCK_MODELS = {
+    "OAUTH2_PROVIDER_APPLICATION_MODEL": "oauth2_provider.Application",
+    "OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL": "oauth2_provider.AccessToken",
+    "OAUTH2_PROVIDER_REFRESH_TOKEN_MODEL": "oauth2_provider.RefreshToken",
+    "OAUTH2_PROVIDER_GRANT_MODEL": "oauth2_provider.Grant",
+    "OAUTH2_PROVIDER_ID_TOKEN_MODEL": "oauth2_provider.IDToken",
+    "OAUTH2_PROVIDER_DEVICE_GRANT_MODEL": "oauth2_provider.DeviceGrant",
+}
 
 #: Loggers that log the authorization response (code included) at DEBUG.
 CODE_LOGGERS = ("oauth2_provider",)
@@ -113,7 +129,7 @@ def settings_drift() -> list[str]:
 
 
 def posture_errors() -> list:
-    """E009–E018 and E020 for a server whose gate is on. Settings only: no URLconf."""
+    """E009–E018, E020 and E022 for a server whose gate is on. Settings only: no URLconf."""
     if not _installed():
         return [
             checks.Error(
@@ -186,6 +202,21 @@ def posture_errors() -> list:
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E017"))
     for message in resource_server_problems(config):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E018"))
+    from django.conf import settings
+
+    for setting, stock in STOCK_MODELS.items():
+        value = getattr(settings, setting, stock)
+        if value != stock:
+            errors.append(
+                checks.Error(
+                    f"{setting} = {value!r}: the authorization server is verified against "
+                    f"django-oauth-toolkit's own {stock!r} (hashed token columns, token families, "
+                    "metadata-document columns and the methods that maintain them).",
+                    hint=f"Remove {setting}; the oauth-server extra does not support swapped models.",
+                    id="stapel_auth.E022",
+                )
+            )
+
     from stapel_auth.conf import auth_settings
 
     for message in unknown_key_problems(auth_settings.OAUTH_SERVER):

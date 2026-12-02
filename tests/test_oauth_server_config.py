@@ -410,6 +410,40 @@ def test_cimd_host_accepts_exact_hostnames_punycode_included(host):
     assert host_problems({"CIMD_ALLOWED_HOSTS": [host]}) == []
 
 
+@needs_dot
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "OAUTH2_PROVIDER_APPLICATION_MODEL",
+        "OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL",
+        "OAUTH2_PROVIDER_REFRESH_TOKEN_MODEL",
+        "OAUTH2_PROVIDER_GRANT_MODEL",
+        "OAUTH2_PROVIDER_ID_TOKEN_MODEL",
+        "OAUTH2_PROVIDER_DEVICE_GRANT_MODEL",
+    ],
+)
+def test_swapped_dot_model_is_an_error(settings, setting):
+    """The posture assumes DOT's own models: hashed token columns, token
+    families, the metadata-document columns. A swapped model is refused,
+    at boot and at mount."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    from stapel_auth.urls import get_oauth_server_urls
+
+    _configure(settings)
+    default = "oauth2_provider." + setting.removeprefix("OAUTH2_PROVIDER_").removesuffix("_MODEL").title().replace("_", "")
+    default = {"oauth2_provider.IdToken": "oauth2_provider.IDToken"}.get(default, default)
+    setattr(settings, setting, default)
+    assert _run_check() == []
+
+    setattr(settings, setting, "hostapp.CustomModel")
+    errors = _run_check()
+    assert _ids(errors) == ["stapel_auth.E022"]
+    assert setting in errors[0].msg
+    with pytest.raises(ImproperlyConfigured, match="stapel_auth.E022"):
+        get_oauth_server_urls(enabled=True)
+
+
 def test_missing_app_is_an_error(settings, monkeypatch):
     from stapel_auth.oauth_server import checks
 

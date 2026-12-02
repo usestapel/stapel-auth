@@ -98,6 +98,9 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
   (the unguarded pattern builders are private). New `E021`: a
   django-oauth-toolkit view (`include("oauth2_provider.urls")`) mounted in
   `ROOT_URLCONF`, gate on or off.
+- New `E022` (also at mount time): a swapped django-oauth-toolkit model
+  (`OAUTH2_PROVIDER_{APPLICATION,ACCESS_TOKEN,REFRESH_TOKEN,GRANT,ID_TOKEN,DEVICE_GRANT}_MODEL`)
+  is refused.
 
 ## [0.54.1] — 2026-11-20
 
