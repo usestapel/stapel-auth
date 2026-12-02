@@ -282,6 +282,7 @@ TAMPERING = {
     "state": "attacker-state",
     "nonce": "attacker-nonce",
     "response_type": "token",
+    "response_mode": "fragment",
     "allow": "Authorize",
 }
 
@@ -319,11 +320,15 @@ def test_query_on_the_consent_post_has_no_effect(oauth_server, browser):
         "action": "allow",
         "csrfmiddlewaretoken": re.findall(r'name="csrfmiddlewaretoken" value="([^"]+)"', html)[0],
     }
-    hostile = "redirect_uri=https%3A%2F%2Fevil.example%2Fcallback&scope=admin&resource=" + FOREIGN_RESOURCE
+    hostile = (
+        "redirect_uri=https%3A%2F%2Fevil.example%2Fcallback&scope=admin&response_mode=fragment&resource="
+        + FOREIGN_RESOURCE
+    )
     response = browser.post("/authorize/?" + hostile, data)
     assert response.status_code == 302
     grant = _grants().get(code=query(response["Location"])["code"])
     assert (grant.redirect_uri, grant.scope, grant.resource) == (APP_REDIRECT, "read", [RESOURCE])
+    assert "#" not in response["Location"]
 
 
 def test_replayed_transaction_is_refused(oauth_server, browser):
@@ -483,6 +488,16 @@ def test_error_pages_carry_the_headers(oauth_server, browser, client):
     answer(browser, page)
     replay = answer(browser, page)
     _assert_headers(replay)
+
+
+def test_headers_do_not_depend_on_the_hosts_middleware(oauth_server, browser, settings):
+    settings.MIDDLEWARE = [
+        m for m in settings.MIDDLEWARE if not m.endswith(("XFrameOptionsMiddleware", "SecurityMiddleware"))
+    ]
+    page, _ = open_page(browser, make_application())
+    _assert_headers(page, "https://app.example.org")
+    answer(browser, page)
+    _assert_headers(answer(browser, page))
 
 
 def test_redirects_are_not_cached(oauth_server, browser):
