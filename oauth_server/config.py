@@ -92,10 +92,15 @@ CONFIG_DEFAULTS: dict = {
     # interactive sign-in must be at most this old, or the user signs in
     # again. None = never asked. Bounded to FRESH_LOGIN_BOUNDS (E017).
     "CONSENT_FRESH_LOGIN_SECONDS": 15 * 60,
+    # A client the user still holds a live grant for (an unexpired access
+    # token, a refresh token the refresh grant would accept) is exempt from
+    # CONSENT_FRESH_LOGIN_SECONDS. False = every consent asks for a fresh
+    # sign-in (whoever holds a stolen token also picks the client).
+    "CONSENT_APPROVED_BEFORE_EXEMPT": True,
     # Dotted path to ``authenticated_at(request) -> datetime | None``, the time
     # of the request's last interactive sign-in. None = the built-in signal
-    # (the creation time of the stapel-auth session the request's first-party
-    # token belongs to; ``consent.authenticated_at``).
+    # (``UserSession.authenticated_at`` of the stapel-auth session the
+    # request's first-party token belongs to; ``consent.authenticated_at``).
     "AUTHENTICATED_AT": None,
     # Dotted path to ``hook(request, context) -> dict | None``: extra template
     # context for the consent and error pages. Cannot replace the
@@ -249,6 +254,7 @@ CONFIG_TYPES: dict = {
     "READ_ONLY_SCOPES": ("a list or tuple of str", _is_str_sequence),
     "VERIFIED_CLIENT_NAMES": ("a dict of str to str", _is_str_mapping),
     "CONSENT_FRESH_LOGIN_SECONDS": ("None or an int (not a bool)", lambda v: v is None or _is_int(v)),
+    "CONSENT_APPROVED_BEFORE_EXEMPT": ("a bool", _is_bool),
     "AUTHENTICATED_AT": ("None, a dotted path or a callable", _is_hook),
     "CONSENT_CONTEXT": ("None, a dotted path or a callable", _is_hook),
 }

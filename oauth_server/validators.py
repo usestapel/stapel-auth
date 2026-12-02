@@ -49,7 +49,7 @@ from urllib.parse import urlsplit
 from django.db import IntegrityError, router, transaction
 from django.utils import timezone
 from django.utils.module_loading import import_string
-from oauth2_provider.models import get_access_token_model, get_refresh_token_model
+from oauth2_provider.models import get_access_token_model, get_refresh_token_model, refresh_token_expire_timedelta
 from oauth2_provider.oauth2_validators import OAuth2Validator
 from oauth2_provider.settings import oauth2_settings
 from oauthlib.oauth2.rfc6749 import errors
@@ -83,6 +83,23 @@ def storable_text(value) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def honoured_refresh_tokens(queryset, now=None):
+    """The rows of *queryset* (refresh tokens) the refresh grant would still
+    accept, by django-oauth-toolkit's own validation-time test
+    (``validate_refresh_token``): not revoked, still paired with an access
+    token, and, with idle expiry on (``refresh_token_expire_timedelta()``,
+    the function that test calls), that access token expired less than the
+    idle window ago. There is no absolute lifetime to apply.
+    ``tests/test_oauth_server_approved_before.py`` pins the agreement with
+    the token endpoint on both sides of the window."""
+    now = now or timezone.now()
+    queryset = queryset.filter(revoked__isnull=True, access_token__isnull=False)
+    idle = refresh_token_expire_timedelta()
+    if idle:
+        queryset = queryset.filter(access_token__expires__gt=now - idle)
+    return queryset
 
 
 def revoke_family(token_family) -> None:

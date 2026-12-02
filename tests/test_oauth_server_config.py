@@ -482,6 +482,7 @@ WRONG_TYPES = {
     "verified name not a str": ("VERIFIED_CLIENT_NAMES", {"client": 1}),
     "fresh login as str": ("CONSENT_FRESH_LOGIN_SECONDS", "900"),
     "fresh login as bool": ("CONSENT_FRESH_LOGIN_SECONDS", True),
+    "approved-before exemption as str": ("CONSENT_APPROVED_BEFORE_EXEMPT", "false"),
     "authenticated-at hook as int": ("AUTHENTICATED_AT", 1),
     "consent context hook as int": ("CONSENT_CONTEXT", 1),
 }

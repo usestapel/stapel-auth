@@ -193,6 +193,13 @@ django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
   (`login_not_required`, `csrf_exempt`), copied from every `dispatch` in the
   MRO: overriding `dispatch` had dropped them, and behind Django's
   `LoginRequiredMiddleware` the token endpoint redirected to the login page.
+- "Approved before" (the exemption from the fresh sign-in) counts only a
+  credential the server would still honour: an unexpired access token or a
+  refresh token the refresh grant would accept (unrevoked, still paired with
+  its access token, inside the idle window). An unrevoked refresh row that
+  idle expiry had already killed used to count. New
+  `OAUTH_SERVER["CONSENT_APPROVED_BEFORE_EXEMPT"]` (True) switches the
+  exemption off: every consent then asks for a fresh sign-in.
 
 ## [0.54.1] — 2026-11-20
 

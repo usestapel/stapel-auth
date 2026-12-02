@@ -80,7 +80,13 @@ from oauthlib.common import add_params_to_uri
 from . import consent
 from .checks import login_url_problem, mount_refusal
 from .config import SERVED_GRANT_TYPES, default_resource
-from .validators import principal_refusal, redirect_scheme_allowed, server_config, storable_text
+from .validators import (
+    honoured_refresh_tokens,
+    principal_refusal,
+    redirect_scheme_allowed,
+    server_config,
+    storable_text,
+)
 
 #: The serving verdict (:func:`serving_refusal`), computed once per process.
 _verdict: list[str] | None = None
@@ -357,13 +363,15 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         return list(dict.fromkeys(asked))
 
     def approved_before(self, user, application) -> bool:
-        """A live token of *user* for *application* exists."""
+        """*user* holds a credential for *application* this server would
+        still honour: an unexpired access token, or a refresh token the
+        refresh grant would accept (:func:`honoured_refresh_tokens`)."""
         now = timezone.now()
         return (
             get_access_token_model().objects.filter(user=user, application=application, expires__gt=now).exists()
-            or get_refresh_token_model()
-            .objects.filter(user=user, application=application, revoked__isnull=True)
-            .exists()
+            or honoured_refresh_tokens(
+                get_refresh_token_model().objects.filter(user=user, application=application), now
+            ).exists()
         )
 
     def sign_in_demand(self, request, prompts, application):
@@ -382,8 +390,10 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             if mark is None:
                 return self.send_to_login(request, mark=True)
             needed_after = mark
-        fresh = server_config()["CONSENT_FRESH_LOGIN_SECONDS"]
-        if fresh is not None and not self.approved_before(request.user, application):
+        config = server_config()
+        fresh = config["CONSENT_FRESH_LOGIN_SECONDS"]
+        exempt = config["CONSENT_APPROVED_BEFORE_EXEMPT"] and self.approved_before(request.user, application)
+        if fresh is not None and not exempt:
             floor = timezone.now() - timedelta(seconds=fresh)
             needed_after = max(needed_after, floor) if needed_after else floor
         if needed_after is None:
