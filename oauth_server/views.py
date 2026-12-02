@@ -153,6 +153,58 @@ class _ConsentRequired(Exception):
     """Raised instead of issuing an authorization response on a GET."""
 
 
+#: Longest ``state`` accepted (characters). RFC 6749 sets no limit; the value
+#: is stored with the transaction and echoed in the redirect.
+STATE_MAX_LENGTH = 2048
+#: Longest redirect URI or resource stored (characters); both also have to
+#: match a registered or configured value exactly.
+URI_MAX_LENGTH = 2048
+#: Longest scope name stored.
+SCOPE_MAX_LENGTH = 255
+#: RFC 7636 §4.2: a S256 challenge is 43 base64url characters; the grammar
+#: allows 43..128 unreserved characters, and the grant column is 128 wide.
+CODE_CHALLENGE = re.compile(r"[A-Za-z0-9._~-]{43,128}")
+
+
+def _fits(value, limit: int) -> bool:
+    return isinstance(value, str) and storable_text(value) and len(value) <= limit
+
+
+def state_acceptable(state) -> bool:
+    """An absent ``state``, or one that can be stored and echoed."""
+    return state is None or state == "" or _fits(state, STATE_MAX_LENGTH)
+
+
+def stored_request_problem(data: dict) -> str | None:
+    """Why a value the code issuance will write does not fit, or None.
+
+    *data* holds exactly what the transaction stores and the POST hands to
+    the code issuance; each key is bounded here, so a NUL, a lone surrogate
+    or an oversized value is refused before anything is written and before
+    a transaction is consumed.
+    """
+    if not _fits(data.get("redirect_uri"), URI_MAX_LENGTH):
+        return "redirect_uri"
+    if data.get("response_type") != "code":
+        return "response_type"
+    if not state_acceptable(data.get("state")):
+        return "state"
+    challenge = data.get("code_challenge")
+    if not isinstance(challenge, str) or not CODE_CHALLENGE.fullmatch(challenge):
+        return "code_challenge"
+    if data.get("code_challenge_method") != "S256":
+        return "code_challenge_method"
+    scopes = data.get("scopes")
+    if not isinstance(scopes, list) or not all(_fits(scope, SCOPE_MAX_LENGTH) for scope in scopes):
+        return "scopes"
+    resources = data.get("resources")
+    if resources is not None and (
+        not isinstance(resources, list) or not all(_fits(resource, URI_MAX_LENGTH) for resource in resources)
+    ):
+        return "resources"
+    return None
+
+
 #: The ``prompt`` values served. ``none`` never shows a page and never issues
 #: a code here; ``login`` asks for a new sign-in; ``consent`` is what always
 #: happens anyway. Not advertised in the metadata (OIDC is off).
@@ -222,13 +274,14 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         except OAuthToolkitError as error:
             return self.error_response(error, application=None)
         application = get_application_model().objects.get(client_id=credentials["client_id"])
+        refusal = self.unstorable_request(credentials, application, scopes)
+        if refusal is not None:
+            return refusal
         if not prompt_ok:
             return self.client_error(credentials, application, "invalid_request", "Unsupported prompt value.")
         if "none" in prompts:
             # Never silent here: consent is always an explicit answer.
             return self.client_error(credentials, application, "interaction_required")
-        if credentials.get("code_challenge_method") != "S256":
-            return self.client_error(credentials, application, "invalid_request", "PKCE with S256 is required.")
         resources = self.requested_resources(request)
         if resources is None:
             return self.client_error(credentials, application, "invalid_target")
@@ -244,8 +297,33 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             "scopes": list(scopes),
             "resources": resources,
         }
+        if stored_request_problem(data) is not None:
+            return self.client_error(credentials, application, "invalid_request")
         token = consent.open_transaction(request, application.client_id, data)
         return self.consent_page(application, data, token)
+
+    def unstorable_request(self, credentials, application, scopes):
+        """``invalid_request`` at the validated redirect when a value the
+        transaction and the grant would store does not fit (a ``state`` that
+        does not fit is not echoed); None to go on. Resources are judged
+        later, against the configured list."""
+        if credentials.get("code_challenge_method") != "S256":
+            return self.client_error(credentials, application, "invalid_request", "PKCE with S256 is required.")
+        probe = {
+            "redirect_uri": credentials.get("redirect_uri"),
+            "response_type": credentials.get("response_type"),
+            "state": credentials.get("state"),
+            "code_challenge": credentials.get("code_challenge"),
+            "code_challenge_method": credentials.get("code_challenge_method"),
+            "scopes": list(scopes),
+            "resources": None,
+        }
+        problem = stored_request_problem(probe)
+        if problem is None:
+            return None
+        if problem == "redirect_uri":
+            return self.error_page("error.invalid_request", 400)
+        return self.client_error(credentials, application, "invalid_request", f"Invalid {problem}.")
 
     def requested_resources(self, request) -> list[str] | None:
         """The RFC 8707 resources asked for (repeated ``resource``), the
@@ -344,6 +422,9 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         except OAuthToolkitError as error:
             return self.error_response(error, application=None)
         application = get_application_model().objects.get(client_id=credentials["client_id"])
+        refusal = self.unstorable_request(credentials, application, _scopes)
+        if refusal is not None:
+            return refusal
         if not prompt_ok:
             return self.client_error(credentials, application, "invalid_request", "Unsupported prompt value.")
         if "none" in prompts:
@@ -370,6 +451,9 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
                 return self.error_page("error.client_gone", 400)
             texts = consent.texts_for(request)
             return self.consent_page(application, data, token, status=400, notice=texts["decision.choose"])
+        if stored_request_problem(data) is not None:
+            consent.consume_transaction(transaction)
+            return self.error_page("error.invalid_request", 400)
         if not consent.consume_transaction(transaction):
             return self.error_page("error.expired", 400)
         application = self.current_client(transaction.client_id, data["redirect_uri"])
@@ -423,14 +507,17 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         params = [("error", error)]
         if description:
             params.append(("error_description", description))
-        if credentials.get("state"):
+        if credentials.get("state") and state_acceptable(credentials["state"]):
             params.append(("state", credentials["state"]))
         return self.redirect(add_params_to_uri(credentials["redirect_uri"], params), application)
 
     def error_response(self, error, application, **kwargs):
         redirect, response = OAuthLibMixin.error_response(self, error, **kwargs)
         if redirect:
-            return self.redirect(response["url"], application)
+            url = response["url"]
+            if not state_acceptable(self.request.GET.get("state")):
+                url = _without_param(url, "state")
+            return self.redirect(url, application)
         return self.error_page("error.invalid_request", response["error"].status_code)
 
     def redirect(self, redirect_to, application):
@@ -512,6 +599,14 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             form_origin=consent.form_action_origin(data["redirect_uri"]),
             required=(identity, decision),
         )
+
+
+def _without_param(url: str, name: str) -> str:
+    from urllib.parse import parse_qsl, urlencode, urlunsplit
+
+    parts = urlsplit(url)
+    kept = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != name]
+    return urlunsplit(parts._replace(query=urlencode(kept)))
 
 
 def _no_store(response):

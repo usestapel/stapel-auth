@@ -173,6 +173,15 @@ django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
   `SessionService.create` / `create_for_pair` take a required
   `authenticated_at=` keyword (`INTERACTIVE_NOW`, `inherit(parent)`, None) —
   a caller outside this package must now pass it.
+- Authorize: a `state` or `code_challenge` holding a NUL, a lone surrogate or
+  an oversized value was a 500 on PostgreSQL (the transaction's JSON column,
+  or the grant's `varchar(128)` after the transaction was consumed). Every
+  stored value is now bounded before anything is written: `code_challenge`
+  `[A-Za-z0-9._~-]{43,128}`, `state` 2048, `redirect_uri` and resources 2048,
+  scopes 255; a violation is `invalid_request` at the validated redirect,
+  without echoing an unacceptable `state`. The POST re-checks the stored
+  values before consuming the transaction. CI's PostgreSQL job runs a fuzz
+  over every authorize parameter.
 
 ## [0.54.1] — 2026-11-20
 

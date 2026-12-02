@@ -184,6 +184,21 @@ def answer(client, page, action="allow", **extra):
     return client.post("/authorize/", data)
 
 
+CONTINUE_TARGET = re.compile(r'<meta http-equiv="refresh" content="0;url=([^"]+)">')
+
+
+def answered_location(response) -> str:
+    """Where the answer to a consent POST sends the browser: the redirect's
+    ``Location``, or the target of the continue page."""
+    import html
+
+    if response.status_code == 302:
+        return response["Location"]
+    assert response.status_code == 200, (response.status_code, response.content[:300])
+    (target,) = CONTINUE_TARGET.findall(response.content.decode())
+    return html.unescape(target)
+
+
 def approve(client, params, *, allow=True):
     """Open the consent page for *params* and answer it. A request the GET
     refuses returns that refusal (no page, nothing to answer)."""
