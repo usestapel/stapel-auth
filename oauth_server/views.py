@@ -113,6 +113,25 @@ class ServedByPosture:
     posture: a view mounted without the factory (stapel_auth.E021) would
     otherwise run over django-oauth-toolkit's defaults."""
 
+    @classmethod
+    def as_view(cls, **initkwargs):
+        """Django copies only ``cls.dispatch.__dict__`` onto the view, and
+        this package overrides ``dispatch``: the attributes every
+        ``dispatch`` up the MRO carries (django-oauth-toolkit's
+        ``login_not_required``, ``csrf_exempt``) are copied too, the most
+        derived class winning (``tests/test_oauth_server_view_attributes.py``
+        compares them with the stock views)."""
+        view = super().as_view(**initkwargs)
+        inherited = {}
+        for klass in reversed(cls.__mro__):
+            dispatch = klass.__dict__.get("dispatch")
+            if dispatch is not None:
+                inherited.update(getattr(dispatch, "__dict__", {}))
+        for key, value in inherited.items():
+            if not key.startswith("__"):
+                view.__dict__.setdefault(key, value)
+        return view
+
     def dispatch(self, request, *args, **kwargs):
         refusal = serving_refusal()
         if refusal:

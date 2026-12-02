@@ -189,6 +189,10 @@ django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
   client callback that redirected on to another origin left the user on a
   blocked navigation with the code already delivered. A test or client that
   read `Location` from the POST answer reads the page's target instead.
+- The package's views carry their stock counterparts' view attributes again
+  (`login_not_required`, `csrf_exempt`), copied from every `dispatch` in the
+  MRO: overriding `dispatch` had dropped them, and behind Django's
+  `LoginRequiredMiddleware` the token endpoint redirected to the login page.
 
 ## [0.54.1] — 2026-11-20
 
