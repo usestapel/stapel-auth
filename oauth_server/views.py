@@ -1,13 +1,17 @@
 """Views of the authorization server.
 
-The authorize view is django-oauth-toolkit's stock view and template with
-these changes; the consent page proper is a later slice.
+The authorize view keeps django-oauth-toolkit's request validation and code
+issuance; the consent step is this package's own (:mod:`.consent`).
 
-- GET never issues an authorization response: stock DOT answers a GET with a
-  code when the application row has ``skip_authorization`` or when the
-  client's ``approval_prompt=auto`` meets a live token. Here consent is always
-  an explicit POST; the GET renders the consent page.
-- A client's ``approval_prompt`` parameter is dropped as well.
+- GET validates the request and renders the consent page; it never issues a
+  code (stock DOT does for ``skip_authorization`` rows and
+  ``approval_prompt=auto``). A client's ``approval_prompt`` is ignored.
+- The page carries an opaque transaction id; the validated request is stored
+  server-side, bound to the user and the browser session, single-use. The
+  POST answers ``allow`` or ``deny`` for that transaction only: its own query
+  and body never reach the code issuance.
+- ``prompt`` is handled here (none, login, consent); a first consent needs a
+  recent sign-in (``CONSENT_FRESH_LOGIN_SECONDS``).
 - Every redirect back to the client carries the RFC 9207 ``iss`` parameter,
   error redirects included (stock DOT adds it to successful responses only).
 - It refuses to serve under a path containing ``/api/`` (stapel_auth.E019).
@@ -44,32 +48,39 @@ from __future__ import annotations
 import base64
 import binascii
 import calendar
+import copy
 import hashlib
 import json
 import re
-from urllib.parse import unquote_plus
+from datetime import timedelta
+from urllib.parse import unquote_plus, urlsplit
 
 from django.contrib.auth.hashers import check_password, get_hasher, identify_hasher, make_password
-from django.core.exceptions import ImproperlyConfigured, PermissionDenied
+from django.core.exceptions import ImproperlyConfigured
 from django.core.signals import setting_changed
-from django.http import JsonResponse
+from django.http import HttpResponseRedirect, JsonResponse
+from django.utils import timezone
 from django.utils.crypto import constant_time_compare, get_random_string
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from oauth2_provider.compat import login_not_required
-from oauth2_provider.models import get_access_token_model, get_application_model
+from oauth2_provider.exceptions import OAuthToolkitError
+from oauth2_provider.models import get_access_token_model, get_application_model, get_refresh_token_model
 from oauth2_provider.oauth2_backends import _add_iss_to_redirect
 from oauth2_provider.settings import oauth2_settings
 from oauth2_provider.views import AuthorizationView as DotAuthorizationView
 from oauth2_provider.views import OAuthServerMetadataView as DotServerMetadataView
 from oauth2_provider.views import RevokeTokenView as DotRevokeTokenView
 from oauth2_provider.views import TokenView as DotTokenView
+from oauth2_provider.views.mixins import OAuthLibMixin
+from oauthlib.common import add_params_to_uri
 
-from .checks import mount_refusal
-from .config import SERVED_GRANT_TYPES
-from .validators import principal_refusal, server_config, storable_text
+from . import consent
+from .checks import login_url_problem, mount_refusal
+from .config import SERVED_GRANT_TYPES, default_resource
+from .validators import principal_refusal, redirect_scheme_allowed, server_config, storable_text
 
 #: The serving verdict (:func:`serving_refusal`), computed once per process.
 _verdict: list[str] | None = None
@@ -142,7 +153,43 @@ class _ConsentRequired(Exception):
     """Raised instead of issuing an authorization response on a GET."""
 
 
+#: The ``prompt`` values served. ``none`` never shows a page and never issues
+#: a code here; ``login`` asks for a new sign-in; ``consent`` is what always
+#: happens anyway. Not advertised in the metadata (OIDC is off).
+PROMPTS = frozenset({"none", "login", "consent"})
+
+
+def parse_prompt(query) -> tuple[frozenset, bool]:
+    """``(prompt values, acceptable)``. One space-delimited ``prompt``
+    parameter of known values, ``none`` alone (OIDC Core 3.1.2.1)."""
+    values = query.getlist("prompt")
+    if not values:
+        return frozenset(), True
+    if len(values) != 1:
+        return frozenset(), False
+    prompts = frozenset(value for value in values[0].split(" ") if value)
+    if prompts - PROMPTS or ("none" in prompts and len(prompts) > 1):
+        return prompts, False
+    return prompts, True
+
+
+def _clean_request(request):
+    """*request* with no query and no body: the oauthlib call that issues
+    the code reads every parameter from the stored transaction only."""
+    from django.http import QueryDict
+
+    clean = copy.copy(request)
+    clean.META = {**request.META, "QUERY_STRING": ""}
+    clean.GET = QueryDict()
+    clean.POST = QueryDict()
+    return clean
+
+
 class AuthorizationView(ServedByPosture, DotAuthorizationView):
+    """The authorize endpoint and its consent page (``consent.py``)."""
+
+    # ------------------------------------------------------------ dispatch
+
     def dispatch(self, request, *args, **kwargs):
         # stapel-core's CsrfExemptAPIMiddleware keys on this exact test.
         if "/api/" in request.path:
@@ -153,32 +200,324 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         scheme = request.META.get("HTTP_AUTHORIZATION", "").split(" ", 1)[0]
         if scheme.lower() == "bearer":
             undo_login_of_this_request(request)
-            raise PermissionDenied(
-                "The authorization endpoint takes the resource owner from the first-party cookie "
-                "identity; a bearer header is refused."
-            )
-        if request.user.is_authenticated and principal_refusal(request.user):
-            raise PermissionDenied("This account may not authorize clients.")
+            return self.error_page("error.refused", 403)
+        if request.user.is_authenticated and self.principal_refused(request.user):
+            return self.error_page("error.principal", 403)
         return super().dispatch(request, *args, **kwargs)
 
+    def principal_refused(self, user) -> bool:
+        """The built-in floor, then the host policy (``refuse_principal``,
+        ``step="consent"``, no oauthlib request)."""
+        if principal_refusal(user):
+            return True
+        validator = oauth2_settings.OAUTH2_VALIDATOR_CLASS()
+        return bool(validator.refuse_principal(user, None, step="consent"))
+
+    # ------------------------------------------------------------ GET
+
     def get(self, request, *args, **kwargs):
-        if "approval_prompt" in request.GET:
-            request.GET = request.GET.copy()
-            request.GET.pop("approval_prompt")
+        prompts, prompt_ok = parse_prompt(request.GET)
         try:
-            return super().get(request, *args, **kwargs)
-        except _ConsentRequired:
-            # DOT took its skip_authorization / auto-approval branch; the
-            # context it built is complete, render the consent page instead.
-            return self.render_to_response(self.get_context_data(**self.oauth2_data))
+            scopes, credentials = self.validate_authorization_request(request)
+        except OAuthToolkitError as error:
+            return self.error_response(error, application=None)
+        application = get_application_model().objects.get(client_id=credentials["client_id"])
+        if not prompt_ok:
+            return self.client_error(credentials, application, "invalid_request", "Unsupported prompt value.")
+        if "none" in prompts:
+            # Never silent here: consent is always an explicit answer.
+            return self.client_error(credentials, application, "interaction_required")
+        if credentials.get("code_challenge_method") != "S256":
+            return self.client_error(credentials, application, "invalid_request", "PKCE with S256 is required.")
+        resources = self.requested_resources(request)
+        if resources is None:
+            return self.client_error(credentials, application, "invalid_target")
+        demand = self.sign_in_demand(request, prompts, application)
+        if demand is not None:
+            return demand
+        data = {
+            "redirect_uri": credentials["redirect_uri"],
+            "response_type": credentials["response_type"],
+            "state": credentials.get("state"),
+            "code_challenge": credentials["code_challenge"],
+            "code_challenge_method": credentials["code_challenge_method"],
+            "scopes": list(scopes),
+            "resources": resources,
+        }
+        token = consent.open_transaction(request, application.client_id, data)
+        return self.consent_page(application, data, token)
+
+    def requested_resources(self, request) -> list[str] | None:
+        """The RFC 8707 resources asked for (repeated ``resource``), the
+        default when none; None when any is not one of RESOURCES."""
+        allowed = list(server_config()["RESOURCES"] or [])
+        asked = request.GET.getlist("resource")
+        if not asked:
+            fallback = default_resource(server_config())
+            return [fallback] if fallback in allowed else None
+        if any(resource not in allowed for resource in asked):
+            return None
+        return list(dict.fromkeys(asked))
+
+    def approved_before(self, user, application) -> bool:
+        """A live token of *user* for *application* exists."""
+        now = timezone.now()
+        return (
+            get_access_token_model().objects.filter(user=user, application=application, expires__gt=now).exists()
+            or get_refresh_token_model()
+            .objects.filter(user=user, application=application, revoked__isnull=True)
+            .exists()
+        )
+
+    def sign_in_demand(self, request, prompts, application):
+        """A response asking for a (new) sign-in, or None to go on.
+
+        ``prompt=login`` needs a sign-in after the request first arrived; the
+        first consent to a client needs one within
+        ``CONSENT_FRESH_LOGIN_SECONDS``. The first time, the user is sent to
+        ``LOGIN_URL`` with a signed mark of when that was asked; coming back
+        with the mark and still without such a sign-in is a page, never a
+        loop.
+        """
+        mark = consent.login_mark_time(request.GET.get(consent.LOGIN_MARK_PARAM))
+        needed_after = None
+        if "login" in prompts:
+            if mark is None:
+                return self.send_to_login(request, mark=True)
+            needed_after = mark
+        fresh = server_config()["CONSENT_FRESH_LOGIN_SECONDS"]
+        if fresh is not None and not self.approved_before(request.user, application):
+            floor = timezone.now() - timedelta(seconds=fresh)
+            needed_after = max(needed_after, floor) if needed_after else floor
+        if needed_after is None:
+            return None
+        signed_in = consent.authenticated_at(request)
+        if signed_in is not None and signed_in > needed_after:
+            return None
+        if mark is None:
+            return self.send_to_login(request, mark=True)
+        return self.error_page("error.reauth", 403, signin_url=self.login_location(request, mark=True))
+
+    # ------------------------------------------------------------ sign-in
+
+    def login_location(self, request, *, mark: bool, drop_login_prompt: bool = False) -> str:
+        """LOGIN_URL with ``next`` = this package's authorize path and the
+        original query (``approval_prompt`` dropped, a sign-in mark added on
+        request). Never a URL the client supplied."""
+        from django.conf import settings
+        from django.contrib.auth.views import redirect_to_login
+        from django.shortcuts import resolve_url
+        from django.urls import reverse
+
+        problem = login_url_problem()
+        if problem:
+            raise ImproperlyConfigured(f"LOGIN_URL: {problem} (stapel_auth.E025).")
+        query = request.GET.copy()
+        query.pop("approval_prompt", None)
+        query.pop(consent.LOGIN_MARK_PARAM, None)
+        if drop_login_prompt and "prompt" in query:
+            rest = [value for value in query.get("prompt", "").split(" ") if value and value != "login"]
+            if rest:
+                query["prompt"] = " ".join(rest)
+            else:
+                query.pop("prompt")
+        if mark:
+            query[consent.LOGIN_MARK_PARAM] = consent.login_mark()
+        next_url = reverse("oauth2_provider:authorize") + ("?" + query.urlencode() if query else "")
+        return redirect_to_login(next_url, resolve_url(settings.LOGIN_URL), self.get_redirect_field_name())["Location"]
+
+    def send_to_login(self, request, *, mark: bool, drop_login_prompt: bool = False):
+        response = HttpResponseRedirect(self.login_location(request, mark=mark, drop_login_prompt=drop_login_prompt))
+        return _no_store(response)
+
+    def handle_no_permission(self):
+        """A signed-out user. GET: the request is validated first (an unknown
+        client or redirect is an error page, never a redirect); then
+        ``prompt=none`` answers ``login_required`` and anything else goes to
+        LOGIN_URL. A POST without a user answers nothing."""
+        request = self.request
+        if request.method != "GET":
+            return self.error_page("error.expired", 400)
+        prompts, prompt_ok = parse_prompt(request.GET)
+        try:
+            _scopes, credentials = self.validate_authorization_request(request)
+        except OAuthToolkitError as error:
+            return self.error_response(error, application=None)
+        application = get_application_model().objects.get(client_id=credentials["client_id"])
+        if not prompt_ok:
+            return self.client_error(credentials, application, "invalid_request", "Unsupported prompt value.")
+        if "none" in prompts:
+            return self.client_error(credentials, application, "login_required")
+        # Whoever signs in now has signed in after this request: prompt=login
+        # is satisfied by that sign-in.
+        return self.send_to_login(request, mark=False, drop_login_prompt=True)
+
+    # ------------------------------------------------------------ POST
+
+    def post(self, request, *args, **kwargs):
+        token = request.POST.get(consent.TRANSACTION_FIELD)
+        transaction, problem = consent.load_transaction(request, token)
+        if transaction is None:
+            if problem == consent.FOREIGN:
+                return self.error_page("error.refused", 403)
+            return self.error_page("error.expired", 400)
+        data = transaction.request
+        action = request.POST.get(consent.ACTION_FIELD)
+        if action not in (consent.ALLOW, consent.DENY):
+            application = self.current_client(transaction.client_id, data["redirect_uri"])
+            if application is None:
+                consent.consume_transaction(transaction)
+                return self.error_page("error.client_gone", 400)
+            texts = consent.texts_for(request)
+            return self.consent_page(application, data, token, status=400, notice=texts["decision.choose"])
+        if not consent.consume_transaction(transaction):
+            return self.error_page("error.expired", 400)
+        application = self.current_client(transaction.client_id, data["redirect_uri"])
+        if application is None:
+            return self.error_page("error.client_gone", 400)
+        if action == consent.DENY:
+            return self.client_error(data, application, "access_denied")
+        if not set(data["resources"]) <= set(server_config()["RESOURCES"] or []):
+            return self.error_page("error.resource", 400)
+        credentials = {
+            "client_id": application.client_id,
+            "redirect_uri": data["redirect_uri"],
+            "response_type": data["response_type"],
+            "state": data["state"],
+            "code_challenge": data["code_challenge"],
+            "code_challenge_method": data["code_challenge_method"],
+            "resource": list(data["resources"]),
+        }
+        try:
+            uri, _headers, _body, _status = self.create_authorization_response(
+                request=_clean_request(request), scopes=" ".join(data["scopes"]), credentials=credentials, allow=True
+            )
+        except OAuthToolkitError as error:
+            return self.error_response(error, application)
+        return self.redirect(uri, application)
+
+    def current_client(self, client_id: str, redirect_uri: str):
+        """The client row, if it is still served (CIMD allowlist judged
+        again) and *redirect_uri* is still one of its redirect URIs."""
+        from oauthlib.common import Request as OAuthlibRequest
+
+        validator = oauth2_settings.OAUTH2_VALIDATOR_CLASS()
+        probe = OAuthlibRequest(oauth2_settings.OIDC_ISS_ENDPOINT or "https://issuer.invalid/")
+        application = validator._load_application(client_id, probe)
+        if application is None or not redirect_scheme_allowed(redirect_uri):
+            return None
+        if not application.redirect_uri_allowed(redirect_uri):
+            return None
+        return application
 
     def create_authorization_response(self, request, scopes, credentials, allow):
         if request.method != "POST":
             raise _ConsentRequired()
         return super().create_authorization_response(request, scopes, credentials, allow)
 
+    # ------------------------------------------------------------ answers
+
+    def client_error(self, credentials, application, error, description=None):
+        """An error sent to the client's validated redirect URI, with
+        ``state`` and ``iss``."""
+        params = [("error", error)]
+        if description:
+            params.append(("error_description", description))
+        if credentials.get("state"):
+            params.append(("state", credentials["state"]))
+        return self.redirect(add_params_to_uri(credentials["redirect_uri"], params), application)
+
+    def error_response(self, error, application, **kwargs):
+        redirect, response = OAuthLibMixin.error_response(self, error, **kwargs)
+        if redirect:
+            return self.redirect(response["url"], application)
+        return self.error_page("error.invalid_request", response["error"].status_code)
+
     def redirect(self, redirect_to, application):
-        return super().redirect(_add_iss_to_redirect(redirect_to, oauth2_settings.OIDC_ISS_ENDPOINT), application)
+        """Every redirect back to the client carries ``iss``. After the
+        consent form (a POST), a redirect target that the page's CSP
+        ``form-action`` cannot name (an IPv6 literal) is reached through a
+        page instead, since browsers apply ``form-action`` to the redirect."""
+        redirect_to = _add_iss_to_redirect(redirect_to, oauth2_settings.OIDC_ISS_ENDPOINT)
+        response = super().redirect(redirect_to, application)
+        if self.request.method == "POST" and consent.form_action_origin(redirect_to) is None:
+            texts = consent.texts_for(self.request)
+            return consent.render_page(self.request, consent.CONTINUE_TEMPLATE, {"target": response["Location"]}, texts)
+        return _no_store(response)
+
+    # ------------------------------------------------------------ pages
+
+    def error_page(self, key: str, status: int, *, signin_url: str = ""):
+        texts = consent.texts_for(self.request)
+        context = {"message": texts[key], "signin_url": signin_url}
+        return consent.render_page(self.request, consent.ERROR_TEMPLATE, context, texts, status=status)
+
+    def consent_page(self, application, data, token, *, status=200, notice=""):
+        from django.middleware.csrf import get_token
+        from django.urls import reverse
+
+        request = self.request
+        texts = consent.texts_for(request)
+        config = server_config()
+        from_document = application.registration_source == application.RegistrationSource.CIMD
+        client_host = consent.ascii_host(urlsplit(application.client_id).hostname or "") if from_document else None
+        verified_name = None
+        if not from_document:
+            verified_name = consent.display_name(config["VERIFIED_CLIENT_NAMES"].get(application.client_id, "")) or None
+        redirect_host, loopback = consent.redirect_target(data["redirect_uri"])
+        resources = [
+            config["RESOURCE_LABELS"].get(resource) or consent.ascii_host(urlsplit(resource).hostname or "")
+            for resource in data["resources"]
+        ]
+        scopes = [(name, texts.get(f"scope.{name}") or config["SCOPES"].get(name, "")) for name in data["scopes"]]
+        read_only = bool(data["scopes"]) and set(data["scopes"]) <= set(config["READ_ONLY_SCOPES"])
+        identity = consent.identity_block(
+            texts,
+            client_host=client_host,
+            verified_name=verified_name,
+            redirect_host=redirect_host,
+            loopback=loopback,
+            claimed_name=consent.display_name(application.name),
+        )
+        grant = consent.grant_block(
+            texts,
+            account=consent.account_label(request.user),
+            resources=resources,
+            scopes=scopes,
+            read_only=read_only,
+            idle=consent.duration(config["REFRESH_TOKEN_IDLE_SECONDS"], texts),
+        )
+        decision = consent.decision_block(
+            texts,
+            action=reverse("oauth2_provider:authorize"),
+            csrf_token=get_token(request),
+            transaction=token,
+            notice=notice,
+        )
+        context = {
+            "identity_block": identity,
+            "grant_block": grant,
+            "decision_block": decision,
+            "client_host": client_host,
+            "redirect_host": redirect_host,
+            "redirect_is_loopback": loopback,
+            "read_only": read_only,
+        }
+        return consent.render_page(
+            request,
+            consent.CONSENT_TEMPLATE,
+            context,
+            texts,
+            status=status,
+            form_origin=consent.form_action_origin(data["redirect_uri"]),
+            required=(identity, decision),
+        )
+
+
+def _no_store(response):
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 def _oauth_error(error: str, status: int, **headers) -> JsonResponse:

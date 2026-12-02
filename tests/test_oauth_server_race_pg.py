@@ -100,7 +100,7 @@ def owner(user):
     from django.test import Client
 
     browser = Client()
-    browser.force_login(user)
+    support.sign_in(browser, user)
     return browser
 
 

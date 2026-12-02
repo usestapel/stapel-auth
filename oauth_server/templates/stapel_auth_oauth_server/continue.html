@@ -1,0 +1,7 @@
+{% extends "stapel_auth_oauth_server/base.html" %}
+{% block head_extra %}<meta http-equiv="refresh" content="0;url={{ target }}">{% endblock %}
+{% block title %}{{ texts.continue_title }}{% endblock %}
+{% block content %}
+<h1>{{ texts.continue_title }}</h1>
+<p><a class="sa-link" href="{{ target }}">{{ texts.continue_link }}</a></p>
+{% endblock %}

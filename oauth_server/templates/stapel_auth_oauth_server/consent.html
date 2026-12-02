@@ -1,0 +1,8 @@
+{% extends "stapel_auth_oauth_server/base.html" %}
+{% block content %}
+<h1>{{ texts.page_title }}</h1>
+<p class="sa-lead">{{ texts.page_lead }}</p>
+{{ identity_block }}
+{{ grant_block }}
+{{ decision_block }}
+{% endblock %}

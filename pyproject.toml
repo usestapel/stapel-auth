@@ -141,6 +141,9 @@ packages = [
 # Migrations are part of the package
 [tool.setuptools.package-data]
 stapel_auth = ["migrations/*.py", "schemas/**/*.json", "translations/*.json", "migrations/**/*.py", "py.typed", "docs/capabilities.json", "docs/llms.txt", "docs/flows.json", "docs/errors.json"]
+# The consent pages: templates, stylesheet and text catalogs travel with the
+# package (no host static pipeline involved).
+"stapel_auth.oauth_server" = ["templates/stapel_auth_oauth_server/*.html", "consent.css", "translations/*.json"]
 
 [tool.ruff]
 target-version = "py311"

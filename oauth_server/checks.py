@@ -9,12 +9,15 @@
 - ``stapel_auth.E011`` — ISSUER is not an https origin (or has a path that
   was not asked for).
 - ``stapel_auth.E012`` — CIMD on with an empty host allowlist.
-- ``stapel_auth.E013`` — RESOURCES empty or malformed, DEFAULT_RESOURCE
-  outside it.
-- ``stapel_auth.E014`` — SCOPES empty or naming a reserved scope.
-- ``stapel_auth.E015`` — PRINCIPAL_POLICY does not import.
+- ``stapel_auth.E013`` — RESOURCES empty or malformed, DEFAULT_RESOURCE or a
+  RESOURCE_LABELS key outside it.
+- ``stapel_auth.E014`` — SCOPES empty or naming a reserved scope;
+  DEFAULT_SCOPES or READ_ONLY_SCOPES naming a scope outside SCOPES.
+- ``stapel_auth.E015`` — PRINCIPAL_POLICY, AUTHENTICATED_AT or CONSENT_CONTEXT
+  does not import.
 - ``stapel_auth.E016`` — a CIMD_ALLOWED_HOSTS entry is not one exact hostname.
-- ``stapel_auth.E017`` — an access or refresh lifetime is outside its bounds.
+- ``stapel_auth.E017`` — an access or refresh lifetime, or the consent's
+  fresh-login window, is outside its bounds.
 - ``stapel_auth.E018`` — RESOURCE_SERVERS names a resource outside RESOURCES.
 - ``stapel_auth.E020`` — ``STAPEL_AUTH["OAUTH_SERVER"]`` holds a key this
   server does not read (a misspelt key would leave its default in force).
@@ -48,6 +51,9 @@
   gets no finding. It resolves the URLconf, as Django's own ``urls`` check
   and ``E019`` do, and cannot see URLconfs other than ``ROOT_URLCONF``
   (per-request ``request.urlconf``, other sites).
+- ``stapel_auth.E025`` — ``LOGIN_URL`` is not on the issuer's origin (a path,
+  or an https URL with the ISSUER's host and port): the signed-out user is
+  sent there with ``next=<authorize URL>``.
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 
@@ -66,6 +72,7 @@ from importlib.util import find_spec
 from django.core import checks
 
 from .config import (
+    HOOK_KEYS,
     UNBUILT_KEYS_ALLOWED,
     build_oauth2_provider_settings,
     host_problems,
@@ -217,19 +224,20 @@ def posture_errors() -> list:
     for message in scope_problems(config):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E014"))
 
-    policy = config["PRINCIPAL_POLICY"]
-    if isinstance(policy, str) and policy:
-        from django.utils.module_loading import import_string
+    for key in HOOK_KEYS:
+        path = config[key]
+        if isinstance(path, str) and path:
+            from django.utils.module_loading import import_string
 
-        try:
-            import_string(policy)
-        except ImportError as exc:
-            errors.append(
-                checks.Error(
-                    f"STAPEL_AUTH['OAUTH_SERVER']['PRINCIPAL_POLICY'] {policy!r} does not import: {exc}.",
-                    id="stapel_auth.E015",
+            try:
+                import_string(path)
+            except ImportError as exc:
+                errors.append(
+                    checks.Error(
+                        f"STAPEL_AUTH['OAUTH_SERVER']['{key}'] {path!r} does not import: {exc}.",
+                        id="stapel_auth.E015",
+                    )
                 )
-            )
 
     for message in host_problems(config):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E016"))
@@ -289,6 +297,46 @@ def mount_refusal() -> list[str]:
     return [f"[{error.id}] {error.msg}" for error in posture_errors()]
 
 
+def login_url_problem() -> str | None:
+    """Why ``settings.LOGIN_URL`` is not on the issuer's origin; None = it is.
+
+    A path (``/signin/``) is on the origin the request came to. An absolute
+    URL must have exactly the ISSUER's scheme, host and port. A
+    scheme-relative ``//host`` or a backslash path is another origin to a
+    browser. Resolving a URL pattern name reads the URLconf, so this runs in
+    the system check and per request, not at mount.
+    """
+    from urllib.parse import urlsplit
+
+    from django.conf import settings
+    from django.shortcuts import resolve_url
+    from django.urls import NoReverseMatch
+
+    try:
+        url = str(resolve_url(settings.LOGIN_URL))
+    except NoReverseMatch:
+        return f"{settings.LOGIN_URL!r} does not resolve"
+    if any(ord(char) < 0x21 or char == "\\" for char in url):
+        return f"{url!r} holds a control character, a space or a backslash"
+    parts = urlsplit(url)
+    if not parts.scheme and not parts.netloc:
+        if not url.startswith("/") or url.startswith("//"):
+            return f"{url!r} is not an absolute path"
+        return None
+    issuer = urlsplit(_config()["ISSUER"])
+    try:
+        same = (parts.scheme, parts.hostname, parts.port or 443) == (
+            issuer.scheme,
+            issuer.hostname,
+            issuer.port or 443,
+        )
+    except ValueError:
+        same = False
+    if parts.scheme != "https" or not same or parts.username or parts.password:
+        return f"{url!r} is not on the ISSUER's origin"
+    return None
+
+
 def mounted_under_api() -> str | None:
     """The authorize path when it contains ``/api/`` (stapel-core's
     ``CsrfExemptAPIMiddleware`` keys on ``'/api/' in request.path``)."""
@@ -320,6 +368,19 @@ def check_oauth_server(app_configs=None, **kwargs):
                 hint="Mount get_oauth_server_urls() under a path without '/api/' (the origin root, for "
                 "a path-less ISSUER).",
                 id="stapel_auth.E019",
+            )
+        )
+
+    login_problem = login_url_problem()
+    if login_problem:
+        errors.append(
+            checks.Error(
+                f"LOGIN_URL: {login_problem}. The authorize view sends a signed-out user there with "
+                "next=<the authorize URL>; on another origin the sign-in cannot hand the session back "
+                "to this one, and a next parameter would cross origins.",
+                hint="Set LOGIN_URL to a path on the authorization server's origin (such as '/signin/') "
+                "or to a URL on the ISSUER's origin.",
+                id="stapel_auth.E025",
             )
         )
 

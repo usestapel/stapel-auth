@@ -1,0 +1,7 @@
+{% extends "stapel_auth_oauth_server/base.html" %}
+{% block title %}{{ texts.error_title }}{% endblock %}
+{% block content %}
+<h1>{{ texts.error_title }}</h1>
+<p class="sa-message" role="alert">{{ message }}</p>
+{% if signin_url %}<p><a class="sa-link" href="{{ signin_url }}">{{ texts.error_reauth_link }}</a></p>{% endif %}
+{% endblock %}

@@ -462,6 +462,9 @@ def test_hook_points_are_called(oauth_server, signed_in, client, monkeypatch):
     user_pk = signed_in.session["_auth_user_id"]
     calls = [(c[0], c[1], str(c[2])) if c[0] == "principal" else c for c in calls]
     assert calls == [
+        # Consent: the page (GET) and the answer (POST).
+        ("principal", "consent", user_pk),
+        ("principal", "consent", user_pk),
         ("principal", "code", user_pk),
         ("principal", "refresh", user_pk),
         ("connection", True),
@@ -798,11 +801,12 @@ def test_consent_post_requires_csrf(oauth_server, user):
 
     app = make_application()
     browser = Client(enforce_csrf_checks=True)
-    browser.force_login(user)
+    support.sign_in(browser, user)
     _, challenge = pkce_pair()
     params = authorize_params(app, challenge=challenge)
-    assert browser.get("/authorize/", params).status_code == 200
-    response = browser.post("/authorize/", {**params, "allow": "Authorize"})
+    page = browser.get("/authorize/", params)
+    assert page.status_code == 200
+    response = browser.post("/authorize/", {"transaction": support.transaction_of(page), "action": "allow"})
     assert response.status_code == 403
     assert _grant_model().objects.count() == 0
 
@@ -825,14 +829,16 @@ def test_resource_allowlist_cases(oauth_server, signed_in, client):
         _, challenge = pkce_pair()
         return approve(signed_in, authorize_params(app, challenge=challenge, resource=resource))
 
-    # Two allowed resources, space-joined (the consent form's encoding).
-    response = code_for(f"{RESOURCE} {SECOND_RESOURCE}")
+    # Two allowed resources, repeated parameters (RFC 8707).
+    response = code_for([RESOURCE, SECOND_RESOURCE])
     assert "code" in query(response["Location"])
     assert Grant.objects.get(code=query(response["Location"])["code"]).resource == [RESOURCE, SECOND_RESOURCE]
     Grant.objects.all().delete()
 
     for resource in (
-        f"{RESOURCE} {FOREIGN_RESOURCE}",
+        [RESOURCE, FOREIGN_RESOURCE],
+        # One parameter is one URI: a space-joined pair is not a resource.
+        f"{RESOURCE} {SECOND_RESOURCE}",
         RESOURCE + "/",
         "https://MCP.example.com/mcp",
         "https://mcp.example.com:443/mcp",
@@ -848,7 +854,7 @@ def test_resource_allowlist_cases(oauth_server, signed_in, client):
     # The two-resource grant narrows to one at the token step.
     _, challenge = pkce_pair()
     verifier, challenge = pkce_pair()
-    response = approve(signed_in, authorize_params(app, challenge=challenge, resource=f"{RESOURCE} {SECOND_RESOURCE}"))
+    response = approve(signed_in, authorize_params(app, challenge=challenge, resource=[RESOURCE, SECOND_RESOURCE]))
     code = query(response["Location"])["code"]
     response = exchange(client, app, code, verifier, resource=SECOND_RESOURCE)
     assert response.status_code == 200, response.content

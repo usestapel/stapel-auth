@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+
+<title>Allow access to your account</title>
+<style nonce="NONCE">:root{color-scheme:light dark;--sa-fg:#1a1a1a;--sa-muted:#555;--sa-bg:#fff;--sa-card:#f6f6f4;--sa-line:#d8d8d4;--sa-accent:#1f5f3f;--sa-accent-fg:#fff;--sa-focus:#1a56db}
+@media (prefers-color-scheme:dark){:root{--sa-fg:#ececea;--sa-muted:#b4b4ae;--sa-bg:#121212;--sa-card:#1d1d1b;--sa-line:#3a3a36;--sa-accent:#5fbf8f;--sa-accent-fg:#0b1a12;--sa-focus:#8ab4ff}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--sa-bg);color:var(--sa-fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.sa-page{max-width:34rem;margin:0 auto;padding:1.5rem 1rem 3rem}
+h1{font-size:1.4rem;line-height:1.25;margin:0 0 .5rem}
+h2{font-size:1rem;margin:0 0 .5rem}
+.sa-lead,.sa-hint{color:var(--sa-muted)}
+section{background:var(--sa-card);border:1px solid var(--sa-line);border-radius:.5rem;padding:1rem;margin:1rem 0}
+dl{margin:0}
+.sa-row{margin:0 0 .75rem}
+.sa-row:last-child{margin-bottom:0}
+dt{font-size:.85rem;color:var(--sa-muted)}
+dd{margin:0;overflow-wrap:anywhere}
+.sa-host{font-weight:700;font-size:1.1rem}
+.sa-claimed dd{font-style:italic}
+ul{margin:.25rem 0 0;padding-left:1.25rem}
+.sa-scope{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9rem}
+.sa-read-only{font-weight:600}
+.sa-question{font-weight:600;margin-bottom:.25rem}
+.sa-notice{font-weight:600}
+.sa-buttons{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1rem}
+button{flex:1 1 8rem;min-height:2.75rem;font:inherit;font-weight:600;border-radius:.5rem;padding:.6rem 1rem;cursor:pointer;border:1px solid var(--sa-line);background:var(--sa-bg);color:var(--sa-fg)}
+.sa-allow{background:var(--sa-accent);border-color:var(--sa-accent);color:var(--sa-accent-fg)}
+button:focus-visible,a:focus-visible{outline:3px solid var(--sa-focus);outline-offset:2px}
+.sa-link{color:inherit;font-weight:600}
+</style>
+</head>
+<body>
+<main class="sa-page">
+
+<h1>Allow access to your account</h1>
+<p class="sa-lead">An application is asking to access your account. Check who it is before you answer.</p>
+<section class="sa-identity" id="stapel-consent-identity" aria-labelledby="sa-identity-heading"><h2 id="sa-identity-heading">Who is asking</h2><dl><div class="sa-row"><dt>Application</dt><dd class="sa-host">An application registered with this service</dd></div><div class="sa-row sa-verified"><dt>Your answer is sent to</dt><dd class="sa-host">an application on this device</dd></div><div class="sa-row sa-claimed"><dt>Name the application gives itself (provided by the application, not verified)</dt><dd>CLI tool</dd></div></dl></section>
+<section class="sa-grant" aria-labelledby="sa-grant-heading"><h2 id="sa-grant-heading">What it will get</h2><dl><div class="sa-row"><dt>Your account</dt><dd>o***@example.com</dd></div><div class="sa-row"><dt>Access to</dt><dd><ul><li>mcp.example.com</li></ul></dd></div><div class="sa-row"><dt>Permissions</dt><dd><ul><li><span class="sa-scope">read</span> Read your data</li></ul></dd></div></dl><p>The access lasts while the application keeps using it and ends after 30 days without use.</p><p>You can revoke this access at any time.</p></section>
+<form class="sa-decision" id="stapel-consent-decision" method="post" action="/authorize/"><input type="hidden" name="csrfmiddlewaretoken" value="CSRF"><input type="hidden" name="transaction" value="TRANSACTION"><p class="sa-question" id="sa-question">Allow this application to access your account?</p><p class="sa-hint">Allow only applications you trust. If you did not start this, choose Deny.</p><div class="sa-buttons" role="group" aria-labelledby="sa-question"><button type="submit" class="sa-deny" name="action" value="deny">Deny</button><button type="submit" class="sa-allow" name="action" value="allow">Allow</button></div></form>
+
+</main>
+</body>
+</html>

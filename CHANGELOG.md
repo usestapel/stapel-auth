@@ -4,8 +4,8 @@
 
 Minor. No migration of the `stapel_auth` app. The `oauth-server` extra brings
 django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
-`stapel_auth.oauth_server` (label `stapel_auth_oauth_server`, `0001`, one new
-table), installed only by hosts that turn the server on. Inert unless
+`stapel_auth.oauth_server` (label `stapel_auth_oauth_server`, `0001` and
+`0002`, two new tables), installed only by hosts that turn the server on. Inert unless
 `AUTH_OAUTH_SERVER` is on.
 
 ### Added — OAuth 2.1 authorization server (`stapel_auth.oauth_server`)
@@ -117,6 +117,44 @@ table), installed only by hosts that turn the server on. Inert unless
   endpoints, a mount path without `/api/`, `manage.py check` in the deploy
   pipeline, `migrate` for both apps, the provider logger above DEBUG, a
   same-origin `LOGIN_URL`.
+
+### Added — the consent step (same unreleased slice)
+
+- The authorize view renders this package's own consent page instead of
+  django-oauth-toolkit's template. It names the verified host (the
+  metadata document's `client_id` host, or an operator name from the new
+  `VERIFIED_CLIENT_NAMES`) and the redirect host ("an application on this
+  device" for loopback) before the client's self-declared name, which is
+  marked unverified, stripped of control, bidi and zero-width characters and
+  cut to 64 characters; no logo or URI from the document is rendered. It
+  shows the masked account, the resources (`RESOURCE_LABELS`), the scopes,
+  read-only only when every scope is in `READ_ONLY_SCOPES`, the idle lifetime
+  and that access can be revoked.
+- The page carries an opaque transaction id and the CSRF token only. The new
+  table `AuthorizationTransaction` (migration `0002` of
+  `stapel_auth_oauth_server`) holds the validated request for 10 minutes,
+  single-use, bound to the user and the browser session; the POST issues the
+  code for the stored parameters only and re-checks the client, the
+  principal and the resources. Explicit `allow` / `deny` actions; Deny
+  answers `access_denied` with `state` and `iss`.
+- Headers on every page of the view: a nonce-based CSP with
+  `frame-ancestors 'none'` and `form-action` limited to the server and the
+  transaction's redirect origin, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `nosniff`. An
+  IPv6 loopback redirect is answered through a 200 page (CSP cannot name it).
+- `prompt=none|login|consent`; other values `invalid_request`.
+- A client's first consent needs a sign-in newer than the new
+  `CONSENT_FRESH_LOGIN_SECONDS` (900; None disables), read from the
+  first-party session's creation time or the new `AUTHENTICATED_AT` hook.
+- Sign-in redirect: `next` is the authorize path with the original query.
+  New `E025`: `LOGIN_URL` that is not a path or an https URL on the issuer's
+  origin. `E015` and `E017` also cover the new hooks and bounds.
+- Template override, the `CONSENT_CONTEXT` hook and catalog domain
+  `oauth_consent` (English, Russian) for hosts; the identity and decision
+  blocks cannot be removed by a template.
+- The token and revocation views are CSRF-exempt again (overriding
+  `dispatch` dropped django-oauth-toolkit's exemption: a client POST with no
+  Referer over https was refused 403).
 
 ## [0.54.1] — 2026-11-20
 

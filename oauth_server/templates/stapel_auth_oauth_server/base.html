@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="{{ language }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+{% block head_extra %}{% endblock %}
+<title>{% block title %}{{ texts.page_title }}{% endblock %}</title>
+<style nonce="{{ csp_nonce }}">{% block stylesheet %}{{ stylesheet }}{% endblock %}</style>
+</head>
+<body>
+<main class="sa-page">
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

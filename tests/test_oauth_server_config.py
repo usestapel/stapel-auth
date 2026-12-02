@@ -475,6 +475,15 @@ WRONG_TYPES = {
     "resource servers as a list": ("RESOURCE_SERVERS", [("rs", "https://mcp.example.com/mcp")]),
     "issuer as bytes": ("ISSUER", b"https://auth.example.com"),
     "policy neither path nor callable": ("PRINCIPAL_POLICY", 1),
+    "resource labels as a list": ("RESOURCE_LABELS", ["Example notes"]),
+    "resource label not a str": ("RESOURCE_LABELS", {"https://mcp.example.com/mcp": 1}),
+    "read-only scopes as one str": ("READ_ONLY_SCOPES", "read"),
+    "verified names as a list": ("VERIFIED_CLIENT_NAMES", ["Example"]),
+    "verified name not a str": ("VERIFIED_CLIENT_NAMES", {"client": 1}),
+    "fresh login as str": ("CONSENT_FRESH_LOGIN_SECONDS", "900"),
+    "fresh login as bool": ("CONSENT_FRESH_LOGIN_SECONDS", True),
+    "authenticated-at hook as int": ("AUTHENTICATED_AT", 1),
+    "consent context hook as int": ("CONSENT_CONTEXT", 1),
 }
 
 

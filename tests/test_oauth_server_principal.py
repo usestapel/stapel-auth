@@ -75,7 +75,7 @@ def lenient_backend(settings):
 
 def test_inactive_user_cannot_consent(oauth_server, lenient_backend, client, user):
     app = make_application()
-    client.force_login(user, backend=ALLOW_ALL)
+    support.sign_in(client, user, backend=ALLOW_ALL)
     _, challenge = pkce_pair()
     params = authorize_params(app, challenge=challenge)
     assert client.get("/authorize/", params).status_code == 200
@@ -233,6 +233,12 @@ def test_bearer_refusal_keeps_the_browser_session_it_found(oauth_server, drifted
     from django.test import Client
 
     settings.AUTHENTICATION_BACKENDS = [*settings.AUTHENTICATION_BACKENDS, CORE_EMAIL_BACKEND]
+    # The Django session alone must carry the user (no first-party cookie),
+    # so the recent sign-in check, which reads that cookie, is off here.
+    settings.STAPEL_AUTH = {
+        **settings.STAPEL_AUTH,
+        "OAUTH_SERVER": {**settings.STAPEL_AUTH["OAUTH_SERVER"], "CONSENT_FRESH_LOGIN_SECONDS": None},
+    }
     app = make_application()
     _, challenge = pkce_pair()
     params = authorize_params(app, challenge=challenge)

@@ -78,6 +78,29 @@ CONFIG_DEFAULTS: dict = {
     # assertion is NOT verified and is never authentication; anything else
     # about the request is judged as for any public client.
     "CLIENT_ID_FROM_ASSERTION": True,
+    # Consent page. Resource URI (one of RESOURCES) -> the name the page shows
+    # for it; a resource without a label is shown by its host.
+    "RESOURCE_LABELS": {},
+    # Scopes that only read. The page says "read-only" when every granted
+    # scope is listed here, and never otherwise.
+    "READ_ONLY_SCOPES": [],
+    # client_id of a manually registered client -> a name the operator
+    # vouches for, shown as verified. Never applied to a metadata-document
+    # client (its name comes from the client).
+    "VERIFIED_CLIENT_NAMES": {},
+    # Seconds: before the first consent to a client, the user's last
+    # interactive sign-in must be at most this old, or the user signs in
+    # again. None = never asked. Bounded to FRESH_LOGIN_BOUNDS (E017).
+    "CONSENT_FRESH_LOGIN_SECONDS": 15 * 60,
+    # Dotted path to ``authenticated_at(request) -> datetime | None``, the time
+    # of the request's last interactive sign-in. None = the built-in signal
+    # (the creation time of the stapel-auth session the request's first-party
+    # token belongs to; ``consent.authenticated_at``).
+    "AUTHENTICATED_AT": None,
+    # Dotted path to ``hook(request, context) -> dict | None``: extra template
+    # context for the consent and error pages. Cannot replace the
+    # security-relevant blocks.
+    "CONSENT_CONTEXT": None,
 }
 
 VALIDATOR_CLASS = "stapel_auth.oauth_server.validators.StapelOAuth2Validator"
@@ -93,6 +116,7 @@ RESERVED_SCOPES = frozenset({"introspection"})
 #: Inclusive bounds in seconds (stapel_auth.E017).
 ACCESS_TOKEN_LIFETIME_BOUNDS = (60, 24 * 3600)
 REFRESH_TOKEN_IDLE_BOUNDS = (3600, 90 * 24 * 3600)
+FRESH_LOGIN_BOUNDS = (60, 24 * 3600)
 
 #: The only grants the token endpoint serves, for every client.
 SERVED_GRANT_TYPES = frozenset({"authorization_code", "refresh_token"})
@@ -201,6 +225,10 @@ def _is_str_mapping(value) -> bool:
     return isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
 
 
+def _is_hook(value) -> bool:
+    return value is None or isinstance(value, str) or callable(value)
+
+
 #: The one type each ``OAUTH_SERVER`` key accepts (stapel_auth.E023). A
 #: truthy string is not ``True``: ``"False"`` would switch a feature on.
 CONFIG_TYPES: dict = {
@@ -215,12 +243,18 @@ CONFIG_TYPES: dict = {
     "ACCESS_TOKEN_LIFETIME_SECONDS": ("an int (not a bool)", _is_int),
     "REFRESH_TOKEN_IDLE_SECONDS": ("an int (not a bool)", _is_int),
     "RESOURCE_SERVERS": ("a dict of str to str", _is_str_mapping),
-    "PRINCIPAL_POLICY": (
-        "None, a dotted path or a callable",
-        lambda v: v is None or isinstance(v, str) or callable(v),
-    ),
+    "PRINCIPAL_POLICY": ("None, a dotted path or a callable", _is_hook),
     "CLIENT_ID_FROM_ASSERTION": ("a bool", _is_bool),
+    "RESOURCE_LABELS": ("a dict of str to str", _is_str_mapping),
+    "READ_ONLY_SCOPES": ("a list or tuple of str", _is_str_sequence),
+    "VERIFIED_CLIENT_NAMES": ("a dict of str to str", _is_str_mapping),
+    "CONSENT_FRESH_LOGIN_SECONDS": ("None or an int (not a bool)", lambda v: v is None or _is_int(v)),
+    "AUTHENTICATED_AT": ("None, a dotted path or a callable", _is_hook),
+    "CONSENT_CONTEXT": ("None, a dotted path or a callable", _is_hook),
 }
+
+#: Keys holding a dotted path (or a callable) that must import (E015).
+HOOK_KEYS = ("PRINCIPAL_POLICY", "AUTHENTICATED_AT", "CONSENT_CONTEXT")
 
 
 def type_problems(config) -> list[str]:
@@ -340,6 +374,8 @@ def resource_problems(config: dict) -> list[str]:
     default = default_resource(resolved)
     if default not in resources:
         problems.append(f"DEFAULT_RESOURCE {default!r} is not one of RESOURCES")
+    for resource in sorted(set(resolved["RESOURCE_LABELS"]) - set(resources)):
+        problems.append(f"RESOURCE_LABELS names {resource!r}, which is not one of RESOURCES")
     return problems
 
 
@@ -357,6 +393,9 @@ def scope_problems(config: dict) -> list[str]:
         unknown = sorted(set(default_scopes) - set(scopes))
         if unknown:
             problems.append(f"DEFAULT_SCOPES names scopes not in SCOPES: {unknown}")
+    unknown = sorted(set(resolved["READ_ONLY_SCOPES"]) - set(scopes))
+    if unknown:
+        problems.append(f"READ_ONLY_SCOPES names scopes not in SCOPES: {unknown}")
     return problems
 
 
@@ -393,6 +432,10 @@ def lifetime_problems(config: dict) -> list[str]:
         value = resolved[key]
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             problems.append(f"{key}={value!r} is outside {low}..{high} seconds")
+    fresh = resolved["CONSENT_FRESH_LOGIN_SECONDS"]
+    low, high = FRESH_LOGIN_BOUNDS
+    if fresh is not None and not low <= fresh <= high:
+        problems.append(f"CONSENT_FRESH_LOGIN_SECONDS={fresh!r} is outside {low}..{high} seconds (or None)")
     return problems
 
 

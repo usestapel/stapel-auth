@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 import secrets
 from urllib.parse import parse_qs, urlsplit
 
@@ -50,8 +51,6 @@ def oauth_server(settings):
     }
     settings.OAUTH2_PROVIDER = provider_settings()
     settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_urls"
-    # DOT's stock authorize template loads its stylesheet through {% static %}.
-    settings.STATIC_URL = "/static/"
     return settings
 
 
@@ -76,9 +75,30 @@ def user(db):
     )
 
 
+def sign_in(client, user, *, backend=None):
+    """Sign *user* in the way a browser is after an interactive sign-in: a
+    Django session plus the first-party access cookie of a stapel-auth
+    session created now (the consent step's recent sign-in signal)."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from stapel_core.django.jwt.utils import jwt_cookie_names
+
+    from stapel_auth.models import UserSession
+    from stapel_auth.staff_roles import create_tokens_for_user
+
+    client.force_login(user, **({"backend": backend} if backend else {}))
+    session = UserSession.objects.create(
+        user=user, jti=secrets.token_hex(16), expires_at=timezone.now() + timedelta(days=1)
+    )
+    access, _ = create_tokens_for_user(user, session_id=session.id)
+    client.cookies[jwt_cookie_names()[0]] = access
+    return session
+
+
 @pytest.fixture
 def signed_in(client, user):
-    client.force_login(user)
+    sign_in(client, user)
     return client
 
 
@@ -89,6 +109,7 @@ def make_application(
     confidential=False,
     secret=None,
     grant_type=None,
+    name="Example client",
     **fields,
 ):
     from oauth2_provider.models import get_application_model
@@ -99,7 +120,7 @@ def make_application(
         kwargs["client_secret"] = secret
     return Application.objects.create(
         client_id=client_id,
-        name="Example client",
+        name=name,
         client_type=Application.CLIENT_CONFIDENTIAL if confidential else Application.CLIENT_PUBLIC,
         authorization_grant_type=grant_type or Application.GRANT_AUTHORIZATION_CODE,
         redirect_uris=" ".join(redirect_uris),
@@ -139,14 +160,34 @@ def authorize_params(app, *, redirect_uri=APP_REDIRECT, challenge=None, method="
     return params
 
 
-def approve(client, params, *, allow=True):
-    """POST the consent form the way the stock template submits it."""
-    data = {key: value for key, value in params.items() if key != "resource"}
-    if "resource" in params:
-        data["resource"] = params["resource"]
-    if allow:
-        data["allow"] = "Authorize"
+TRANSACTION_INPUT = re.compile(r'name="transaction" value="([^"]+)"')
+CSRF_INPUT = re.compile(r'name="csrfmiddlewaretoken" value="([^"]+)"')
+
+
+def transaction_of(page) -> str:
+    """The opaque transaction id a consent page carries."""
+    (token,) = TRANSACTION_INPUT.findall(page.content.decode())
+    return token
+
+
+def answer(client, page, action="allow", **extra):
+    """POST the consent form of *page* the way a browser submits it."""
+    html = page.content.decode()
+    data = {"transaction": transaction_of(page), "action": action}
+    csrf = CSRF_INPUT.findall(html)
+    if csrf:
+        data["csrfmiddlewaretoken"] = csrf[0]
+    data.update(extra)
     return client.post("/authorize/", data)
+
+
+def approve(client, params, *, allow=True):
+    """Open the consent page for *params* and answer it. A request the GET
+    refuses returns that refusal (no page, nothing to answer)."""
+    page = client.get("/authorize/", params)
+    if page.status_code != 200:
+        return page
+    return answer(client, page, "allow" if allow else "deny")
 
 
 def query(location: str) -> dict:
@@ -158,11 +199,11 @@ def obtain_code(client, app, *, resource=None, redirect_uri=APP_REDIRECT):
     params = authorize_params(app, redirect_uri=redirect_uri, challenge=challenge, resource=resource)
     page = client.get("/authorize/", params)
     assert page.status_code == 200, page.content[:400]
-    response = approve(client, params)
+    response = answer(client, page)
     assert response.status_code == 302, response.content[:400]
-    answer = query(response["Location"])
-    assert "code" in answer, response["Location"]
-    return answer["code"], verifier
+    answered = query(response["Location"])
+    assert "code" in answered, response["Location"]
+    return answered["code"], verifier
 
 
 def exchange(client, app, code, verifier, *, redirect_uri=APP_REDIRECT, resource=None):
