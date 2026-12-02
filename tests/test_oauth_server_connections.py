@@ -440,6 +440,37 @@ def test_introspection_refuses_a_live_token_past_the_absolute_end(server, browse
     assert _only_connection().status == "active"
 
 
+def test_introspection_exp_never_past_the_absolute_end(server, browser, app, clock):
+    tokens = _connect(browser, app)
+    absolute_end = _only_connection().absolute_expires_at
+    while absolute_end - timezone.now() > timedelta(days=7):
+        clock.advance(timedelta(days=7))
+        tokens = refresh(Client(), app, tokens["refresh_token"]).json()
+    clock.advance(absolute_end - timezone.now() - timedelta(minutes=5))
+    tokens = refresh(Client(), app, tokens["refresh_token"]).json()
+    answer_ = _introspect(tokens["access_token"])
+    assert answer_["active"] is True
+    assert answer_["exp"] <= int(absolute_end.timestamp())
+
+
+@pytest.mark.parametrize("path, field", [("/introspect/", "token"), ("/token_exchange/", "subject_token")])
+def test_resource_server_endpoints_hide_secrets_from_error_reports(server, browser, app, monkeypatch, path, field):
+    """client_secret and the presented token are marked sensitive: Django's
+    error reports never show them."""
+    from stapel_auth.oauth_server import views
+
+    seen = {}
+    original = views.ResourceServerEndpoint._caller
+
+    def spy(self, request, *args, **kwargs):
+        seen["sensitive"] = set(getattr(request, "sensitive_post_parameters", ()) or ())
+        return original(self, request, *args, **kwargs)
+
+    monkeypatch.setattr(views.ResourceServerEndpoint, "_caller", spy)
+    Client().post(path, {field: "x", "client_id": RESOURCE_SERVER_ID, "client_secret": RS_SECRET})
+    assert {"client_secret", field} <= seen["sensitive"], seen
+
+
 def test_idle_cap(server, browser, app, clock):
     tokens = _connect(browser, app)
     clock.advance(timedelta(days=30, seconds=1))

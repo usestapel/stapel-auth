@@ -23,8 +23,9 @@ issuance; the consent step is this package's own (:mod:`.consent`).
   request (:func:`undo_login_of_this_request`); a browser session that
   existed before the request is kept. This is not a "session only"
   boundary: a holder of a valid first-party token can send it as the JWT
-  cookie and obtain a longer-lived grant, until grants are bound to the
-  first-party session (the connections slice). With core's
+  cookie and obtain a longer-lived grant, bound to the first-party session
+  it names (``Connection.approved_sid``): that session's end ends the
+  grant only through the triggers in ``connections``. With core's
   ``EmailAuthBackend`` in ``AUTHENTICATION_BACKENDS`` a bearer header on ANY
   path of the origin leaves a usable session (stapel_auth.E024). A signed-in
   user who is not active is refused (403), whatever the session backend lets
@@ -989,6 +990,8 @@ def _client_admitted(token, request) -> bool:
     return validator.cimd_client_admitted(application, request)
 
 
+# Secrets and tokens stay out of error reports.
+@method_decorator(sensitive_post_parameters("client_secret", "token", "subject_token", "actor_token"), name="post")
 class IntrospectionView(ResourceServerEndpoint):
     """RFC 7662 introspection for the configured resource servers only.
 
@@ -1025,7 +1028,8 @@ class IntrospectionView(ResourceServerEndpoint):
         data = {
             "active": True,
             "scope": token.scope,
-            "exp": int(calendar.timegm(token.expires.timetuple())),
+            # Never past the connection's absolute end.
+            "exp": int(calendar.timegm(min(token.expires, connection.absolute_expires_at).timetuple())),
             # Only the caller's own resource: a resource server does not learn
             # which other resources the token is also valid for.
             "aud": [resource],
@@ -1050,6 +1054,7 @@ UNSUPPORTED_EXCHANGE_PARAMETERS = ("actor_token", "actor_token_type", "audience"
 MINTS_PER_CONNECTION = 100
 
 
+@method_decorator(sensitive_post_parameters("client_secret", "token", "subject_token", "actor_token"), name="post")
 class TokenExchangeView(ResourceServerEndpoint):
     """RFC 8693 token exchange: a resource server trades the connector access
     token it was presented for a stapel-core delegated token (read-only,
@@ -1105,7 +1110,7 @@ class TokenExchangeView(ResourceServerEndpoint):
         found = connections.for_access_token(token)
         if found is None or found.user_id != token.user_id or not _client_admitted(token, self.request):
             return refused
-        with db_transaction.atomic():
+        with db_transaction.atomic(using=connections._db()):
             connection = connections.lock(found.pk)
             if connection is None or not connections.settle(connection):
                 return refused
