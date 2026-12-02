@@ -14,7 +14,8 @@ No django-oauth-toolkit import; the authorize view (``views.py``) drives it.
   the host the answer is sent to) is rendered from code
   (:func:`identity_block`, :func:`decision_block`) and must appear in the
   page exactly once; a host template that drops it is refused at render
-  time. A client's self-declared name is cleaned (:func:`display_name`) and
+  time (textual presence only: CSS of the host's own can still hide it). A
+  client's self-declared name is cleaned (:func:`display_name`) and
   labelled as unverified.
 - **Headers** (:func:`secure`): CSP with ``default-src 'none'``, a nonce'd
   inline stylesheet, ``form-action 'self'``, ``frame-ancestors 'none'``; and
@@ -67,12 +68,23 @@ ALLOW, DENY = "allow", "deny"
 #: Session key of the browser's binding value.
 SESSION_BINDING_KEY = "stapel_auth_oauth_consent_binding"
 #: Query parameter carrying "a sign-in was asked for at T" across the login
-#: round trip (signed, :data:`LOGIN_MARK_SECONDS` at most).
+#: round trip: signed, bound to the request's client, redirect URI and state,
+#: :data:`LOGIN_MARK_SECONDS` at most.
 LOGIN_MARK_PARAM = "stapel_login_after"
 LOGIN_MARK_SALT = "stapel_auth.oauth_server.login_after"
-LOGIN_MARK_SECONDS = TRANSACTION_SECONDS
+LOGIN_MARK_SECONDS = 300
 #: Longest self-declared client name shown, in characters.
 NAME_LIMIT = 64
+#: Stems of the words the page uses for "verified", per shipped catalog
+#: language: a self-declared name containing one loses that word
+#: (``tests/test_oauth_server_consent_hardening.py`` derives the words from
+#: every shipped catalog).
+VERIFIED_STEMS = {"en": ("verif",), "ru": ("провер", "подтвержд")}
+_VERIFIED_WORD = re.compile(
+    r"\w*(?:" + "|".join(re.escape(stem) for stems in VERIFIED_STEMS.values() for stem in stems) + r")\w*",
+    re.IGNORECASE,
+)
+_EMPTY_BRACKETS = re.compile(r"[(\[{]\s*[)\]}]")
 
 CATALOG_DOMAIN = "oauth_consent"
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -93,6 +105,7 @@ TEXTS: dict[str, str] = {
     "identity.unnamed_label": "Application",
     "identity.redirect_label": "Your answer is sent to",
     "identity.redirect_device": "an application on this device",
+    "identity.redirect_elsewhere": "Your answer goes to a different site than the application's address.",
     "identity.name_label": "Name the application gives itself (provided by the application, not verified)",
     "grant.heading": "What it will get",
     "grant.account_label": "Your account",
@@ -257,19 +270,25 @@ def display_name(raw, limit: int = NAME_LIMIT) -> str:
     """A client's self-declared name, safe to show as text.
 
     NFKC-normalised; every control, format (bidi overrides, zero-width
-    characters), private-use, surrogate and unassigned code point removed;
-    every kind of whitespace collapsed to one space; at most two combining
-    marks in a row; cut to *limit* characters. HTML escaping is the
-    template's job, not this function's.
+    characters), private-use, surrogate, unassigned and symbol (check marks,
+    emoji, currency and math signs) code point removed; every word holding a
+    "verified" stem of a shipped language (:data:`VERIFIED_STEMS`) removed,
+    with the brackets it leaves empty; every kind of whitespace collapsed to
+    one space; at most two combining marks in a row; cut to *limit*
+    characters. HTML escaping is the template's job, not this function's.
     """
     if not isinstance(raw, str):
         return ""
     text = unicodedata.normalize("NFKC", raw[: limit * 8])
-    kept, marks = [], 0
+    kept, marks, dropped = [], 0, False
     for char in text:
         category = unicodedata.category(char)
-        if category.startswith("C"):
+        if category.startswith(("C", "S")) or (dropped and category.startswith("M")):
+            # A mark after a removed symbol (an emoji's variation selector)
+            # goes with it.
+            dropped = True
             continue
+        dropped = False
         if category in ("Zs", "Zl", "Zp") or char.isspace():
             char = " "
         if category.startswith("M"):
@@ -279,7 +298,8 @@ def display_name(raw, limit: int = NAME_LIMIT) -> str:
         else:
             marks = 0
         kept.append(char)
-    cleaned = re.sub(r" {2,}", " ", "".join(kept)).strip()
+    cleaned = _EMPTY_BRACKETS.sub(" ", _VERIFIED_WORD.sub(" ", "".join(kept)))
+    cleaned = re.sub(r" {2,}", " ", cleaned).strip()
     if len(cleaned) > limit:
         cleaned = cleaned[: limit - 1].rstrip() + "\u2026"
     return cleaned
@@ -439,16 +459,26 @@ def authenticated_at(request) -> datetime | None:
     return session.authenticated_at
 
 
-def login_mark() -> str:
+def _mark_binding(query) -> str:
+    parts = (query.get("client_id") or "", query.get("redirect_uri") or "", query.get("state") or "")
+    return hashlib.sha256("\x00".join(parts).encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def login_mark(query) -> str:
+    """A signed "a sign-in was asked for now" for the authorize request
+    whose query is *query*: bound to its client_id, redirect_uri and state,
+    with a random nonce so no two marks are equal."""
     from django.core import signing
 
     # Microseconds: a sign-in in the same second as the request must not count.
-    return signing.dumps({"t": int(timezone.now().timestamp() * 1_000_000)}, salt=LOGIN_MARK_SALT, compress=False)
+    data = {"t": int(timezone.now().timestamp() * 1_000_000), "b": _mark_binding(query), "n": secrets.token_hex(8)}
+    return signing.dumps(data, salt=LOGIN_MARK_SALT, compress=False)
 
 
-def login_mark_time(value) -> datetime | None:
+def login_mark_time(value, query) -> datetime | None:
     """When the sign-in carried by *value* was asked for; None if absent,
-    forged or older than :data:`LOGIN_MARK_SECONDS`."""
+    forged, older than :data:`LOGIN_MARK_SECONDS` or minted for another
+    request than *query*'s (client_id, redirect_uri, state)."""
     from django.core import signing
 
     if not isinstance(value, str) or not value or len(value) > 256:
@@ -457,7 +487,11 @@ def login_mark_time(value) -> datetime | None:
         data = signing.loads(value, salt=LOGIN_MARK_SALT, max_age=LOGIN_MARK_SECONDS)
     except signing.BadSignature:
         return None
-    stamp = data.get("t") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("b"), str):
+        return None
+    if not constant_time_compare(data["b"], _mark_binding(query)):
+        return None
+    stamp = data.get("t")
     if not isinstance(stamp, int) or isinstance(stamp, bool):
         return None
     return datetime.fromtimestamp(stamp / 1_000_000, tz=timezone.get_current_timezone())
@@ -466,8 +500,12 @@ def login_mark_time(value) -> datetime | None:
 # ---------------------------------------------------------------- blocks
 
 
-def identity_block(texts: Texts, *, client_host, verified_name, redirect_host, loopback, claimed_name) -> SafeString:
-    """Who is asking: rendered from code, required once in every consent page."""
+def identity_block(
+    texts: Texts, *, client_host, verified_name, redirect_host, loopback, claimed_name, redirect_elsewhere=False
+) -> SafeString:
+    """Who is asking: rendered from code, required once in every consent page.
+    *redirect_elsewhere*: the answer goes to a host other than the
+    metadata-document client's own (a neutral notice, not a refusal)."""
     rows = []
     if client_host:
         rows.append(
@@ -508,11 +546,15 @@ def identity_block(texts: Texts, *, client_host, verified_name, redirect_host, l
                 claimed_name,
             )
         )
+    notice = (
+        format_html('<p class="sa-elsewhere">{}</p>', texts["identity.redirect_elsewhere"]) if redirect_elsewhere else ""
+    )
     return format_html(
         '<section class="sa-identity" id="stapel-consent-identity" aria-labelledby="sa-identity-heading">'
-        '<h2 id="sa-identity-heading">{}</h2><dl>{}</dl></section>',
+        '<h2 id="sa-identity-heading">{}</h2><dl>{}</dl>{}</section>',
         texts["identity.heading"],
         mark_safe("".join(rows)),
+        notice,
     )
 
 
@@ -636,7 +678,9 @@ def render_page(
 
     Every block in *required* must appear exactly once in the output, or the
     page is refused (``ImproperlyConfigured``): an overriding template may
-    restyle the page but not drop who is asking or change the form.
+    restyle the page but not drop who is asking or change the form. This
+    proves textual presence only; it cannot see a block hidden by the
+    template's own CSS or markup.
     """
     nonce = secrets.token_urlsafe(18)
     full = {"texts": texts.as_dict(), "language": texts.language}

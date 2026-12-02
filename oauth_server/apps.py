@@ -2,7 +2,8 @@ from django.apps import AppConfig
 
 
 class OAuthServerConfig(AppConfig):
-    """The authorization server's own table (redeemed authorization codes).
+    """The authorization server's own tables: redeemed authorization codes
+    and pending consent pages (``AuthorizationTransaction``).
 
     Installed by hosts that turn the server on, next to ``oauth2_provider``
     (``stapel_auth.E009``). The label is explicit so it cannot collide with a

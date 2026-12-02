@@ -152,7 +152,8 @@ def test_hostile_client_name_is_escaped_stripped_and_capped(oauth_server, browse
     page, _ = open_page(browser, DOCUMENT_CLIENT, redirect_uri=DOCUMENT_REDIRECT)
     html = text(page)
     assert "<script" not in html
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;Evil Na me" in html
+    # "<" and ">" are symbols (Sm): removed before the template escapes.
+    assert "scriptalert(1)/scriptEvil Na me" in html
     for invisible in ("\u202e", "\u200b", "\u2066", "\u00a0", "\u3000"):
         assert invisible not in html, repr(invisible)
     (claimed,) = re.findall(r'<div class="sa-row sa-claimed"><dt>[^<]*</dt><dd>([^<]*)</dd>', html)

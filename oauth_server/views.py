@@ -393,7 +393,7 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         with the mark and still without such a sign-in is a page, never a
         loop.
         """
-        mark = consent.login_mark_time(request.GET.get(consent.LOGIN_MARK_PARAM))
+        mark = consent.login_mark_time(request.GET.get(consent.LOGIN_MARK_PARAM), request.GET)
         needed_after = None
         if "login" in prompts:
             if mark is None:
@@ -438,7 +438,7 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             else:
                 query.pop("prompt")
         if mark:
-            query[consent.LOGIN_MARK_PARAM] = consent.login_mark()
+            query[consent.LOGIN_MARK_PARAM] = consent.login_mark(query)
         next_url = reverse("oauth2_provider:authorize") + ("?" + query.urlencode() if query else "")
         return redirect_to_login(next_url, resolve_url(settings.LOGIN_URL), self.get_redirect_field_name())["Location"]
 
@@ -481,7 +481,8 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
                 return self.error_page("error.refused", 403)
             return self.error_page("error.expired", 400)
         data = transaction.request
-        action = request.POST.get(consent.ACTION_FIELD)
+        actions = request.POST.getlist(consent.ACTION_FIELD)
+        action = actions[0] if len(actions) == 1 else None
         if action not in (consent.ALLOW, consent.DENY):
             application = self.current_client(transaction.client_id, data["redirect_uri"])
             if application is None:
@@ -603,6 +604,11 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             redirect_host=redirect_host,
             loopback=loopback,
             claimed_name=consent.display_name(application.name),
+            redirect_elsewhere=bool(
+                client_host
+                and not loopback
+                and consent.ascii_host(urlsplit(data["redirect_uri"]).hostname or "") != client_host
+            ),
         )
         grant = consent.grant_block(
             texts,

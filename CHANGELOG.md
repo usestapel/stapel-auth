@@ -204,6 +204,20 @@ django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
   it is older than 30 s; otherwise the new request gets a localised "too
   many requests are waiting" page (429, `Retry-After`, catalog key
   `error.busy`).
+- The sign-in mark (`stapel_login_after`) is bound to the authorize
+  request's `client_id`, `redirect_uri` and `state`, carries a random nonce
+  and lives 300 s (was 600 s, unbound): a mark lifted from one request no
+  longer counts in another.
+- A consent POST naming `action` more than once re-renders the page (400, no
+  code); it used to act on the last value.
+- The client's self-declared name loses symbols (`S*`: check marks, emoji,
+  currency and math signs, `<` `>`) and every word holding a "verified" stem
+  of a shipped catalog language. For a metadata-document client whose
+  redirect host (not loopback) differs from its `client_id` host the identity
+  block adds a neutral notice (`identity.redirect_elsewhere`).
+- MODULE.md: the required-blocks check proves textual presence only; the
+  `LOGIN_URL` re-auth contract for `stapel_login_after`;
+  `CSRF_FAILURE_VIEW`; keep `XFrameOptionsMiddleware`.
 - "Approved before" (the exemption from the fresh sign-in) counts only a
   credential the server would still honour: an unexpired access token or a
   refresh token the refresh grant would accept (unrevoked, still paired with

@@ -27,6 +27,7 @@
   "identity.heading": "Кто запрашивает доступ",
   "identity.name_label": "Название, которое приложение указало о себе (сообщено приложением, не проверено)",
   "identity.redirect_device": "приложению на этом устройстве",
+  "identity.redirect_elsewhere": "Ваш ответ уйдёт на другой сайт, не на адрес приложения.",
   "identity.redirect_label": "Ваш ответ будет отправлен",
   "identity.registered_label": "Зарегистрированное приложение (проверено)",
   "identity.registered_unnamed": "Приложение, зарегистрированное в этом сервисе",

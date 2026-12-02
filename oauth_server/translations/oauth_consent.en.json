@@ -27,6 +27,7 @@
   "identity.heading": "Who is asking",
   "identity.name_label": "Name the application gives itself (provided by the application, not verified)",
   "identity.redirect_device": "an application on this device",
+  "identity.redirect_elsewhere": "Your answer goes to a different site than the application's address.",
   "identity.redirect_label": "Your answer is sent to",
   "identity.registered_label": "Registered application (verified)",
   "identity.registered_unnamed": "An application registered with this service",

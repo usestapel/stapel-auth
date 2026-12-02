@@ -10,13 +10,16 @@ Modules:
   ``OAUTH2_PROVIDER`` dict. Free of django-oauth-toolkit imports, so a settings
   module can call it.
 - ``validators`` — the request validator (resource allowlist, loopback-only
-  ``http`` redirects, the hook points later slices fill).
+  ``http`` redirects, the principal policy, code replay and refresh-family
+  revocation, the client_id-from-assertion rule).
 - ``cimd`` — the client ID metadata document fetcher that normalises a
   document before stock DOT judges it.
-- ``views`` / ``urls`` — the authorize view, the RFC 8414 metadata and the URL
-  factory.
-- ``models`` / ``apps`` — the redeemed-code table of app
+- ``consent`` — the consent page: its transaction, blocks, texts, headers
+  and the continue page.
+- ``views`` / ``urls`` — the authorize, token, revocation and introspection
+  views, the RFC 8414 metadata and the URL factory.
+- ``models`` / ``apps`` — the redeemed-code and pending-consent tables of app
   ``stapel_auth_oauth_server`` (installed by hosts that turn the server on).
-- ``checks`` — boot checks (``stapel_auth.E009``–``E022``, ``W016``) and the
+- ``checks`` — boot checks (``stapel_auth.E009``–``E025``, ``W016``) and the
   mount-time posture check.
 """
