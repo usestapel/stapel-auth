@@ -11,6 +11,11 @@ these changes; the consent page proper is a later slice.
 - Every redirect back to the client carries the RFC 9207 ``iss`` parameter,
   error redirects included (stock DOT adds it to successful responses only).
 - It refuses to serve under a path containing ``/api/`` (stapel_auth.E019).
+- The resource owner is the session user only: a request carrying a bearer
+  ``Authorization`` header is refused (stapel-core's ``JWTAuthMiddleware``
+  would otherwise log in whoever a first-party JWT in that header names). A
+  signed-in user who is not active is refused (403), whatever the session
+  backend lets through.
 
 The token view answers ``unsupported_grant_type`` for any grant other than
 ``authorization_code`` and ``refresh_token`` before DOT sees the request
@@ -29,7 +34,7 @@ import json
 from urllib.parse import unquote_plus
 
 from django.contrib.auth.hashers import check_password, identify_hasher
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.http import JsonResponse
 from django.utils.crypto import constant_time_compare
 from django.utils.decorators import method_decorator
@@ -45,7 +50,7 @@ from oauth2_provider.views import OAuthServerMetadataView as DotServerMetadataVi
 from oauth2_provider.views import TokenView as DotTokenView
 
 from .config import SERVED_GRANT_TYPES
-from .validators import server_config
+from .validators import principal_refusal, server_config
 
 
 class _ConsentRequired(Exception):
@@ -60,6 +65,11 @@ class AuthorizationView(DotAuthorizationView):
                 f"The authorization server must not be served under '/api/' ({request.path!r}): "
                 "the consent form loses its CSRF protection there (stapel_auth.E019)."
             )
+        scheme = request.META.get("HTTP_AUTHORIZATION", "").split(" ", 1)[0]
+        if scheme.lower() == "bearer":
+            raise PermissionDenied("The authorization endpoint knows the resource owner from the session only.")
+        if request.user.is_authenticated and principal_refusal(request.user):
+            raise PermissionDenied("This account may not authorize clients.")
         return super().dispatch(request, *args, **kwargs)
 
     def get(self, request, *args, **kwargs):
@@ -119,7 +129,8 @@ class IntrospectionView(View):
       of ``OAUTH_SERVER["RESOURCE_SERVERS"]``. No bearer-token caller, no
       public client, never an empty secret. Anything else: 401.
     - ``active: true`` only for a live access token whose audience holds the
-      caller's resource; everything else is ``{"active": false}``.
+      caller's resource and whose user is active; everything else is
+      ``{"active": false}``.
     """
 
     http_method_names = ["post", "options"]
@@ -175,7 +186,12 @@ class IntrospectionView(View):
             .filter(token_checksum=hashlib.sha256(token_value.encode("utf-8")).hexdigest())
             .first()
         )
-        if token is None or not token.is_valid() or resource not in (token.resource or []):
+        if (
+            token is None
+            or not token.is_valid()
+            or resource not in (token.resource or [])
+            or principal_refusal(token.user)
+        ):
             return JsonResponse({"active": False})
         data = {
             "active": True,

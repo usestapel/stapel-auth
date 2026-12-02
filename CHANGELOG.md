@@ -70,6 +70,15 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
   list offers `none` registers as a public client with PKCE; nothing of its
   key material is stored. A malformed list refuses the document.
 
+### Second review fixes (same unreleased slice)
+
+- A deactivated or deleted user is refused at every point: consent (403),
+  code exchange and refresh (`invalid_grant`), introspection
+  (`active: false`). The floor is built in; `refuse_principal` and
+  `PRINCIPAL_POLICY` add host policy on top and cannot lift it.
+- The authorize endpoint takes the resource owner from the session only: a
+  bearer `Authorization` header (a first-party JWT) is refused with 403.
+
 ## [0.54.1] — 2026-11-20
 
 Patch. No migration. Requires stapel-core 0.99.5.

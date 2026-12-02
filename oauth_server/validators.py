@@ -21,8 +21,12 @@ On top of django-oauth-toolkit's validator:
   row is locked for rotation, a token another request already rotated
   revokes the family and answers ``invalid_grant`` (stock DOT takes it for a
   grace-period retry and fails on the hashed token).
-- **Hook points** for later slices, called today and doing nothing by default:
-  ``refuse_principal`` (token endpoint, code and refresh) and
+- **The principal floor**: a user who is not active (or no user at all) is
+  refused at the code exchange and at refresh (:func:`principal_refusal`,
+  also applied by the authorize and introspection views). It runs before the
+  host hook and no hook can lift it.
+- **Hook points** for later slices, called after the floor and doing nothing
+  by default: ``refuse_principal`` (token endpoint, code and refresh) and
   ``connection_alive`` (refresh).
 """
 from __future__ import annotations
@@ -48,6 +52,16 @@ def server_config() -> dict:
     from stapel_auth.conf import auth_settings
 
     return resolve_config(auth_settings.OAUTH_SERVER)
+
+
+def principal_refusal(user) -> str | None:
+    """Why *user* may not hold or use a credential of this server, whatever
+    the host policy says: missing (deleted) or not active."""
+    if user is None or getattr(user, "pk", None) is None:
+        return "no such user"
+    if not getattr(user, "is_active", False):
+        return "user is not active"
+    return None
 
 
 def redirect_uri_problem(uri) -> str | None:
@@ -203,10 +217,11 @@ class StapelOAuth2Validator(OAuth2Validator):
     # ----------------------------------------------------- hooks (later slices)
 
     def refuse_principal(self, user, request, *, step: str) -> str | None:
-        """Reason to refuse *user* at the token endpoint, or None.
+        """Host policy: a reason to refuse *user* at the token endpoint, or None.
 
         Called from ``validate_code`` (``step="code"``) and
-        ``validate_refresh_token`` (``step="refresh"``). Runs
+        ``validate_refresh_token`` (``step="refresh"``), after
+        :func:`principal_refusal` passed. Runs
         ``OAUTH_SERVER["PRINCIPAL_POLICY"]`` when one is configured; none is
         configured by default.
         """
@@ -224,22 +239,23 @@ class StapelOAuth2Validator(OAuth2Validator):
         """
         return True
 
+    def _principal_refused(self, request, *, step: str) -> bool:
+        user = request.user
+        reason = principal_refusal(user) or self.refuse_principal(user, request, step=step)
+        if reason:
+            log.info("oauth_server: %s refused for user %s: %s", step, getattr(user, "pk", None), reason)
+            return True
+        return False
+
     def validate_code(self, client_id, code, client, request, *args, **kwargs):
         if not super().validate_code(client_id, code, client, request, *args, **kwargs):
             return False
-        reason = self.refuse_principal(request.user, request, step="code")
-        if reason:
-            log.info("oauth_server: code exchange refused for user %s: %s", getattr(request.user, "pk", None), reason)
-            return False
-        return True
+        return not self._principal_refused(request, step="code")
 
     def validate_refresh_token(self, refresh_token, client, request, *args, **kwargs):
         if not super().validate_refresh_token(refresh_token, client, request, *args, **kwargs):
             return False
-        reason = self.refuse_principal(request.user, request, step="refresh")
-        if reason:
-            log.info("oauth_server: refresh refused for user %s: %s", getattr(request.user, "pk", None), reason)
+        if self._principal_refused(request, step="refresh"):
             return False
-        if not self.connection_alive(request.refresh_token_instance, request):
-            return False
-        return True
+        return self.connection_alive(request.refresh_token_instance, request)
+
