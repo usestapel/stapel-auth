@@ -44,7 +44,7 @@ from stapel_auth.tests.oauth_server_support import (  # noqa: E402
     pkce_pair,
     provider_settings,
     refresh,
-    sign_in,
+    sign_in_tracked,
 )
 
 user = support.user
@@ -88,7 +88,7 @@ def server(settings):
 def browser(user, settings):
     settings.LOGIN_URL = "/signin/"
     jar = Client()
-    jar.first_party_session = sign_in(jar, user)
+    jar.first_party_session = sign_in_tracked(jar, user)
     return jar
 
 
@@ -425,7 +425,7 @@ def test_exchange_moves_last_used_introspection_does_not(server, browser, app, c
 def test_sweep_ends_expired_connections_on_the_next_consent_page(server, browser, app, clock):
     _connect(browser, app)
     clock.advance(timedelta(days=91))
-    sign_in(browser, browser.first_party_session.user)
+    sign_in_tracked(browser, browser.first_party_session.user)
     _, challenge = pkce_pair()
     browser.get("/authorize/", authorize_params(app, challenge=challenge))
     assert _only_connection().end_reason == "absolute_expired"
@@ -437,7 +437,7 @@ def test_ended_connections_are_purged_after_retention(server, browser, app, cloc
     _connect(browser, app)
     end_connection(_only_connection(), "user_revoked")
     clock.advance(ENDED_RETENTION + DAY)
-    sign_in(browser, browser.first_party_session.user)
+    sign_in_tracked(browser, browser.first_party_session.user)
     _, challenge = pkce_pair()
     browser.get("/authorize/", authorize_params(app, challenge=challenge))
     assert _connections().filter(status="ended").count() == 0
@@ -496,7 +496,7 @@ def test_floor_refuses(server, browser, app, user, flag, settings, lenient_backe
     # Consent: a browser whose first-party token states the same flags.
     rows = _connections().count()
     if flag != "is_active":
-        sign_in(browser, user)
+        sign_in_tracked(browser, user)
     refused = browser.get("/authorize/", authorize_params(app, challenge=challenge, state="st-9"))
     assert refused.status_code in ((403,) if flag != "is_active" else (302, 403)), refused.status_code
     assert answer(browser, page).status_code in (400, 403)  # consent POST
@@ -658,7 +658,7 @@ def test_session_reuse_ends_only_its_connections(server, browser, app, user, set
 
     approved_here = _connect(browser, app)
     other_browser = Client()
-    other_session = sign_in(other_browser, user)
+    other_session = sign_in_tracked(other_browser, user)
     approved_there = _connect(other_browser, app)
 
     session = UserSession.objects.get(pk=browser.first_party_session.pk)

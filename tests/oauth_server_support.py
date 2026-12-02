@@ -77,9 +77,15 @@ def user(db):
 
 
 def sign_in(client, user, *, backend=None):
-    """Sign *user* in the way a browser is after an interactive sign-in: a
-    Django session plus the first-party access cookie of a stapel-auth
-    session created now (the consent step's recent sign-in signal)."""
+    """Sign *user* in with a Django session (``force_login``) plus the
+    first-party access cookie of a stapel-auth session created now (the
+    consent step's recent sign-in signal).
+
+    Not what the product does: the session row's ``jti`` is no refresh
+    token's, no refresh cookie is set, the access jti is not in the ledger
+    and the Django session exists without the JWT middleware's ``login()``.
+    Tests of what ends a session (sign out everywhere, password change,
+    refresh reuse) use :func:`sign_in_tracked`."""
     from datetime import timedelta
 
     from django.utils import timezone
@@ -97,6 +103,38 @@ def sign_in(client, user, *, backend=None):
     )
     access, _ = create_tokens_for_user(user, session_id=session.id)
     client.cookies[jwt_cookie_names()[0]] = access
+    return session
+
+
+def sign_in_tracked(client, user):
+    """Sign *user* in the way the product does after an interactive sign-in:
+    a tracked ``UserSession`` whose id is the tokens' ``sid``, whose ``jti``
+    is the refresh token's and whose access jti is recorded, and both
+    first-party cookies. No ``force_login``: the Django session is the one
+    stapel-core's JWT middleware creates on the first request."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from stapel_core.django.jwt.provider import jwt_provider
+    from stapel_core.django.jwt.utils import jwt_cookie_names
+
+    from stapel_auth.sessions.services import INTERACTIVE_NOW, SessionService, new_session_id
+    from stapel_auth.staff_roles import create_tokens_for_user
+
+    sid = new_session_id()
+    access, refresh_token = create_tokens_for_user(user, session_id=sid)
+    claims = jwt_provider.handler.decode_token(refresh_token, verify=False)
+    session = SessionService.create(
+        user,
+        claims["jti"],
+        timezone.now() + timedelta(days=7),
+        access_token=access,
+        session_id=sid,
+        authenticated_at=INTERACTIVE_NOW,
+    )
+    access_name, refresh_name = jwt_cookie_names()[:2]
+    client.cookies[access_name] = access
+    client.cookies[refresh_name] = refresh_token
     return session
 
 

@@ -29,11 +29,17 @@ from django.test import Client  # noqa: E402
 
 from stapel_auth.tests import oauth_server_support as support  # noqa: E402
 from stapel_auth.tests.oauth_server_support import (  # noqa: E402
+    answered_location,
+    authorize_params,
     exchange,
     full_flow,
     make_application,
     obtain_code,
+    pkce_pair,
+    query,
     refresh,
+    sign_in_tracked,
+    transaction_of,
 )
 from stapel_auth.tests.test_oauth_server_connections import (  # noqa: E402
     _exchange,
@@ -205,8 +211,8 @@ def test_sign_out_everywhere_racing_refresh(server, owner, user):
 def _lock_tables(queries):
     """Tables of the ``SELECT ... FOR UPDATE`` statements, in order."""
     order = []
-    for query in queries:
-        sql = query["sql"]
+    for captured in queries:
+        sql = captured["sql"]
         if "FOR UPDATE" not in sql:
             continue
         for table in ("stapel_auth_oauth_server_connection", "oauth2_provider_refreshtoken"):
@@ -324,3 +330,130 @@ def test_refresh_holding_the_lock_then_disconnect(server, owner, held_under_lock
         (response,) = answers
         assert response.status_code == 200, response.content
         assert _family_alive(response.json()["refresh_token"]) == (0, 0)
+
+
+# ---------------------------------------------------------------- the consent answer vs sign out everywhere
+
+F1_ROUNDS = 100
+
+
+def _open_page(jar, app):
+    verifier, challenge = pkce_pair()
+    page = jar.get("/authorize/", authorize_params(app, challenge=challenge))
+    assert page.status_code == 200, page.status_code
+    return verifier, transaction_of(page)
+
+
+def _code_of(response):
+    try:
+        return query(answered_location(response)).get("code")
+    except Exception:  # noqa: BLE001 - any non-redirect answer issued no code
+        return None
+
+
+def _live_connections(user):
+    from stapel_auth.oauth_server.connections import live
+    from stapel_auth.oauth_server.models import Connection
+
+    return live(Connection.objects.filter(user=user)).count()
+
+
+def _assert_no_survivor(user, app, code, verifier):
+    """Nothing the answer produced is usable after the trigger."""
+    if code is not None:
+        assert exchange(Client(), app, code, verifier).status_code == 400
+    assert _live_connections(user) == 0
+    from stapel_auth.oauth_server.models import Connection
+
+    assert not Connection.objects.filter(user=user, status="pending").exists()
+    assert not Connection.objects.filter(user=user, approved_sid="").exists()
+
+
+def test_answer_holding_the_user_lock_then_sign_out_everywhere(server, user, monkeypatch):
+    """The answer passed its session check and holds the user's row lock;
+    sign out everywhere runs meanwhile. Its listener waits for the lock, so
+    the pending connection it then lists is ended: no survivor."""
+    from stapel_auth.oauth_server import connections
+    from stapel_auth.sessions.services import SessionService
+
+    app = make_application()
+    for _ in range(ROUNDS):
+        jar = Client()
+        sign_in_tracked(jar, user)
+        verifier, tx = _open_page(jar, app)
+        inside, go = threading.Event(), threading.Event()
+        original = connections.at_cap
+
+        def paused(u, now=None, _original=original):
+            inside.set()
+            go.wait(10)
+            return _original(u, now)
+
+        monkeypatch.setattr(connections, "at_cap", paused)
+        out = []
+
+        def trigger():
+            inside.wait(10)
+            threading.Timer(0.3, go.set).start()
+            SessionService.revoke_all(user)
+
+        errors, finished = _run_pair(lambda: out.append(jar.post("/authorize/", {"transaction": tx, "action": "allow"})), trigger)
+        monkeypatch.setattr(connections, "at_cap", original)
+        assert finished and not errors, errors
+        _assert_no_survivor(user, app, _code_of(out[0]), verifier)
+
+
+def test_sign_out_everywhere_committed_before_the_answer_writes(server, user, monkeypatch):
+    """The answer was authenticated before sign out everywhere, which then
+    ran to the end (sessions revoked, listener done) before the answer took
+    the lock: the answer re-reads the session and is refused."""
+    from stapel_auth.oauth_server.views import AuthorizationView
+    from stapel_auth.sessions.services import SessionService
+
+    app = make_application()
+    original = AuthorizationView.consent_record
+    for _ in range(ROUNDS):
+        jar = Client()
+        sign_in_tracked(jar, user)
+        verifier, tx = _open_page(jar, app)
+        authenticated, go = threading.Event(), threading.Event()
+
+        def paused(self, request, data, _original=original):
+            record = _original(self, request, data)
+            authenticated.set()
+            go.wait(10)
+            return record
+
+        monkeypatch.setattr(AuthorizationView, "consent_record", paused)
+        out = []
+
+        def trigger():
+            authenticated.wait(10)
+            SessionService.revoke_all(user)
+            go.set()
+
+        errors, finished = _run_pair(lambda: out.append(jar.post("/authorize/", {"transaction": tx, "action": "allow"})), trigger)
+        monkeypatch.setattr(AuthorizationView, "consent_record", original)
+        assert finished and not errors, errors
+        assert out[0].status_code == 400 and _code_of(out[0]) is None
+        _assert_no_survivor(user, app, None, verifier)
+
+
+def test_answer_racing_sign_out_everywhere_free_running(server, user):
+    from stapel_auth.sessions.services import SessionService
+
+    app = make_application()
+    outcomes = {"refused": 0, "code ended": 0}
+    for _ in range(F1_ROUNDS):
+        jar = Client()
+        sign_in_tracked(jar, user)
+        verifier, tx = _open_page(jar, app)
+        out = []
+        _together(
+            lambda: out.append(jar.post("/authorize/", {"transaction": tx, "action": "allow"})),
+            lambda: SessionService.revoke_all(user),
+        )
+        code = _code_of(out[0])
+        outcomes["refused" if code is None else "code ended"] += 1
+        _assert_no_survivor(user, app, code, verifier)
+    print("answer vs sign out everywhere:", outcomes)

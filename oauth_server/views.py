@@ -509,9 +509,11 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
 
     def issue_code(self, request, application, data):
         """Issue the code for the consumed transaction *data*, together with
-        its pending connection (one transaction; the user's row locked so
-        concurrent answers cannot pass the cap together)."""
-        from django.contrib.auth import get_user_model
+        its pending connection, in one transaction under the user's row lock:
+        concurrent answers cannot pass the cap together, and the approving
+        first-party session must still be live when the connection is
+        written (an empty or revoked one refuses, as an answer after sign
+        out does)."""
         from django.db import transaction as db_transaction
 
         credentials = {
@@ -524,9 +526,16 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             "resource": list(data["resources"]),
             "stapel_consent": self.consent_record(request, data),
         }
+        approving_sid = credentials["stapel_consent"]["sid"]
         try:
-            with db_transaction.atomic():
-                get_user_model().objects.select_for_update().filter(pk=request.user.pk).exists()
+            with db_transaction.atomic(using=connections._db()):
+                connections.lock_user(request.user.pk)
+                # Read again under the lock: a sign out everywhere (or any
+                # other trigger) that committed since this request was
+                # authenticated refuses the answer, and one that has not yet
+                # listed the user's connections waits for this commit.
+                if not connections.approving_session_alive(request.user.pk, approving_sid):
+                    return self.error_page("error.expired", 400)
                 if connections.at_cap(request.user):
                     return self.cap_page()
                 uri, _headers, _body, _status = self.create_authorization_response(

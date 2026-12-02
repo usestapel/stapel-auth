@@ -55,6 +55,7 @@ import hashlib
 import logging
 from datetime import timedelta
 
+from django.core.exceptions import ValidationError
 from django.db import router, transaction
 from django.utils import timezone
 
@@ -372,17 +373,54 @@ def end_family(token_family, reason: str) -> None:
             revoke_family(token_family)
 
 
+def lock_user(user_id) -> None:
+    """Take the user's row lock (inside the caller's transaction). The
+    consent answer holds it from the approving-session check to the commit
+    of its pending connection, and :func:`end_for_user` takes it before
+    listing: a trigger either sees the new connection or the answer sees
+    the revoked session, never neither.
+
+    ``FOR NO KEY UPDATE``: the two holders exclude each other, while the
+    ``FOR KEY SHARE`` a token or grant insert takes on the user row (its
+    foreign key) does not wait, so a refresh holding a connection lock never
+    deadlocks against a trigger holding this one."""
+    from django.contrib.auth import get_user_model
+
+    User = get_user_model()
+    list(
+        User.objects.using(_db()).select_for_update(no_key=True).filter(pk=user_id).values_list("pk", flat=True)
+    )
+
+
+def approving_session_alive(user_id, sid, now=None) -> bool:
+    """Whether the first-party session *sid* of the user is unrevoked and
+    unexpired, read from the database now (not from the request's tokens,
+    which may predate a sign out everywhere)."""
+    from stapel_auth.models import UserSession
+
+    if not sid:
+        return False
+    now = now or timezone.now()
+    try:
+        return UserSession.objects.filter(pk=sid, user_id=user_id, is_revoked=False, expires_at__gt=now).exists()
+    except (ValueError, ValidationError):
+        return False
+
+
 def end_for_user(user_id, reason: str, *, approved_sid=None, actor=None) -> int:
     """End every pending or active connection of the user (only those the
-    first-party session *approved_sid* approved, when given)."""
+    first-party session *approved_sid* approved, when given), under the
+    user's row lock (see :func:`lock_user`)."""
     queryset = Connection.objects.filter(user_id=user_id, status__in=(PENDING, ACTIVE))
     if approved_sid is not None:
         if not str(approved_sid):
             return 0
         queryset = queryset.filter(approved_sid=str(approved_sid))
     ended = 0
-    for pk in list(queryset.values_list("pk", flat=True)):
-        ended += end_connection(pk, reason, actor)
+    with transaction.atomic(using=_db()):
+        lock_user(user_id)
+        for pk in list(queryset.values_list("pk", flat=True)):
+            ended += end_connection(pk, reason, actor)
     return ended
 
 
