@@ -53,8 +53,12 @@ from .models import AuthorizationTransaction
 
 #: A consent page answers for at most this long (seconds).
 TRANSACTION_SECONDS = 600
-#: Pending pages kept per user; older ones are dropped.
+#: Pending pages per user. At the cap a new page replaces the oldest one only
+#: if that one is older than TRANSACTION_EVICT_AFTER_SECONDS; otherwise the
+#: new request is refused, so a flood cannot push out the page the user is
+#: reading.
 TRANSACTIONS_PER_USER = 20
+TRANSACTION_EVICT_AFTER_SECONDS = 30
 #: The posted field holding the transaction id.
 TRANSACTION_FIELD = "transaction"
 #: The posted field naming the decision, and its two values.
@@ -107,6 +111,7 @@ TEXTS: dict[str, str] = {
     "error.expired": "This page has expired or has already been answered. Go back to the application and start again.",
     "error.refused": "This request was refused. Go back to the application and start again.",
     "error.principal": "This account cannot connect applications.",
+    "error.busy": "Too many requests are waiting for your answer. Answer one of them, or try again in a moment.",
     "error.client_gone": "This application is no longer allowed to connect.",
     "error.resource": "The application asked for access this service does not provide.",
     "error.reauth": "To connect this application, sign in again.",
@@ -340,10 +345,25 @@ def _binding(request, *, create: bool) -> str | None:
     return value
 
 
-def open_transaction(request, client_id: str, data: dict) -> str:
-    """Store *data* for this user and browser session; the opaque id."""
+def open_transaction(request, client_id: str, data: dict) -> str | None:
+    """Store *data* for this user and browser session; the opaque id, or
+    None when the user already has TRANSACTIONS_PER_USER pending pages and
+    none of them is older than TRANSACTION_EVICT_AFTER_SECONDS. The cap is
+    checked without a lock: concurrent requests may overshoot it by their
+    number, never evict a young page."""
     now = timezone.now()
     AuthorizationTransaction.objects.filter(expires__lt=now).delete()
+    pending = AuthorizationTransaction.objects.filter(user=request.user)
+    surplus = pending.count() - TRANSACTIONS_PER_USER + 1
+    if surplus > 0:
+        evictable = list(
+            pending.filter(created__lte=now - timedelta(seconds=TRANSACTION_EVICT_AFTER_SECONDS))
+            .order_by("created", "pk")
+            .values_list("pk", flat=True)[:surplus]
+        )
+        if len(evictable) < surplus:
+            return None
+        AuthorizationTransaction.objects.filter(pk__in=evictable).delete()
     token = secrets.token_urlsafe(32)
     AuthorizationTransaction.objects.create(
         id_checksum=_checksum(token),
@@ -354,13 +374,6 @@ def open_transaction(request, client_id: str, data: dict) -> str:
         created=now,
         expires=now + timedelta(seconds=TRANSACTION_SECONDS),
     )
-    stale = list(
-        AuthorizationTransaction.objects.filter(user=request.user)
-        .order_by("-created", "-pk")
-        .values_list("pk", flat=True)[TRANSACTIONS_PER_USER:]
-    )
-    if stale:
-        AuthorizationTransaction.objects.filter(pk__in=stale).delete()
     return token
 
 

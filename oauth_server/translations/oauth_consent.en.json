@@ -6,6 +6,7 @@
   "decision.deny": "Deny",
   "decision.hint": "Allow only applications you trust. If you did not start this, choose Deny.",
   "decision.question": "Allow this application to access your account?",
+  "error.busy": "Too many requests are waiting for your answer. Answer one of them, or try again in a moment.",
   "error.client_gone": "This application is no longer allowed to connect.",
   "error.expired": "This page has expired or has already been answered. Go back to the application and start again.",
   "error.invalid_request": "The application sent a request this service cannot accept.",

@@ -198,6 +198,12 @@ django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
   403 page (logging the request's session out) and an `/api/` mount with the
   E019 error before refusing to serve; a view's own handling now lives in
   `serve`, and `dispatch` refuses before calling it.
+- Pending consent pages: at the per-user cap (20) a new page used to drop
+  the oldest page whatever its age, so a loop of authorize requests pushed
+  out the page the user was reading. Now the oldest page makes room only if
+  it is older than 30 s; otherwise the new request gets a localised "too
+  many requests are waiting" page (429, `Retry-After`, catalog key
+  `error.busy`).
 - "Approved before" (the exemption from the fresh sign-in) counts only a
   credential the server would still honour: an unexpired access token or a
   refresh token the refresh grant would accept (unrevoked, still paired with

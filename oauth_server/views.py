@@ -330,6 +330,10 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         if stored_request_problem(data) is not None:
             return self.client_error(credentials, application, "invalid_request")
         token = consent.open_transaction(request, application.client_id, data)
+        if token is None:
+            response = self.error_page("error.busy", 429)
+            response["Retry-After"] = str(consent.TRANSACTION_EVICT_AFTER_SECONDS)
+            return response
         return self.consent_page(application, data, token)
 
     def unstorable_request(self, credentials, application, scopes):
