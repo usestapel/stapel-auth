@@ -258,6 +258,9 @@ def client_id_from_assertion(request) -> JsonResponse | None:
     return None
 
 
+# Django copies ``csrf_exempt`` from the class's own ``dispatch``; ServedByPosture
+# overrides it, so DOT's exemption has to be stated again here.
+@method_decorator(csrf_exempt, name="dispatch")
 class TokenView(ServedByPosture, DotTokenView):
     def post(self, request, *args, **kwargs):
         if request.POST.get("grant_type") not in SERVED_GRANT_TYPES:
@@ -268,6 +271,7 @@ class TokenView(ServedByPosture, DotTokenView):
         return super().post(request, *args, **kwargs)
 
 
+@method_decorator(csrf_exempt, name="dispatch")
 class RevokeTokenView(ServedByPosture, DotRevokeTokenView):
     def post(self, request, *args, **kwargs):
         refusal = client_id_from_assertion(request)

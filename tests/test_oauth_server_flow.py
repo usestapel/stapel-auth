@@ -902,3 +902,29 @@ def test_api_mount_is_refused(oauth_server, user, settings):
         browser.post("/auth/api/o/authorize/", data, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
     assert _grant_model().objects.count() == 0
     assert "stapel_auth.E019" in {m.id for m in check_oauth_server()}
+
+
+def test_client_endpoints_take_no_csrf_token(oauth_server, signed_in):
+    """A client (no cookies, no Origin or Referer, over https) reaches the
+    token, revocation and introspection endpoints: CSRF protects the consent
+    form only. Django copies ``csrf_exempt`` from the class's own dispatch,
+    so a subclass that overrides dispatch loses DOT's exemption."""
+    from django.test import Client
+
+    app = make_application()
+    code, verifier = obtain_code(signed_in, app)
+    machine = Client(enforce_csrf_checks=True)
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": APP_REDIRECT,
+        "client_id": app.client_id,
+        "code_verifier": verifier,
+    }
+    response = machine.post("/token/", data, secure=True)
+    assert response.status_code == 200, response.content[:200]
+    tokens = response.json()
+    response = machine.post("/revoke_token/", {"token": tokens["refresh_token"], "client_id": app.client_id}, secure=True)
+    assert response.status_code == 200, response.content[:200]
+    response = machine.post("/introspect/", {"token": tokens["access_token"]}, secure=True)
+    assert response.status_code == 401, response.content[:200]
