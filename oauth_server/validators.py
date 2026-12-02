@@ -14,9 +14,12 @@ On top of django-oauth-toolkit's validator:
 - **Only the advertised grants**: ``authorization_code`` and
   ``refresh_token``, for every client, whatever its row says; a token never
   gets the default resource without a user.
-- **A metadata-document client dies with its allowlist entry**: a row
-  registered through CIMD is refused at every endpoint once CIMD is off or its
-  host no longer passes the registration permission classes.
+- **A metadata-document client is suspended with its allowlist entry**: a
+  row registered through CIMD is refused at authorize, token and revocation
+  (here, on every client lookup) once CIMD is off or its host no longer
+  passes the registration permission classes, and its tokens introspect
+  inactive and are refused by the token exchange (``views._client_admitted``).
+  Nothing is revoked: re-allowing the host restores the connection.
 - **Interleaved refreshes are reuse**: after the presented refresh token's
   row is locked for rotation, a token another request already rotated
   revokes the family and answers ``invalid_grant`` (stock DOT takes it for a
@@ -495,13 +498,18 @@ class StapelOAuth2Validator(OAuth2Validator):
         exchange (``"exchange"``); *step* is for the log line. Runs
         ``OAUTH_SERVER["PRINCIPAL_POLICY"]`` (``policy(user) -> reason |
         None``) when one is configured. A refusal suspends: nothing is
-        revoked or ended.
+        revoked or ended. A policy that raises refuses (fail closed): the
+        error is logged and the step answers as for a refusal.
         """
         path = server_config()["PRINCIPAL_POLICY"]
         if not path:
             return None
         policy = import_string(path) if isinstance(path, str) else path
-        return policy(user)
+        try:
+            return policy(user)
+        except Exception:
+            log.exception("oauth_server: PRINCIPAL_POLICY raised at %s; refused", step)
+            return "the principal policy failed"
 
     def connection_alive(self, refresh_token, request) -> bool:
         """Whether the connection behind *refresh_token* may still refresh.

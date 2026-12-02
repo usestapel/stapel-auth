@@ -32,6 +32,7 @@ from oauth2_provider import cimd as dot_cimd  # noqa: E402
 
 from stapel_auth.oauth_server import cimd as our_cimd  # noqa: E402
 from stapel_auth.tests import oauth_server_support as support  # noqa: E402
+from stapel_auth.tests.test_oauth_server_connections import RS_SECRET  # noqa: E402
 from stapel_auth.tests.oauth_server_support import (  # noqa: E402
     location_of,
     CIMD_HOST,
@@ -626,14 +627,23 @@ def _reconfigure(settings, **overrides):
 def test_deallowlisted_host_is_dead(oauth_server, signed_in, client, documents, settings):
     """A registered metadata-document client is refused everywhere once its
     host leaves the allowlist, or once CIMD is off, without waiting for the
-    row's cache to expire."""
+    row's cache to expire: introspection answers inactive and the token
+    exchange invalid_grant too. A suspension: nothing is revoked."""
     from django.test import Client
+
+    from stapel_auth.tests.test_oauth_server_connections import _exchange, _introspect
+
+    delegation = {"DELEGATION_SCOPES": {"read": "files.read"}}
+    _reconfigure(settings, **delegation)
+    support.make_application(client_id=support.RESOURCE_SERVER_ID, confidential=True, secret=RS_SECRET, redirect_uris=())
 
     client_id = documents.url("/life.json")
     documents.json("/life.json", public_document(client_id))
     code, verifier = _issue(signed_in, client, client_id)
     app = registered(client_id)
     tokens = exchange(client, app, code, verifier, redirect_uri=REDIRECT).json()
+    assert _introspect(tokens["access_token"])["active"] is True
+    assert _exchange(tokens["access_token"]).status_code == 200
     pending, pending_verifier = _issue(signed_in, client, client_id)
 
     def all_refused(label):
@@ -650,15 +660,20 @@ def test_deallowlisted_host_is_dead(oauth_server, signed_in, client, documents, 
         assert response.status_code in (400, 401), (label, "code exchange", response.status_code)
         response = Client().post("/revoke_token/", {"token": tokens["access_token"], "client_id": client_id})
         assert response.status_code == 401, (label, "revoke", response.status_code)
+        assert _introspect(tokens["access_token"]) == {"active": False}, (label, "introspection")
+        response = _exchange(tokens["access_token"])
+        assert response.status_code == 400 and response.json()["error"] == "invalid_grant", (label, "token exchange")
         assert len(documents.requested) == fetched, (label, "a refused client must not trigger a fetch")
 
-    _reconfigure(settings, CIMD_ALLOWED_HOSTS=["other.example.org"])
+    _reconfigure(settings, CIMD_ALLOWED_HOSTS=["other.example.org"], **delegation)
     all_refused("host removed")
-    _reconfigure(settings, CIMD_ENABLED=False)
+    _reconfigure(settings, CIMD_ENABLED=False, **delegation)
     all_refused("CIMD off")
 
     # The refusal is policy, not data loss: re-allowed, the family works again.
-    _reconfigure(settings)
+    _reconfigure(settings, **delegation)
+    assert _introspect(tokens["access_token"])["active"] is True
+    assert _exchange(tokens["access_token"]).status_code == 200
     response = refresh(Client(), app, tokens["refresh_token"])
     assert response.status_code == 200, response.content
 

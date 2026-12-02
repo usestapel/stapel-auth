@@ -975,6 +975,17 @@ def _host_policy_refusal(user, *, step: str) -> str | None:
     return validator.refuse_principal(user, None, step=step)
 
 
+def _client_admitted(token, request) -> bool:
+    """Whether the client the token was issued to is still admitted: a
+    metadata-document client whose host left the allowlist, or with CIMD
+    off, is not (a suspension: nothing is revoked, re-allowing restores)."""
+    application = token.application
+    if application is None:
+        return False
+    validator = oauth2_settings.OAUTH2_VALIDATOR_CLASS()
+    return validator.cimd_client_admitted(application, request)
+
+
 class IntrospectionView(ResourceServerEndpoint):
     """RFC 7662 introspection for the configured resource servers only.
 
@@ -1005,6 +1016,7 @@ class IntrospectionView(ResourceServerEndpoint):
             or not connections.verdict(connection)[0]
             or connection.user_id != token.user_id
             or _host_policy_refusal(token.user, step="introspect")
+            or not _client_admitted(token, request)
         ):
             return JsonResponse({"active": False})
         data = {
@@ -1088,7 +1100,7 @@ class TokenExchangeView(ResourceServerEndpoint):
         if token is None or not token.is_valid() or resource not in (token.resource or []):
             return refused
         found = connections.for_access_token(token)
-        if found is None or found.user_id != token.user_id:
+        if found is None or found.user_id != token.user_id or not _client_admitted(token, self.request):
             return refused
         with db_transaction.atomic():
             connection = connections.lock(found.pk)
