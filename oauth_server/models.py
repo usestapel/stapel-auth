@@ -1,6 +1,8 @@
 """The authorization server's own tables. No django-oauth-toolkit import."""
 from __future__ import annotations
 
+import uuid
+
 from django.conf import settings
 from django.db import models
 
@@ -53,3 +55,103 @@ class AuthorizationTransaction(models.Model):
 
     class Meta:
         verbose_name = "authorization transaction"
+
+
+class Connection(models.Model):
+    """One consent: what a user granted one client, and the credentials that
+    belong to it.
+
+    Created ``pending`` when the user answers Allow (the request that knows
+    the approving session, address and what the page showed), ``active``
+    when its authorization code is exchanged, ``ended`` exactly once and only
+    through :func:`stapel_auth.oauth_server.connections.end_connection`.
+    Every token family, access token and delegated token minted under it
+    dies with it. Lifecycle and reasons: ``connections.py``.
+    """
+
+    PENDING = "pending"
+    ACTIVE = "active"
+    ENDED = "ended"
+    STATUSES = ((PENDING, "pending"), (ACTIVE, "active"), (ENDED, "ended"))
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # Erasure ends the user's connections first (blacklisting what they
+    # minted); a cascade from a plain user delete takes the rows with it.
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    # Not a foreign key: metadata-document application rows are purged and
+    # re-registered by django-oauth-toolkit.
+    client_id = models.CharField(max_length=255, db_index=True)
+    # Exactly what the consent page showed: the verified host of a
+    # metadata-document client (empty for a registered one), the name (the
+    # operator's for a verified client, else the client's sanitised own),
+    # and where the answer went.
+    client_host = models.CharField(max_length=255, blank=True, default="")
+    client_name = models.CharField(max_length=64, blank=True, default="")
+    client_verified = models.BooleanField(default=False)
+    redirect_uri = models.CharField(max_length=2048)
+    redirect_host = models.CharField(max_length=255, blank=True, default="")
+    resources = models.JSONField(default=list)
+    scopes = models.JSONField(default=list)
+    status = models.CharField(max_length=8, choices=STATUSES, default=PENDING)
+    # SHA-256 of the authorization code issued with this consent; cleared at
+    # activation.
+    code_checksum = models.CharField(max_length=64, null=True, blank=True, unique=True)
+    # django-oauth-toolkit's refresh-token family started by the exchange.
+    token_family = models.UUIDField(null=True, blank=True, unique=True)
+    # The exchange's access token, only for an exchange that issued no
+    # refresh token.
+    access_token_checksum = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    # The first-party session that approved (its id; no foreign key: session
+    # rows are deleted) and when that session last proved a credential.
+    approved_sid = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    approved_authenticated_at = models.DateTimeField(null=True, blank=True)
+    # Shown only to the user; cleared when the connection ends.
+    approved_ip = models.GenericIPAddressField(null=True, blank=True)
+    approved_user_agent = models.CharField(max_length=256, blank=True, default="")
+    # The language the consent page was shown in.
+    language = models.CharField(max_length=16, blank=True, default="")
+    consented_at = models.DateTimeField()
+    activated_at = models.DateTimeField(null=True, blank=True)
+    # Moves on refresh and on token exchange, never on introspection.
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    # consented_at + CONNECTION_ABSOLUTE_SECONDS; never moved.
+    absolute_expires_at = models.DateTimeField()
+    ended_at = models.DateTimeField(null=True, blank=True)
+    end_reason = models.CharField(max_length=24, blank=True, default="")
+    # Set by the new-connection notification once it is requested.
+    notified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "connection"
+        indexes = [
+            models.Index(fields=["user", "status"], name="stapel_oas_conn_user_status"),
+            models.Index(fields=["status", "absolute_expires_at"], name="stapel_oas_conn_status_abs"),
+            models.Index(fields=["status", "last_used_at"], name="stapel_oas_conn_status_used"),
+            models.Index(fields=["status", "consented_at"], name="stapel_oas_conn_status_cons"),
+            models.Index(fields=["status", "ended_at"], name="stapel_oas_conn_status_ended"),
+        ]
+
+    def __str__(self):
+        return f"Connection {self.pk} ({self.status})"
+
+
+class DelegatedMint(models.Model):
+    """A delegated token minted by the token exchange for a connection: its
+    ``jti`` is blacklisted in the shared revocation store when the
+    connection ends, so a disconnect is immediate in every service.
+
+    Rows a day past ``expires_at`` are deleted by the next exchange.
+    """
+
+    connection = models.ForeignKey(Connection, on_delete=models.CASCADE, related_name="mints")
+    jti = models.CharField(max_length=64, unique=True)
+    # client_id of the resource server that asked.
+    resource_server = models.CharField(max_length=255)
+    issued_at = models.DateTimeField()
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        verbose_name = "delegated token mint"
+        indexes = [
+            models.Index(fields=["connection", "expires_at"], name="stapel_oas_mint_conn_exp"),
+        ]
