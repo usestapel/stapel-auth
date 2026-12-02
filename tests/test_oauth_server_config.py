@@ -480,16 +480,12 @@ def test_every_public_way_to_the_patterns_is_guarded(settings):
 
 
 @needs_dot
-@pytest.mark.parametrize("gate", [False, True])
-def test_stock_dot_urls_are_an_error(settings, gate):
-    """django-oauth-toolkit's own urls (or views) mounted outside the factory
-    serve DOT's defaults: an Error, gate on or off."""
+def test_stock_dot_urls_are_an_error(settings):
+    """django-oauth-toolkit's own urls (or views) mounted beside the factory
+    serve DOT's defaults: an Error while the server is on."""
     from django.core import checks
 
-    if gate:
-        _configure(settings)
-    else:
-        settings.STAPEL_AUTH = {**(getattr(settings, "STAPEL_AUTH", None) or {}), "AUTH_OAUTH_SERVER": False}
+    _configure(settings)
     settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_stock_dot_urls"
     errors = [e for e in checks.run_checks(tags=["stapel_auth"]) if e.id == "stapel_auth.E021"]
     assert len(errors) == 1, errors
@@ -497,6 +493,20 @@ def test_stock_dot_urls_are_an_error(settings, gate):
 
     settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_urls"
     assert [e for e in checks.run_checks(tags=["stapel_auth"]) if e.id == "stapel_auth.E021"] == []
+
+
+@needs_dot
+def test_gate_off_host_using_dot_itself_gets_no_finding(settings):
+    """A host that runs django-oauth-toolkit for its own purposes and never
+    turns this server on: no check of this package says anything about it."""
+    from django.core import checks
+
+    settings.STAPEL_AUTH = {**(getattr(settings, "STAPEL_AUTH", None) or {}), "AUTH_OAUTH_SERVER": False}
+    settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_stock_dot_urls"
+    findings = [
+        m for m in checks.run_checks() if m.id.startswith("stapel_auth.") and m.id >= "stapel_auth.E009"
+    ]
+    assert findings == []
 
 
 def test_gate_off_mounts_nothing(settings):

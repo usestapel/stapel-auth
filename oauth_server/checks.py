@@ -29,8 +29,10 @@
   cookie the consent form needs.
 - ``stapel_auth.E021`` — a view of django-oauth-toolkit itself (its
   ``oauth2_provider.urls``, or any of its views) is mounted in the URLconf:
-  it serves DOT's defaults, not the posture verified here. Runs whether the
-  gate is on or off; it resolves the URLconf, as Django's own ``urls`` check
+  it serves DOT's defaults, not the posture verified here. Like every check
+  here it runs only while the gate is on: a host that uses
+  django-oauth-toolkit for its own purposes and never turns this server on
+  gets no finding. It resolves the URLconf, as Django's own ``urls`` check
   and ``E019`` do, and cannot see URLconfs other than ``ROOT_URLCONF``
   (per-request ``request.urlconf``, other sites).
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
@@ -306,7 +308,7 @@ def stock_dot_routes() -> list[str]:
 
 @checks.register("stapel_auth")
 def check_stock_dot_urls(app_configs=None, **kwargs):
-    if find_spec("oauth2_provider") is None:
+    if not _gate_on() or find_spec("oauth2_provider") is None:
         return []
     try:
         routes = stock_dot_routes()
