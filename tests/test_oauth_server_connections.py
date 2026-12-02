@@ -256,6 +256,44 @@ def test_code_without_connection_mints_nothing(server, browser, app, user):
     assert get_access_token_model().objects.count() == 0
 
 
+def test_validate_code_alone_refuses_a_code_without_connection(server, browser, app, user):
+    """The first layer by itself: ``validate_code`` is False once the
+    pending connection is gone, even with a valid grant row."""
+    from oauthlib.common import Request as OAuthRequest
+
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    code, _ = obtain_code(browser, app)
+    request = OAuthRequest("https://auth.example.com/token/")
+    request.user = user
+    assert StapelOAuth2Validator().validate_code(app.client_id, code, app, request)
+    _connections().all().delete()
+    request = OAuthRequest("https://auth.example.com/token/")
+    assert not StapelOAuth2Validator().validate_code(app.client_id, code, app, request)
+
+
+def test_token_write_alone_refuses_a_code_without_connection(server, browser, app, monkeypatch):
+    """The second layer by itself: the connection vanishes after
+    ``validate_code`` passed (a concurrent end); the token write finds no
+    pending connection and mints nothing."""
+    from oauth2_provider.models import get_access_token_model
+
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    code, verifier = obtain_code(browser, app)
+    original = StapelOAuth2Validator.validate_code
+
+    def validated_then_ended(self, *args, **kwargs):
+        ok = original(self, *args, **kwargs)
+        _connections().all().delete()
+        return ok
+
+    monkeypatch.setattr(StapelOAuth2Validator, "validate_code", validated_then_ended)
+    response = exchange(Client(), app, code, verifier)
+    assert response.status_code == 400 and _error(response) == "invalid_grant"
+    assert get_access_token_model().objects.count() == 0
+
+
 def test_pending_connection_expires_with_code(server, browser, app, clock):
     code, verifier = obtain_code(browser, app)
     clock.advance(timedelta(seconds=61))
@@ -317,6 +355,23 @@ def test_absolute_cap(server, browser, app, clock):
     connection = _only_connection()
     assert connection.status == "ended" and connection.end_reason == "absolute_expired"
     assert _exchange(tokens["access_token"]).status_code == 400
+
+
+def test_introspection_refuses_a_live_token_past_the_absolute_end(server, browser, app, clock):
+    """An access token issued just before the absolute end outlives it;
+    introspection still answers inactive (the connection is the authority,
+    not the token's own expiry), and introspecting ends nothing."""
+    tokens = _connect(browser, app)
+    absolute_end = _only_connection().absolute_expires_at
+    while absolute_end - timezone.now() > timedelta(days=7):
+        clock.advance(timedelta(days=7))
+        tokens = refresh(Client(), app, tokens["refresh_token"]).json()
+    clock.advance(absolute_end - timezone.now() - timedelta(minutes=5))
+    tokens = refresh(Client(), app, tokens["refresh_token"]).json()
+    assert _introspect(tokens["access_token"])["active"] is True
+    clock.advance(timedelta(minutes=10))
+    assert _introspect(tokens["access_token"]) == {"active": False}
+    assert _only_connection().status == "active"
 
 
 def test_idle_cap(server, browser, app, clock):
