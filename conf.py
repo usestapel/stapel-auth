@@ -340,6 +340,15 @@ DEFAULTS = {
     # and is a plain login for an account that has none. A guest row is never
     # "an existing account" here: a grant is how a guest stops being one.
     'AUTH_LOGIN_GRANT_EXISTING_ACCOUNTS': 'login',
+    # OAuth 2.1 authorization server for third-party clients (stapel_auth.
+    # oauth_server, extra `oauth-server`): authorize, token, revoke,
+    # introspect and RFC 8414 metadata through get_oauth_server_urls(). Off by
+    # default; its settings live in OAUTH_SERVER below.
+    'AUTH_OAUTH_SERVER': False,
+    # The authorization server's configuration (oauth_server/config.py:
+    # CONFIG_DEFAULTS). OAUTH2_PROVIDER is built from it by
+    # oauth_server.config.build_oauth2_provider_settings.
+    'OAUTH_SERVER': {},
     # Legacy credential endpoint POST /token/ — the pre-0.4 alias of
     # /password/login/, kept for clients pinned to the TokenPair response
     # shape. Off by default: it is a second door onto password login, and a
@@ -433,6 +442,9 @@ _NO_ENV = tuple(
     'AUTH_SIGNUP_ATTRIBUTION',
     # A dotted-path seam: it decides what code runs on every sign-up.
     'AUTH_SIGNUP_CONSENT_RESOLVER',
+    # Issuer, resource allowlist and the CIMD host allowlist are trust
+    # anchors of the authorization server.
+    'OAUTH_SERVER',
 )
 
 # NB: OAUTH_PROVIDER_CLASSES / REREGISTRATION_MODEL are intentionally NOT in

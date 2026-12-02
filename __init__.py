@@ -32,6 +32,7 @@ _LAZY_EXPORTS = {
     "get_anonymous_urls": (".urls", "get_anonymous_urls"),
     "get_magic_link_urls": (".urls", "get_magic_link_urls"),
     "get_mfa_urls": (".urls", "get_mfa_urls"),
+    "get_oauth_server_urls": (".urls", "get_oauth_server_urls"),
     "get_oauth_urls": (".urls", "get_oauth_urls"),
     "get_openid_urls": (".urls", "get_openid_urls"),
     "get_otp_urls": (".urls", "get_otp_urls"),

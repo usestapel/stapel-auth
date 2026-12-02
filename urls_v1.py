@@ -42,7 +42,7 @@ __all__ = [
     'get_otp_urls', 'get_anonymous_urls', 'get_password_urls', 'get_oauth_urls',
     'get_sso_urls', 'get_mfa_urls', 'get_qr_urls', 'get_magic_link_urls',
     'get_login_grant_urls', 'get_sessions_urls', 'get_jwt_status_urls', 'get_admin_api_urls',
-    'get_security_urls', 'get_openid_urls', 'get_verification_urls',
+    'get_security_urls', 'get_openid_urls', 'get_verification_urls', 'get_oauth_server_urls',
     'get_site_bootstrap_urls', 'urlpatterns',
 ]
 
@@ -310,6 +310,39 @@ def get_login_grant_urls(enabled=None):
     return _gated('login_grant', enabled, ('AUTH_LOGIN_GRANT',), [
         path('grant/exchange/', LoginGrantViewSet.as_view({'post': 'exchange'}), name='grant_exchange'),
     ])
+
+
+def get_oauth_server_urls(enabled=None):
+    """OAuth 2.1 authorization server (``stapel_auth.oauth_server``). Gated by
+    AUTH_OAUTH_SERVER; needs the ``oauth-server`` extra.
+
+    Returns one namespaced include (``oauth2_provider``) holding
+    ``authorize/``, ``token/``, ``revoke_token/``, ``introspect/`` and
+    ``.well-known/oauth-authorization-server``. It is a separate mount, not
+    part of this module's ``v1/`` set, and never part of ``urlpatterns``:
+    django-oauth-toolkit is optional, and nothing here imports it while the
+    gate is off. Its views are plain Django views, so the gate entry owns no
+    ``docs/schema.json`` operation.
+    """
+    GATE_REGISTRY['oauth_server'] = GateEntry('oauth_server', ('AUTH_OAUTH_SERVER',), ())
+    if not _gate(enabled, 'AUTH_OAUTH_SERVER'):
+        return []
+    from importlib.util import find_spec
+
+    if find_spec('oauth2_provider') is None:
+        from django.core.exceptions import ImproperlyConfigured
+
+        raise ImproperlyConfigured(
+            "AUTH_OAUTH_SERVER is on but django-oauth-toolkit is not installed: "
+            "pip install 'stapel-auth[oauth-server]'"
+        )
+    from .oauth_server.urls import urlpatterns_for_mount
+
+    return urlpatterns_for_mount()
+
+
+# Declared at import like every other entry; the full set below never mounts it.
+get_oauth_server_urls(enabled=False)
 
 
 def get_sso_urls(enabled=None):

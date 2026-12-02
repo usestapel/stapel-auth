@@ -1,5 +1,46 @@
 # Changelog
 
+## [Unreleased]
+
+Minor. No migration of this app; the `oauth-server` extra brings
+django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
+`AUTH_OAUTH_SERVER` is on.
+
+### Added — OAuth 2.1 authorization server (`stapel_auth.oauth_server`)
+
+- New extra `oauth-server` (`django-oauth-toolkit>=3.4.1,<3.5`, also in `all`)
+  and gate `AUTH_OAUTH_SERVER` (off). `get_oauth_server_urls()` mounts
+  `authorize/`, `token/`, `revoke_token/`, `introspect/` and
+  `/.well-known/oauth-authorization-server` in the `oauth2_provider`
+  namespace; nothing imports django-oauth-toolkit while the gate is off.
+- `STAPEL_AUTH["OAUTH_SERVER"]` (issuer, resources, CIMD host allowlist,
+  scopes, lifetimes, principal policy) and
+  `oauth_server.config.build_oauth2_provider_settings`, which writes the
+  `OAUTH2_PROVIDER` dict. Fixed by the builder: PKCE with S256 only, no
+  implicit or password grant, RFC 9207 `iss`, hashed token storage, refresh
+  rotation with family revocation and no grace window, no DCR, no OIDC,
+  forced consent.
+- Validator: RFC 8707 resource allowlist when the code is written, at the code
+  exchange and at refresh; a grant with no resource gets the configured
+  default before its row is written; `http` redirect URIs only on loopback.
+  Hook points `refuse_principal` and `connection_alive` (no-op by default).
+- CIMD fetcher that keeps django-oauth-toolkit's transport and normalises a
+  document to the authorization-code grant with `none` client
+  authentication, or refuses it.
+- Authorize view: a client's `approval_prompt` is ignored; error redirects
+  carry `iss` too. Metadata never advertises `none` for introspection and
+  never derives the issuer from `Host`.
+- Boot checks `stapel_auth.E009`–`E015` (extra or app missing, effective
+  settings drift from the builder, issuer, empty CIMD allowlist, resources,
+  scopes, principal policy).
+
+### Known gap
+
+- django-oauth-toolkit 3.4.1's CIMD fetch deadline does not bound a body
+  that arrives slowly (urllib3 applies it per read).
+  `tests/test_oauth_server_cimd.py::test_cimd_ssrf_slow_body` is a strict
+  xfail that flips when it holds.
+
 ## [0.54.1] — 2026-11-20
 
 Patch. No migration. Requires stapel-core 0.99.5.

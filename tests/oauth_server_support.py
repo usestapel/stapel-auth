@@ -1,0 +1,163 @@
+"""Shared fixtures and helpers for the authorization server tests.
+
+Imported only by test modules that already required django-oauth-toolkit.
+Hosts are example.com-style; nothing here names a real client.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import secrets
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from stapel_auth.oauth_server.config import build_oauth2_provider_settings
+
+ISSUER = "https://auth.example.com"
+RESOURCE = "https://mcp.example.com/mcp"
+SECOND_RESOURCE = "https://api.example.com/v2"
+FOREIGN_RESOURCE = "https://foreign.example.net/api"
+CIMD_HOST = "clients.example.com"
+APP_REDIRECT = "https://app.example.org/callback"
+
+CONFIG = {
+    "ISSUER": ISSUER,
+    "RESOURCES": [RESOURCE, SECOND_RESOURCE],
+    "CIMD_ALLOWED_HOSTS": [CIMD_HOST],
+    "SCOPES": {"read": "Read your data"},
+}
+
+
+def provider_settings(config=None, **overrides) -> dict:
+    built = build_oauth2_provider_settings(config or CONFIG)
+    # Test isolation only: DOT caches its oauthlib server per view class.
+    built["ALWAYS_RELOAD_OAUTHLIB_CORE"] = True
+    built.update(overrides)
+    return built
+
+
+@pytest.fixture
+def oauth_server(settings):
+    """The server switched on, configured from CONFIG, mounted at the root."""
+    settings.STAPEL_AUTH = {
+        **(getattr(settings, "STAPEL_AUTH", None) or {}),
+        "AUTH_OAUTH_SERVER": True,
+        "OAUTH_SERVER": dict(CONFIG),
+    }
+    settings.OAUTH2_PROVIDER = provider_settings()
+    settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_urls"
+    # DOT's stock authorize template loads its stylesheet through {% static %}.
+    settings.STATIC_URL = "/static/"
+    return settings
+
+
+@pytest.fixture
+def user(db):
+    from django.contrib.auth import get_user_model
+
+    return get_user_model().objects.create_user(
+        username=f"resource-owner-{secrets.token_hex(4)}",
+        email=f"owner-{secrets.token_hex(4)}@example.com",
+        password=secrets.token_urlsafe(16),
+    )
+
+
+@pytest.fixture
+def signed_in(client, user):
+    client.force_login(user)
+    return client
+
+
+def make_application(*, client_id="test-public-client", redirect_uris=(APP_REDIRECT,), confidential=False, secret=None):
+    from oauth2_provider.models import get_application_model
+
+    Application = get_application_model()
+    kwargs = {}
+    if secret is not None:
+        kwargs["client_secret"] = secret
+    return Application.objects.create(
+        client_id=client_id,
+        name="Example client",
+        client_type=Application.CLIENT_CONFIDENTIAL if confidential else Application.CLIENT_PUBLIC,
+        authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
+        redirect_uris=" ".join(redirect_uris),
+        user=None,
+        **kwargs,
+    )
+
+
+def pkce_pair() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def authorize_params(app, *, redirect_uri=APP_REDIRECT, challenge=None, method="S256", resource=None, state="st-1", scope="read"):
+    params = {
+        "response_type": "code",
+        "client_id": app if isinstance(app, str) else app.client_id,
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "scope": scope,
+    }
+    if challenge is not None:
+        params["code_challenge"] = challenge
+        if method is not None:
+            params["code_challenge_method"] = method
+    if resource is not None:
+        params["resource"] = resource
+    return params
+
+
+def approve(client, params, *, allow=True):
+    """POST the consent form the way the stock template submits it."""
+    data = {key: value for key, value in params.items() if key != "resource"}
+    if "resource" in params:
+        data["resource"] = params["resource"]
+    if allow:
+        data["allow"] = "Authorize"
+    return client.post("/authorize/", data)
+
+
+def query(location: str) -> dict:
+    return {key: values[0] for key, values in parse_qs(urlsplit(location).query, keep_blank_values=True).items()}
+
+
+def obtain_code(client, app, *, resource=None, redirect_uri=APP_REDIRECT):
+    verifier, challenge = pkce_pair()
+    params = authorize_params(app, redirect_uri=redirect_uri, challenge=challenge, resource=resource)
+    page = client.get("/authorize/", params)
+    assert page.status_code == 200, page.content[:400]
+    response = approve(client, params)
+    assert response.status_code == 302, response.content[:400]
+    answer = query(response["Location"])
+    assert "code" in answer, response["Location"]
+    return answer["code"], verifier
+
+
+def exchange(client, app, code, verifier, *, redirect_uri=APP_REDIRECT, resource=None):
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "client_id": app.client_id,
+        "code_verifier": verifier,
+    }
+    if resource is not None:
+        data["resource"] = resource
+    return client.post("/token/", data)
+
+
+def refresh(client, app, refresh_token, *, resource=None):
+    data = {"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": app.client_id}
+    if resource is not None:
+        data["resource"] = resource
+    return client.post("/token/", data)
+
+
+def full_flow(client, app, **kwargs) -> dict:
+    code, verifier = obtain_code(client, app, **kwargs)
+    response = exchange(client, app, code, verifier)
+    assert response.status_code == 200, response.content
+    return response.json()

@@ -2,7 +2,7 @@
 
 User authentication and account access: sign-up and sign-in with email or phone one-time codes, passwords, social (OAuth) accounts, corporate SSO (SAML/OIDC), magic links, QR hand-off and passkeys; guest (anonymous) access; two-factor authentication and step-up verification; session and device management with a security audit trail.
 
-Contract: axes 32 · surface 18 · extension points 7 · operations 122 · error codes 146 · flows 4.
+Contract: axes 33 · surface 18 · extension points 8 · operations 122 · error codes 146 · flows 4.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -39,6 +39,8 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
 - AUTH_OAUTH_REGISTRATION [bool, default true] — Sign-up with a social account
   New users can create an account through Google, GitHub, Apple and other configured OAuth providers.
   gates 7 operation(s); kept mounted by AUTH_OAUTH_LOGIN
+- AUTH_OAUTH_SERVER [bool, default false] — Act as an OAuth authorization server for third-party apps
+  Third-party clients get user-consented, resource-bound tokens over OAuth 2.1 (code + PKCE, rotating refresh, metadata-document clients from allowlisted hosts). Needs the oauth-server extra. Off by default.
 - AUTH_PASSKEY_LOGIN [bool, default true] — Sign-in with passkeys
   Users sign in with platform passkeys (Face ID, fingerprint, hardware security keys) via WebAuthn; also usable as a second factor.
   gates 8 operation(s); kept mounted by AUTH_TOTP
@@ -154,6 +156,8 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   Standard Django user swap — subclass stapel-core's AbstractStapelUser; this module only ever uses get_user_model().
 - OAUTH_PROVIDER_CLASSES [dotted_path_list]
   Register additional OAuth providers (subclass stapel_core.oauth.OAuthProvider in the host app, append the dotted path) — no fork.
+- OAUTH_SERVER.PRINCIPAL_POLICY [dotted_path]
+  policy(user) -> reason | None; a reason refuses the user at the OAuth server's token endpoint.
 - REREGISTRATION_MODEL [dotted_path]
   Swap the model that stores re-registration hashes; resolved lazily, stapel-gdpr is not a hard dependency.
 - STAPEL_VERIFICATION.EXTRA_FACTORS [dotted_path_list]

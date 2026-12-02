@@ -45,6 +45,9 @@ AXIS_GROUP = axis_group_rules(
         # registration may store the ad click that produced the
         # account (attribution.py).
         "AUTH_SIGNUP_ATTRIBUTION": "auth.registration",
+        # Not a sign-in method: this deployment acting as an OAuth
+        # authorization server for third-party clients (oauth_server/).
+        "AUTH_OAUTH_SERVER": "auth.oauth_server",
     },
     suffix={
         "_REGISTRATION": "auth.registration",

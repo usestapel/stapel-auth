@@ -640,3 +640,8 @@ def check_registration_without_login(app_configs=None, **kwargs):
 
 
 __all__ += ["W015_REGISTRATION_WITHOUT_LOGIN", "check_registration_without_login"]
+
+
+# The authorization server's checks (E009-E015) live with it; this import
+# registers them. It does not import django-oauth-toolkit.
+from stapel_auth.oauth_server import checks as _oauth_server_checks  # noqa: E402,F401

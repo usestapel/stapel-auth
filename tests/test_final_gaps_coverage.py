@@ -131,10 +131,19 @@ class UrlFactoryGateTests(TestCase):
     def test_every_factory_returns_patterns_when_enabled(self):
         from stapel_auth import urls_v1 as auth_urls
 
+        from importlib.util import find_spec
+
+        from django.core.exceptions import ImproperlyConfigured
+
         for name in auth_urls.__all__:
             if not name.startswith("get_"):
                 continue
             with self.subTest(factory=name):
+                if name == "get_oauth_server_urls" and find_spec("oauth2_provider") is None:
+                    # Forced on without its extra: refuses instead of mounting nothing.
+                    with self.assertRaises(ImproperlyConfigured):
+                        getattr(auth_urls, name)(enabled=True)
+                    continue
                 self.assertTrue(getattr(auth_urls, name)(enabled=True))
 
 

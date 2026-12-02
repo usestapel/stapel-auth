@@ -92,9 +92,16 @@ saml = [
 celery = [
     "celery>=5.3",
 ]
+# OAuth 2.1 authorization server for third-party clients
+# (stapel_auth.oauth_server, gate AUTH_OAUTH_SERVER). Held to the 3.4 line:
+# the server builds DOT's settings and subclasses its validator and CIMD
+# fetcher, so a minor DOT release is a reviewed bump, not a resolver choice.
+oauth-server = [
+    "django-oauth-toolkit>=3.4.1,<3.5",
+]
 # All extras
 all = [
-    "stapel-auth[phone,oauth,saml,celery]",
+    "stapel-auth[phone,oauth,saml,celery,oauth-server]",
 ]
 
 [tool.setuptools]
@@ -114,6 +121,7 @@ packages = [
     "stapel_auth.openid",
     "stapel_auth.admin",
     "stapel_auth.verification",
+    "stapel_auth.oauth_server",
     # The consumer half of the user projection: a models-free Django app a
     # service installs on its own (INSTALLED_APPS gets "stapel_auth.projection",
     # never "stapel_auth"), so it must ship as its own package directory.

@@ -18,7 +18,7 @@ Full-featured authentication as a single pip-installable Django app (`stapel_aut
 - **Signup context** (`signup_context.py`): every sign-up door accepts an optional opaque `signup_context` object and copies it verbatim into `user.signed_up` — how another module (a referral code) learns about the visit without a second client call. Auth never reads it. See *The sign-up milestone* below.
 - **Flow registry** (`flows.py`): documented business flows consumed by `stapel_core.flows` tooling.
 
-Public package API (`stapel_auth/__init__.py`, lazy `__all__`): `auth_settings`, `PROVIDER_REGISTRY`, `BEAT_SCHEDULE` (Celery beat schedule for the delayed-change tasks, see below), the staff-role assignment services `assign_staff_role`, `revoke_staff_role`, `staff_roles_for` (admin-suite AS-2, see below), `fictional_phone(rng=None)` (a valid E.164 number from the reserved NANP 555-0100..0199 range; no pytest, no Django at import — for runtime seeders; `stapel_auth.testing.unique_phone` walks the same pool), and the per-feature URL factories `get_admin_api_urls`, `get_anonymous_urls`, `get_magic_link_urls`, `get_mfa_urls`, `get_oauth_urls`, `get_openid_urls`, `get_otp_urls`, `get_password_urls`, `get_qr_urls`, `get_security_urls`, `get_sessions_urls`, `get_sso_urls`, `get_verification_urls`.
+Public package API (`stapel_auth/__init__.py`, lazy `__all__`): `auth_settings`, `PROVIDER_REGISTRY`, `BEAT_SCHEDULE` (Celery beat schedule for the delayed-change tasks, see below), the staff-role assignment services `assign_staff_role`, `revoke_staff_role`, `staff_roles_for` (admin-suite AS-2, see below), `fictional_phone(rng=None)` (a valid E.164 number from the reserved NANP 555-0100..0199 range; no pytest, no Django at import — for runtime seeders; `stapel_auth.testing.unique_phone` walks the same pool), and the per-feature URL factories `get_admin_api_urls`, `get_anonymous_urls`, `get_magic_link_urls`, `get_mfa_urls`, `get_oauth_server_urls` (optional extra, see *OAuth authorization server*), `get_oauth_urls`, `get_openid_urls`, `get_otp_urls`, `get_password_urls`, `get_qr_urls`, `get_security_urls`, `get_sessions_urls`, `get_sso_urls`, `get_verification_urls`.
 
 ## Extension points (fork-free)
 
@@ -71,6 +71,8 @@ Public package API (`stapel_auth/__init__.py`, lazy `__all__`): `auth_settings`,
 | `AUTH_OAUTH_LOGIN` | `True` | Gates both OAuth doors. The redirect flow (`/oauth/{provider}/authorize/` → `/callback/`) is safe by construction. **`POST /oauth/login/` — the token-body endpoint — is only safe once `OAUTH_ACCEPTED_AUDIENCES` pins which client IDs may vouch for an identity**; unpinned or unverifiable it refuses. See "The token-body OAuth endpoint" below |
 | `OAUTH_ACCEPTED_AUDIENCES` | `{}` | `{provider_id: [client_id, ...]}` — the OAuth client IDs a caller-supplied access token may have been issued to. A **list**, because one project legitimately has separate client IDs per platform (Google issues distinct Web / iOS / Android IDs). Unset for a provider = its own `client_id` from `OAUTH_PROVIDERS`. `no_env` — it is the trust anchor of the token-body endpoint |
 | `AUTH_PASSWORD_LOGIN` | `False` | Password login gate |
+| `AUTH_OAUTH_SERVER` | `False` | This deployment as an OAuth 2.1 authorization server for third-party clients (extra `oauth-server`). See *OAuth authorization server* below |
+| `OAUTH_SERVER` | `{}` | That server's configuration (`oauth_server/config.py: CONFIG_DEFAULTS`). `no_env` |
 | `AUTH_LEGACY_TOKEN_LOGIN` | `False` | The deprecated `POST /token/` alias of `/password/login/`. Off: the route answers 403 (and is not mounted at all by `get_sessions_urls()`). When on it also requires `AUTH_PASSWORD_LOGIN`, and applies the same lockout and the same `PASSWORD_LOGIN_STEP_UP` challenge as the dedicated path |
 | `OAUTH_STEP_UP` | `False` | TOTP challenge after OAuth login |
 | `PASSWORD_LOGIN_STEP_UP` | `True` | TOTP challenge after password login |
@@ -729,6 +731,47 @@ regenerate: `tests/test_error_i18n.py` (`check_translation_catalogs` — E on
 missing/stale/params/byte-instability); regenerate with
 `STAPEL_REGEN_ERROR_I18N=1 pytest tests/test_error_i18n.py::test_regen` and commit
 `translations/errors.ru.json`, `translations/.state.json`, `docs/errors.{en,ru}.md`.
+
+### OAuth authorization server — `stapel_auth.oauth_server` (extra `oauth-server`)
+
+Third-party clients (an AI assistant's connector, an integration) obtain user-consented, resource-bound tokens from this deployment. Built on django-oauth-toolkit (DOT) 3.4.x; nothing in `stapel_auth` imports DOT unless the gate is on and the factory is called.
+
+Wiring (host):
+
+```python
+INSTALLED_APPS += ["oauth2_provider"]
+STAPEL_AUTH = {
+    "AUTH_OAUTH_SERVER": True,
+    "OAUTH_SERVER": {
+        "ISSUER": "https://auth.example.com",            # https origin, never from Host
+        "RESOURCES": ["https://mcp.example.com/mcp"],    # RFC 8707 allowlist, exact strings
+        "CIMD_ALLOWED_HOSTS": ["clients.example.com"],   # ALLOWED_HOSTS syntax
+        "SCOPES": {"read": "Read your data"},
+    },
+}
+from stapel_auth.oauth_server.config import build_oauth2_provider_settings
+OAUTH2_PROVIDER = build_oauth2_provider_settings(STAPEL_AUTH["OAUTH_SERVER"])
+
+# urls.py — at the root: RFC 8414 puts the metadata of a path-less issuer there
+from stapel_auth.urls import get_oauth_server_urls
+urlpatterns += get_oauth_server_urls()
+```
+
+`OAUTH_SERVER` keys (`CONFIG_DEFAULTS`): `ISSUER`, `ISSUER_ALLOW_PATH` (False), `RESOURCES`, `DEFAULT_RESOURCE` (first of `RESOURCES`), `CIMD_ENABLED` (True), `CIMD_ALLOWED_HOSTS`, `SCOPES`, `DEFAULT_SCOPES` (None = all), `ACCESS_TOKEN_LIFETIME_SECONDS` (3600), `REFRESH_TOKEN_IDLE_SECONDS` (30 days, counted by DOT from the access token's expiry), `PRINCIPAL_POLICY` (dotted path to `policy(user) -> reason | None`).
+
+**Not configurable** (`config.FIXED`): PKCE required with S256 only; no implicit or password grant; RFC 9207 `iss`; hashed access/refresh tokens; refresh rotation, family revocation on replay, grace 0 (DOT cannot combine hashed storage with a grace window, `oauth2_provider.E001`); exact redirect matching, `http` only on loopback (any port, `localhost` included); no DCR; no OIDC; forced consent. Change the server through `OAUTH_SERVER`, never by editing `OAUTH2_PROVIDER`: `E010` compares the effective DOT settings with the builder's output at boot, because DOT ignores a misspelt key silently.
+
+| Piece | Where | Contract |
+|---|---|---|
+| Validator | `oauth_server/validators.py: StapelOAuth2Validator` | Resource allowlist when the code is written (`save_authorization_code`), at the exchange and at refresh (`_check_and_set_request_resource`); a missing resource becomes `DEFAULT_RESOURCE` on the grant row, once |
+| Hook: principal | `StapelOAuth2Validator.refuse_principal(user, request, *, step)` | Called at `validate_code` (`step="code"`) and `validate_refresh_token` (`"refresh"`); a reason → `invalid_grant`. Runs `PRINCIPAL_POLICY` if set |
+| Hook: connection | `StapelOAuth2Validator.connection_alive(refresh_token, request)` | Called on refresh after DOT accepted the token; `False` → `invalid_grant`. Always `True` today |
+| CIMD fetcher | `oauth_server/cimd.py: NormalisingMetadataFetcher` | DOT's `SafeMetadataFetcher.fetch()` unchanged, then the document becomes `grant_types=["authorization_code","refresh_token"]` iff it allows `authorization_code`, and `token_endpoint_auth_method="none"` iff it offers `none` (absent means `client_secret_basic`, refused). Delete it when `test_stock_dot_still_refuses` fails |
+| Authorize view | `oauth_server/views.py: AuthorizationView` | DOT's stock view and template; ignores a client's `approval_prompt`; `iss` on error redirects too. Unauthenticated users go to `settings.LOGIN_URL?next=<request path>` (DOT's `LoginRequiredMixin`) |
+| Metadata | `oauth_server/views.py: ServerMetadataView` | DOT's RFC 8414 view; issuer and endpoint URLs from `ISSUER`; introspection never lists `none` |
+| Checks | `oauth_server/checks.py` | `E009` extra/app missing · `E010` settings drift · `E011` issuer · `E012` CIMD on, allowlist empty · `E013` resources · `E014` scopes (`introspection` reserved: a token carrying it may introspect any token) · `E015` policy does not import |
+
+Known gaps, each with a test: DOT's CIMD fetch deadline does not bound a slowly dripped body (`test_cimd_ssrf_slow_body`, strict xfail); `invalid_target` from the token endpoint comes back as JSON under `Content-Type: text/html` (DOT). Out of this slice: the consent page, connections, the exchange endpoint, `skip_authorization` on manually created applications (honoured by DOT's view).
 
 ### Config axes + `capabilities.json` — the fourth contract artifact (ETALON)
 

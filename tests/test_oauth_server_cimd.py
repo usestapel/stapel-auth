@@ -1,0 +1,391 @@
+"""Client ID Metadata Documents: SSRF controls, normalisation, removal trigger.
+
+Documents are served by a real TLS server on 127.0.0.1 with a throwaway CA.
+To reach it, the transport tests replace exactly one thing: the resolution
+step (``oauth2_provider.cimd._resolve_and_validate``) answers 127.0.0.1, and
+the fetcher's TLS context trusts the throwaway CA. Everything after that —
+the connection, redirects, size cap, deadline, document validation — is the
+code under test. The private-address case keeps the real resolution step and
+fakes the DNS answer instead.
+"""
+from __future__ import annotations
+
+import ast
+import datetime
+import inspect
+import json
+import logging
+import socket
+import ssl
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+pytest.importorskip("oauth2_provider")
+
+import urllib3  # noqa: E402
+from oauth2_provider import cimd as dot_cimd  # noqa: E402
+
+from stapel_auth.oauth_server import cimd as our_cimd  # noqa: E402
+from stapel_auth.tests import oauth_server_support as support  # noqa: E402
+from stapel_auth.tests.oauth_server_support import (  # noqa: E402
+    CIMD_HOST,
+    authorize_params,
+    pkce_pair,
+    provider_settings,
+)
+
+# Fixtures shared with the other authorization server tests.
+oauth_server = support.oauth_server
+signed_in = support.signed_in
+user = support.user
+
+pytestmark = pytest.mark.django_db
+
+REDIRECT = "https://assistant.example.org/callback"
+
+
+# ------------------------------------------------------------ TLS fixture
+
+
+def _make_certificate(tmp_path):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, CIMD_HOST)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(CIMD_HOST)]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    cert_path = tmp_path / "cert.pem"
+    key_path = tmp_path / "key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return cert_path, key_path
+
+
+class DocumentServer:
+    """Routes: path -> callable(handler). Records every path requested."""
+
+    def __init__(self, cert_path, key_path):
+        self.routes = {}
+        self.requested = []
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                server.requested.append(self.path)
+                route = server.routes.get(self.path)
+                if route is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                route(self)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert_path, key_path)
+        self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def url(self, path):
+        return f"https://{CIMD_HOST}:{self.port}{path}"
+
+    def json(self, path, document):
+        body = json.dumps(document).encode()
+
+        def route(handler):
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+
+        self.routes[path] = route
+        return self.url(path)
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def documents(tmp_path, monkeypatch):
+    cert_path, key_path = _make_certificate(tmp_path)
+    server = DocumentServer(cert_path, key_path)
+    real_context = ssl.create_default_context
+
+    # Trust the throwaway CA, and resolve the allowlisted host to the server.
+    monkeypatch.setattr(dot_cimd.ssl, "create_default_context", lambda *a, **k: real_context(cafile=str(cert_path)))
+    monkeypatch.setattr(dot_cimd, "_resolve_and_validate", lambda hostname, port: ["127.0.0.1"])
+    yield server
+    server.close()
+
+
+def public_document(url, **fields):
+    document = {
+        "client_id": url,
+        "client_name": "Example Assistant",
+        "client_uri": "https://assistant.example.org",
+        "redirect_uris": [REDIRECT],
+        "response_types": ["code"],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "token_endpoint_auth_method": "none",
+    }
+    document.update(fields)
+    return document
+
+
+def authorize(client, client_id):
+    _, challenge = pkce_pair()
+    return client.get("/authorize/", authorize_params(client_id, redirect_uri=REDIRECT, challenge=challenge))
+
+
+def registered(client_id):
+    from oauth2_provider.models import get_application_model
+
+    return get_application_model().objects.filter(client_id=client_id).first()
+
+
+def resolution_failures(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "oauth2_provider.cimd"]
+
+
+# ------------------------------------------------------------ SSRF
+
+
+def test_cimd_ssrf_private_address(oauth_server, signed_in, caplog, monkeypatch):
+    """An allowlisted host that resolves to a private address is never contacted."""
+    pools = []
+    monkeypatch.setattr(urllib3, "HTTPSConnectionPool", lambda *a, **k: pools.append(a) or pytest.fail("connected"))
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.30.40", port))],
+    )
+    client_id = f"https://{CIMD_HOST}/private.json"
+    with caplog.at_level(logging.INFO, logger="oauth2_provider.cimd"):
+        response = authorize(signed_in, client_id)
+    assert response.status_code == 400
+    assert registered(client_id) is None
+    assert pools == []
+    assert any("non-public address" in m for m in resolution_failures(caplog))
+
+
+def test_cimd_ssrf_redirect_not_followed(oauth_server, signed_in, documents, caplog):
+    target = documents.json("/elsewhere.json", public_document(documents.url("/elsewhere.json")))
+
+    def redirect(handler):
+        handler.send_response(302)
+        handler.send_header("Location", target)
+        handler.end_headers()
+
+    documents.routes["/moved.json"] = redirect
+    client_id = documents.url("/moved.json")
+    with caplog.at_level(logging.INFO, logger="oauth2_provider.cimd"):
+        response = authorize(signed_in, client_id)
+    assert response.status_code == 400
+    assert registered(client_id) is None
+    assert documents.requested == ["/moved.json"]
+    assert any("HTTP 302" in m for m in resolution_failures(caplog))
+
+
+def test_cimd_ssrf_oversize_body(oauth_server, signed_in, documents, caplog):
+    client_id = documents.url("/big.json")
+    documents.json("/big.json", public_document(client_id, padding="x" * (17 * 1024)))
+    with caplog.at_level(logging.INFO, logger="oauth2_provider.cimd"):
+        response = authorize(signed_in, client_id)
+    assert response.status_code == 400
+    assert registered(client_id) is None
+    assert any("maximum allowed size" in m for m in resolution_failures(caplog))
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "django-oauth-toolkit 3.4.1 + urllib3 2.x: SafeMetadataFetcher passes "
+        "Timeout(total=remaining), which urllib3 applies to each socket read, not to "
+        "the whole body, so a body dripped one byte per read interval holds the "
+        "request far past CIMD_FETCH_TIMEOUT_SECONDS. When this starts passing, the "
+        "deadline holds: drop the marker."
+    ),
+)
+def test_cimd_ssrf_slow_body(oauth_server, signed_in, documents, settings, caplog):
+    """A body dripped slower than the fetch deadline is abandoned near the deadline."""
+    settings.OAUTH2_PROVIDER = provider_settings(CIMD_FETCH_TIMEOUT_SECONDS=1)
+    client_id = documents.url("/slow.json")
+    body = b'{"client_id": "x"}'
+
+    def slow(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        try:
+            for byte in body:
+                handler.wfile.write(bytes([byte]))
+                handler.wfile.flush()
+                time.sleep(0.4)  # < the 1 s read timeout, so every read succeeds
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError, OSError):
+            pass
+
+    documents.routes["/slow.json"] = slow
+    started = time.monotonic()
+    with caplog.at_level(logging.INFO, logger="oauth2_provider.cimd"):
+        response = authorize(signed_in, client_id)
+    elapsed = time.monotonic() - started
+    assert response.status_code == 400
+    assert registered(client_id) is None
+    assert resolution_failures(caplog), "the fetch must fail, not complete"
+    assert elapsed < 3.0, f"held the request {elapsed:.1f}s against a 1s deadline"
+
+
+def test_cimd_ssrf_host_not_allowlisted(oauth_server, signed_in, monkeypatch):
+    """A host outside the allowlist: no resolution, no socket, no row."""
+    touched = []
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: touched.append(("getaddrinfo", a)) or [])
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: touched.append(("create_connection", a)))
+    real_connect = socket.socket.connect
+    monkeypatch.setattr(
+        socket.socket, "connect", lambda self, *a: touched.append(("connect", a)) or real_connect(self, *a)
+    )
+    monkeypatch.setattr(urllib3, "HTTPSConnectionPool", lambda *a, **k: touched.append(("pool", a)))
+    client_id = "https://clients.evil.example.net/app.json"
+    response = authorize(signed_in, client_id)
+    assert response.status_code == 400
+    assert registered(client_id) is None
+    assert touched == []
+
+
+def test_fetcher_keeps_super():
+    """The subclass delegates the transport to DOT: AST of the module."""
+    tree = ast.parse(inspect.getsource(our_cimd))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+    assert imported.isdisjoint({"socket", "ssl", "urllib3", "requests", "http", "httpx", "urllib"}), imported
+
+    (fetcher,) = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "NormalisingMetadataFetcher"]
+    assert [ast.unparse(b) for b in fetcher.bases] == ["SafeMetadataFetcher"]
+    methods = {n.name: n for n in fetcher.body if isinstance(n, ast.FunctionDef)}
+    assert set(methods) == {"fetch"}, "only fetch() may be overridden"
+    calls_super = [
+        n
+        for n in ast.walk(methods["fetch"])
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "fetch"
+        and isinstance(n.func.value, ast.Call)
+        and getattr(n.func.value.func, "id", None) == "super"
+    ]
+    assert len(calls_super) == 1
+    assert issubclass(our_cimd.NormalisingMetadataFetcher, dot_cimd.SafeMetadataFetcher)
+
+
+# ------------------------------------------------------------ normalisation
+
+#: Neutral fixtures shaped like public-client documents seen in the wild:
+#: more grant types than this server implements, or several auth methods.
+MULTI_GRANT = {"grant_types": ["authorization_code", "refresh_token", "client_credentials"]}
+MULTI_AUTH_METHOD = {"token_endpoint_auth_method": ["none", "client_secret_basic"]}
+
+
+def test_cimd_normalise(oauth_server, signed_in, documents):
+    from oauth2_provider.models import get_application_model
+
+    Application = get_application_model()
+    for path, fields in (("/multi-grant.json", MULTI_GRANT), ("/multi-auth.json", MULTI_AUTH_METHOD)):
+        client_id = documents.url(path)
+        documents.json(path, public_document(client_id, **fields))
+        response = authorize(signed_in, client_id)
+        assert response.status_code == 200, (path, response.content[:300])
+        app = registered(client_id)
+        assert app.client_type == Application.CLIENT_PUBLIC
+        assert app.authorization_grant_type == Application.GRANT_AUTHORIZATION_CODE
+        assert app.registration_source == Application.RegistrationSource.CIMD
+
+    # authorization_code next to implicit: registered for the code grant only.
+    client_id = documents.url("/with-implicit.json")
+    documents.json("/with-implicit.json", public_document(client_id, grant_types=["implicit", "authorization_code"]))
+    assert authorize(signed_in, client_id).status_code == 200
+    assert registered(client_id).authorization_grant_type == Application.GRANT_AUTHORIZATION_CODE
+
+    refused = {
+        "/implicit-only.json": {"grant_types": ["implicit"]},
+        "/no-code-grant.json": {"grant_types": ["client_credentials", "refresh_token"]},
+        "/secret-method.json": {"token_endpoint_auth_method": "client_secret_basic"},
+        "/methods-without-none.json": {"token_endpoint_auth_method": ["client_secret_basic", "private_key_jwt"]},
+    }
+    for path, fields in refused.items():
+        client_id = documents.url(path)
+        documents.json(path, public_document(client_id, **fields))
+        response = authorize(signed_in, client_id)
+        assert response.status_code == 400, path
+        assert registered(client_id) is None, path
+
+    # A document that names no auth method claims client_secret_basic (RFC 7591).
+    client_id = documents.url("/no-method.json")
+    document = public_document(client_id)
+    del document["token_endpoint_auth_method"]
+    documents.json("/no-method.json", document)
+    assert authorize(signed_in, client_id).status_code == 400
+    assert registered(client_id) is None
+
+
+def test_normalise_never_keeps_unknown_grant_types():
+    url = "https://clients.example.com/app.json"
+    document = public_document(url, grant_types=["authorization_code", "implicit", "password", "urn:example:custom"])
+    assert our_cimd.normalise_cimd_document(document)["grant_types"] == ["authorization_code", "refresh_token"]
+    with pytest.raises(dot_cimd.CIMDError):
+        our_cimd.normalise_cimd_document(public_document(url, grant_types=["implicit"]))
+
+
+def test_stock_dot_still_refuses(oauth_server, signed_in, documents, settings, caplog):
+    """The removal trigger: stock DOT 3.4.1 refuses both fixtures.
+
+    When this fails, DOT accepts such documents itself: delete
+    stapel_auth/oauth_server/cimd.py and its setting.
+    """
+    settings.OAUTH2_PROVIDER = provider_settings(CIMD_METADATA_FETCHER="oauth2_provider.cimd.SafeMetadataFetcher")
+    expected = {
+        "/stock-multi-grant.json": (MULTI_GRANT, "exactly one non-refresh grant type"),
+        "/stock-multi-auth.json": (MULTI_AUTH_METHOD, "CIMD clients must be public"),
+    }
+    for path, (fields, reason) in expected.items():
+        client_id = documents.url(path)
+        documents.json(path, public_document(client_id, **fields))
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="oauth2_provider.cimd"):
+            response = authorize(signed_in, client_id)
+        assert response.status_code == 400, path
+        assert registered(client_id) is None, path
+        assert any(reason in m for m in resolution_failures(caplog)), resolution_failures(caplog)

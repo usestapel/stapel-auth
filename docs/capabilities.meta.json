@@ -45,6 +45,11 @@
       "summary": "Add step-up verification factors to the stapel-core registry alongside the built-ins this module registers (otp_email, otp_phone, totp, passkey)."
     },
     {
+      "name": "OAUTH_SERVER.PRINCIPAL_POLICY",
+      "kind": "dotted_path",
+      "summary": "policy(user) -> reason | None; a reason refuses the user at the OAuth server's token endpoint."
+    },
+    {
       "name": "AUTH_SIGNUP_CONSENT_RESOLVER",
       "kind": "dotted_path",
       "summary": "Host consent reader for user.signed_up; unset = unknown, raising = denied."
@@ -134,6 +139,11 @@
       "business_label": "What a login grant may do to an address that already has an account",
       "summary": "A grant is a passwordless sign-in minted by a trusted module. This decides what happens when its address already owns a full account: sign it in ('login', the default), turn the grant down and let the person use their own sign-in ('refuse'), or sign in only after the account's second factor answers ('step_up').",
       "behavior": "'refuse' answers POST /grant/exchange/ with 403 error.403.grant_existing_account; 'step_up' answers with a TOTP challenge (status=TOTP_REQUIRED) for an account that has TOTP, and an ordinary session for one that does not. A guest (anonymous) account is never treated as 'existing' — a grant is how a guest stops being one."
+    },
+    "AUTH_OAUTH_SERVER": {
+      "business_label": "Act as an OAuth authorization server for third-party apps",
+      "summary": "Third-party clients get user-consented, resource-bound tokens over OAuth 2.1 (code + PKCE, rotating refresh, metadata-document clients from allowlisted hosts). Needs the oauth-server extra. Off by default.",
+      "behavior": "When on, get_oauth_server_urls() mounts authorize/, token/, revoke_token/, introspect/ and /.well-known/oauth-authorization-server (django-oauth-toolkit views, not part of docs/schema.json). Security posture is fixed by the settings builder; the host configures issuer, resources, client-document hosts, scopes and lifetimes in STAPEL_AUTH['OAUTH_SERVER']."
     },
     "AUTH_ANONYMOUS": {
       "business_label": "Guest access without an account",

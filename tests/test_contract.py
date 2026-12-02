@@ -222,6 +222,9 @@ _EXPECTED_AXES = {
     "AUTH_EMAIL_PLACEMENT", "AUTH_PHONE_PLACEMENT", "AUTH_PASSWORD_PLACEMENT",
     "AUTH_MAGIC_LINK_PLACEMENT", "AUTH_SSO_PLACEMENT", "AUTH_OAUTH_PLACEMENT",
     "AUTH_QR_PLACEMENT", "AUTH_PASSKEY_PLACEMENT",
+    # auth.oauth_server — this deployment as an OAuth authorization server
+    # (oauth_server/, extra `oauth-server`); its endpoints are not DRF views.
+    "AUTH_OAUTH_SERVER",
 }
 
 #: Placement axes are enum-kind (string default) and gate no operations —
@@ -243,7 +246,7 @@ def test_capabilities_axes_inventory():
     login-grant-existing-accounts policy, all grouped."""
     doc = _capabilities()
     assert {a["key"] for a in doc["axes"]} == _EXPECTED_AXES
-    assert len(doc["axes"]) == 32
+    assert len(doc["axes"]) == 33
     for axis in doc["axes"]:
         expected_kind = "enum" if axis["key"] in _ENUM_AXES else "bool"
         assert axis["kind"] == expected_kind, axis["key"]

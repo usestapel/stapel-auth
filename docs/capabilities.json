@@ -504,6 +504,21 @@
       }
     },
     {
+      "key": "AUTH_OAUTH_SERVER",
+      "kind": "bool",
+      "default": false,
+      "group": "auth.oauth_server",
+      "gates": {
+        "operations": [],
+        "co_gates": [],
+        "behavior": "When on, get_oauth_server_urls() mounts authorize/, token/, revoke_token/, introspect/ and /.well-known/oauth-authorization-server (django-oauth-toolkit views, not part of docs/schema.json). Security posture is fixed by the settings builder; the host configures issuer, resources, client-document hosts, scopes and lifetimes in STAPEL_AUTH['OAUTH_SERVER']."
+      },
+      "curated": {
+        "summary": "Third-party clients get user-consented, resource-bound tokens over OAuth 2.1 (code + PKCE, rotating refresh, metadata-document clients from allowlisted hosts). Needs the oauth-server extra. Off by default.",
+        "business_label": "Act as an OAuth authorization server for third-party apps"
+      }
+    },
+    {
       "key": "AUTH_LEGACY_TOKEN_LOGIN",
       "kind": "bool",
       "default": false,
@@ -703,6 +718,11 @@
       "name": "STAPEL_VERIFICATION.EXTRA_FACTORS",
       "kind": "dotted_path_list",
       "summary": "Add step-up verification factors to the stapel-core registry alongside the built-ins this module registers (otp_email, otp_phone, totp, passkey)."
+    },
+    {
+      "name": "OAUTH_SERVER.PRINCIPAL_POLICY",
+      "kind": "dotted_path",
+      "summary": "policy(user) -> reason | None; a reason refuses the user at the OAuth server's token endpoint."
     },
     {
       "name": "AUTH_SIGNUP_CONSENT_RESOLVER",

@@ -17,7 +17,13 @@ config, not a second copy of it").
 """
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 from stapel_core.testing import test_database
+
+
+def _has_oauth_server_extra() -> bool:
+    return find_spec("oauth2_provider") is not None
 
 
 def settings_kwargs(
@@ -102,6 +108,10 @@ def settings_kwargs(
             "social_django",
             "stapel_auth",
             "stapel_gdpr",
+            # The authorization server's tables, when the `oauth-server` extra
+            # is installed. Without it the suite runs as before and the
+            # server's tests skip at import.
+            *(["oauth2_provider"] if _has_oauth_server_extra() else []),
         ],
         MIDDLEWARE=[
             "django.middleware.security.SecurityMiddleware",
@@ -198,6 +208,7 @@ def settings_kwargs(
             "users": None,
             "authentication": None,
             "gdpr": None,
+            "oauth2_provider": None,
         } if "sqlite" in database["ENGINE"] else {}),
     )
     return kwargs
