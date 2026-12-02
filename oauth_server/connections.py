@@ -319,9 +319,10 @@ def end_connection(connection, reason: str, actor=None) -> bool:
         if was_active:
             _emit_ended(row, actor)
         # Inside the transaction, not after it: the row lock makes the list
-        # complete (an exchange inserts its mint under the same lock), and a
-        # rollback here could only over-revoke tokens that are re-minted on
-        # the next exchange, never leave one alive.
+        # complete (an exchange inserts its mint under the same lock). A
+        # failed write raises and rolls the whole end back (the connection
+        # stays active, the caller retries); jtis written before it stay
+        # blacklisted, which can only over-revoke.
         blacklist_mints(minted)
     if isinstance(connection, Connection):
         for field in ("status", "ended_at", "end_reason", "code_checksum", "approved_ip", "approved_user_agent"):
@@ -342,10 +343,17 @@ def _revoke_credentials(row: Connection) -> None:
             access_token.revoke()
 
 
+class BlacklistWriteFailed(RuntimeError):
+    """stapel-core's revocation store did not take a delegated ``jti``. The
+    connection's end is rolled back and the caller sees this: retry it."""
+
+
 def blacklist_mints(minted) -> None:
     """Put every ``(jti, expires_at)`` into stapel-core's revocation store
     for the rest of its lifetime: every service that admits delegated tokens
-    refuses them from then on."""
+    refuses them from then on. A write the store refuses (or raises on)
+    raises :class:`BlacklistWriteFailed`: ending a connection while a token
+    it minted stays admitted is never reported as success."""
     if not minted:
         return
     from stapel_core.core.token_blacklist import TokenBlacklist
@@ -354,8 +362,14 @@ def blacklist_mints(minted) -> None:
     now = timezone.now()
     for jti, expires_at in minted:
         ttl = expires_at - now
-        if ttl.total_seconds() > 0 and not blacklist.blacklist_token(jti, ttl + timedelta(seconds=1)):
-            log.error("oauth_server: delegated token %s could not be blacklisted", jti)
+        if ttl.total_seconds() <= 0:
+            continue
+        try:
+            written = blacklist.blacklist_token(jti, ttl + timedelta(seconds=1))
+        except Exception as error:
+            raise BlacklistWriteFailed(f"delegated token {jti} could not be blacklisted") from error
+        if not written:
+            raise BlacklistWriteFailed(f"delegated token {jti} could not be blacklisted")
 
 
 def end_family(token_family, reason: str) -> None:

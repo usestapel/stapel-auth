@@ -524,6 +524,29 @@ def test_policy_refusal_suspends(server, browser, app, settings):
     assert refresh(Client(), app, tokens["refresh_token"]).status_code == 200
 
 
+def raising_policy(principal):
+    raise RuntimeError("policy backend down")
+
+
+def test_raising_policy_fails_closed(server, browser, app, settings):
+    """A PRINCIPAL_POLICY that raises refuses at every step (no 500, nothing
+    minted) and, like a refusal, ends nothing."""
+    from stapel_auth.oauth_server.models import DelegatedMint
+
+    tokens = _connect(browser, app)
+    _configure(settings, {**EXCHANGE_CONFIG, "PRINCIPAL_POLICY": "stapel_auth.tests.test_oauth_server_connections.raising_policy"})
+    quiet = Client(raise_request_exception=False)
+    assert _introspect(tokens["access_token"]) == {"active": False}
+    assert _exchange(tokens["access_token"]).status_code == 400
+    assert quiet.post(
+        "/token/", {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": app.client_id}
+    ).status_code == 400
+    _, challenge = pkce_pair()
+    assert browser.get("/authorize/", authorize_params(app, challenge=challenge)).status_code == 403
+    assert DelegatedMint.objects.count() == 0
+    assert _only_connection().status == "active"
+
+
 def test_connection_alive_hook_can_only_narrow(server, browser, app, monkeypatch):
     from stapel_auth.oauth_server.connections import end_connection
     from stapel_auth.oauth_server.validators import StapelOAuth2Validator
@@ -555,6 +578,51 @@ def _mint(tokens):
     response = _exchange(tokens["access_token"])
     assert response.status_code == 200, response.content
     return response.json()["access_token"]
+
+
+def test_failed_blacklist_write_rolls_the_end_back(server, browser, app, user, settings, monkeypatch):
+    """The revocation store refuses the delegated jti while the connection
+    ends: the end raises and is rolled back (still active, nothing
+    revoked); a retry with a working store ends it, and core's real
+    admission then refuses the delegated token."""
+    from stapel_core.core import token_blacklist
+
+    from stapel_auth.oauth_server.connections import BlacklistWriteFailed
+    from stapel_auth.sessions.services import SessionService
+
+    tokens = _connect(browser, app)
+    minted = _mint(tokens)
+    real = token_blacklist.revocation_cache
+
+    class Down:
+        def set(self, *args, **kwargs):
+            raise ConnectionError("revocation store unreachable")
+
+        def __getattr__(self, name):
+            return getattr(real(), name)
+
+    from stapel_auth.oauth_server import connections
+
+    original = connections.blacklist_mints
+
+    def store_down(rows):
+        monkeypatch.setattr(token_blacklist, "revocation_cache", lambda: Down())
+        try:
+            return original(rows)
+        finally:
+            monkeypatch.setattr(token_blacklist, "revocation_cache", real)
+
+    monkeypatch.setattr(connections, "blacklist_mints", store_down)
+    with pytest.raises(BlacklistWriteFailed):
+        SessionService.revoke_all(user)
+    assert _only_connection().status == "active"
+    assert resource_service_status(minted, settings) == 200
+    assert refresh(Client(), app, tokens["refresh_token"]).status_code == 200
+
+    monkeypatch.setattr(connections, "blacklist_mints", original)
+    SessionService.revoke_all(user)
+    assert _only_connection().end_reason == "revoke_all"
+    assert resource_service_status(minted, settings) == 401
 
 
 def test_end_blacklists_minted_jti(server, browser, app, settings):
