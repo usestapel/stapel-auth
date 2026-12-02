@@ -90,6 +90,9 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
 - Introspection: an unknown or unlisted client id spends the same one
   secret-hash verification as a wrong secret (timing no longer tells which
   ids exist); `aud` lists only the caller's own resource.
+- `E016` matches a CIMD host against the whole value (`fullmatch`):
+  `"clients.example.com\n"` passed the `$`-anchored pattern. Punycode
+  (`xn--`) hosts are accepted, pinned.
 
 ## [0.54.1] — 2026-11-20
 

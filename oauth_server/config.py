@@ -300,7 +300,10 @@ def scope_problems(config: dict) -> list[str]:
     return problems
 
 
-_HOSTNAME = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+#: One lowercase LDH hostname with at least two labels (punycode labels
+#: included). Always applied with ``fullmatch``: ``$`` would accept a
+#: trailing newline.
+_HOSTNAME = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
 def host_problems(config: dict) -> list[str]:
@@ -316,7 +319,7 @@ def host_problems(config: dict) -> list[str]:
         f"CIMD_ALLOWED_HOSTS entry {host!r} is not one exact hostname "
         "(no '*', no leading '.', no port, at least two labels)"
         for host in hosts
-        if not isinstance(host, str) or not _HOSTNAME.match(host)
+        if not isinstance(host, str) or not _HOSTNAME.fullmatch(host)
     ]
 
 

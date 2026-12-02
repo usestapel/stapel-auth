@@ -380,6 +380,36 @@ def test_oauth_server_settings_are_a_closed_dict(settings):
     assert _run_check() == []
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "clients.example.com\n",
+        "clients.example.com\r\n",
+        "\nclients.example.com",
+        "clients.example.com ",
+        "clients.example.com.",
+        "Clients.Example.com",
+        "clients..example.com",
+        "-clients.example.com",
+        "clients.example.123",
+        "",
+    ],
+)
+def test_cimd_host_must_be_the_whole_value(host):
+    from stapel_auth.oauth_server.config import host_problems
+
+    assert host_problems({"CIMD_ALLOWED_HOSTS": [host]}), repr(host)
+
+
+@pytest.mark.parametrize("host", ["clients.example.com", "xn--80ak6aa92e.example", "clients.xn--p1ai", "a-b.c-d.example"])
+def test_cimd_host_accepts_exact_hostnames_punycode_included(host):
+    """Punycode labels are ordinary LDH labels: an IDN host is allowlisted in
+    its xn-- form."""
+    from stapel_auth.oauth_server.config import host_problems
+
+    assert host_problems({"CIMD_ALLOWED_HOSTS": [host]}) == []
+
+
 def test_missing_app_is_an_error(settings, monkeypatch):
     from stapel_auth.oauth_server import checks
 
