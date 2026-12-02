@@ -217,6 +217,10 @@ def _emit_activation_transition(sender, instance, created=False, raw=False,
         reason = getattr(instance, _PENDING_REASON, None)
         if reason is not None:
             payload["reason"] = str(reason)
+        from .sessions.services import notify_account_event
+
+        user_id = instance.pk
+        transaction.on_commit(lambda: notify_account_event("deactivated", user_id))
     emit(  # emit-check: ok — post_save receiver; deactivate_user/reactivate_user and the admin change-form hold the atomic that performs the is_active write
         event,
         payload,

@@ -399,6 +399,31 @@ def _access_lifetime_bound():
     return timezone.now() + jwt_provider.config.access_token_lifetime
 
 
+#: Listeners told when an account-wide credential event has happened:
+#: ``listener(event, user_id, **details)``. Events: ``"revoke_all"`` (after
+#: :meth:`SessionService.revoke_all` committed: sign out everywhere, password
+#: change and reset, and every other caller), ``"session_compromised"``
+#: (``session_id=``; refresh-token reuse ended that session), ``"deactivated"``
+#: (after the ``is_active`` flip committed), ``"erased"`` (an account
+#: erasure, before its rows are deleted). A single sign-out or a single
+#: session revoke tells nobody. A listener's exception propagates: a
+#: credential that should have died must not stay alive quietly.
+_ACCOUNT_LISTENERS: list = []
+
+
+def register_account_listener(listener) -> None:
+    """Add *listener* (idempotent). The authorization server registers the
+    one that ends its connections (``stapel_auth.oauth_server.apps``)."""
+    if listener not in _ACCOUNT_LISTENERS:
+        _ACCOUNT_LISTENERS.append(listener)
+
+
+def notify_account_event(event: str, user_id, **details) -> None:
+    """Call every registered account listener with *event*."""
+    for listener in list(_ACCOUNT_LISTENERS):
+        listener(event, user_id, **details)
+
+
 def revoke_session_tokens(session_pk, refresh_jti: str, refresh_expires_at,
                           access_jti: str = '') -> int:
     """Blacklist every credential a revoked session can still present.
@@ -834,6 +859,7 @@ class SessionService:
             session.user_id,
         )
         cls.revoke_session(session)
+        notify_account_event("session_compromised", session.user_id, session_id=session.pk)
         return True
 
     @classmethod
@@ -951,6 +977,7 @@ class SessionService:
         # Redis blacklisting is non-transactional — outside the atomic block.
         for s in sessions:
             revoke_session_tokens(s['pk'], s['jti'], s['expires_at'], s['access_jti'])
+        notify_account_event("revoke_all", user.pk)
 
     @staticmethod
     def announce_expired(limit: int = 500, now=None) -> int:

@@ -172,7 +172,13 @@ def test_guest_mint_and_re_mint_are_never_a_sign_in(server):
     reminted = again.post(reverse("anonymous"), {"device_id": GUEST_DEVICE}, content_type="application/json")
     assert reminted.status_code == 201
     assert reminted.json()["user"]["id"] == minted.json()["user"]["id"]
-    _assert_sent_to_sign_in(_authorize(again))
+    # A guest account is below the authorization server's principal floor:
+    # refused outright, no consent page and no transaction.
+    from stapel_auth.oauth_server.models import AuthorizationTransaction
+
+    refused = _authorize(again)
+    assert refused.status_code == 403, refused.content[:300]
+    assert AuthorizationTransaction.objects.count() == 0
     rows = UserSession.objects.filter(user_id=minted.json()["user"]["id"])
     assert rows.count() == 2
     assert list(rows.values_list("authenticated_at", flat=True)) == [None, None]

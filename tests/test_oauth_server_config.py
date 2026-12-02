@@ -21,6 +21,9 @@ CONFIG = {
     "ISSUER": "https://auth.example.com",
     "RESOURCES": ["https://mcp.example.com/mcp"],
     "CIMD_ALLOWED_HOSTS": ["clients.example.com"],
+    # The default scope ("read") only reads: DEFAULT_SCOPES may stay None
+    # (every scope) without stapel_auth.E029.
+    "READ_ONLY_SCOPES": ["read"],
 }
 
 
@@ -360,7 +363,7 @@ def test_resources_must_be_absolute_https(settings, overrides):
 
 @needs_dot
 def test_introspection_scope_is_reserved(settings):
-    _configure(settings, {**CONFIG, "SCOPES": {"read": "Read", "introspection": "Introspect"}})
+    _configure(settings, {**CONFIG, "SCOPES": {"read": "Read", "introspection": "Introspect"}, "DEFAULT_SCOPES": ["read"]})
     assert _ids(_run_check()) == ["stapel_auth.E014"]
 
 

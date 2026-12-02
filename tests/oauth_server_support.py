@@ -29,6 +29,7 @@ CONFIG = {
     "RESOURCES": [RESOURCE, SECOND_RESOURCE],
     "CIMD_ALLOWED_HOSTS": [CIMD_HOST],
     "SCOPES": {"read": "Read your data"},
+    "DEFAULT_SCOPES": ["read"],
     "RESOURCE_SERVERS": {RESOURCE_SERVER_ID: RESOURCE},
 }
 

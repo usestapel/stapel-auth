@@ -101,6 +101,11 @@ def erase_subject(subject_type: str, subject_key, workspace_id=None) -> dict | N
     phone = str(getattr(user, 'phone', '') or '') if user is not None else ''
     identifiers = [value for value in (email, phone) if value]
     store_reregistration_hashes(key)
+    # Third-party connections end first, so every credential minted under
+    # them is revoked or blacklisted before the rows go.
+    from .sessions.services import notify_account_event
+
+    notify_account_event("erased", key)
     # Pending codes expire on their own, but an erasure must not wait ten
     # minutes to be true.
     if email:

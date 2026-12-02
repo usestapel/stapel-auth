@@ -1,11 +1,11 @@
 """Authorization server: which earlier approval spares a fresh sign-in.
 
 A client the user approved before is exempt from the fresh sign-in, but only
-while that approval is still a credential the server would honour: an
-unexpired access token, or a refresh token the refresh grant would accept.
-A grant that idle expiry already killed is no approval. The exemption can be
-switched off (``CONSENT_APPROVED_BEFORE_EXEMPT``), since the attacker picks
-the client.
+while a connection to it is alive (``connections.has_live``): active,
+inside its absolute and idle lifetimes, its user passing the floor. An
+ended, idle-expired or merely pending connection is no approval. The
+exemption can be switched off (``CONSENT_APPROVED_BEFORE_EXEMPT``), since the
+attacker picks the client.
 """
 from __future__ import annotations
 
@@ -50,10 +50,10 @@ def _age_sign_in(user, delta=timedelta(days=30)):
     UserSession.objects.filter(user=user).update(created_at=then, authenticated_at=then)
 
 
-def _expire_access_tokens(seconds_ago):
-    from oauth2_provider.models import get_access_token_model
+def _idle_for(seconds):
+    from stapel_auth.oauth_server.models import Connection
 
-    get_access_token_model().objects.update(expires=timezone.now() - timedelta(seconds=seconds_ago))
+    Connection.objects.update(last_used_at=timezone.now() - timedelta(seconds=seconds))
 
 
 def _open(jar, app):
@@ -71,16 +71,16 @@ def _approved_before(user, app):
     return AuthorizationView().approved_before(user, app)
 
 
-def test_an_idle_expired_grant_is_no_approval(oauth_server, browser, user):
-    """The review's case: the refresh token is unrevoked but idle expiry has
-    killed it (the refresh grant refuses it); the client is not "approved
-    before" and an old sign-in is asked to sign in again."""
+def test_an_idle_expired_connection_is_no_approval(oauth_server, browser, user):
+    """The connection is unrevoked but past its idle window (the refresh
+    grant refuses it); the client is not "approved before" and an old
+    sign-in is asked to sign in again."""
     app = make_application()
     tokens = full_flow(browser, app)
-    _expire_access_tokens(400 * 86400)
-    assert refresh(Client(), app, tokens["refresh_token"]).status_code == 400
+    _idle_for(400 * 86400)
     _age_sign_in(user)
     assert _sent_to_sign_in(_open(browser, app))
+    assert refresh(Client(), app, tokens["refresh_token"]).status_code == 400
 
 
 @pytest.mark.parametrize("margin", [-60, 60])
@@ -91,24 +91,32 @@ def test_the_exemption_agrees_with_the_refresh_grant(oauth_server, browser, user
     tokens = full_flow(browser, app)
     from stapel_auth.oauth_server.config import CONFIG_DEFAULTS
 
-    _expire_access_tokens(CONFIG_DEFAULTS["REFRESH_TOKEN_IDLE_SECONDS"] + margin)
+    _idle_for(CONFIG_DEFAULTS["REFRESH_TOKEN_IDLE_SECONDS"] + margin)
     exempt = _approved_before(user, app)
     honoured = refresh(Client(), app, tokens["refresh_token"]).status_code == 200
     assert exempt is honoured is (margin < 0)
 
 
-def test_a_refresh_token_without_its_access_token_is_no_approval(oauth_server, browser, user):
-    from oauth2_provider.models import get_access_token_model, get_refresh_token_model
+def test_an_ended_connection_is_no_approval(oauth_server, browser, user):
+    from stapel_auth.oauth_server.connections import end_connection
+    from stapel_auth.oauth_server.models import Connection
 
     app = make_application()
     full_flow(browser, app)
-    get_refresh_token_model().objects.update(access_token=None)
-    get_access_token_model().objects.all().delete()
-    assert get_refresh_token_model().objects.filter(revoked__isnull=True).count() == 1
+    assert _approved_before(user, app) is True
+    end_connection(Connection.objects.get(), "user_revoked")
     assert _approved_before(user, app) is False
 
 
-def test_a_live_access_token_is_an_approval(oauth_server, browser, user):
+def test_a_pending_connection_is_no_approval(oauth_server, browser, user):
+    from stapel_auth.tests.oauth_server_support import obtain_code
+
+    app = make_application()
+    obtain_code(browser, app)
+    assert _approved_before(user, app) is False
+
+
+def test_a_live_connection_is_an_approval(oauth_server, browser, user):
     app = make_application()
     full_flow(browser, app)
     _age_sign_in(user)
