@@ -68,6 +68,19 @@ class _CodeAlreadyRedeemed(Exception):
         self.record = record
 
 
+def storable_text(value) -> bool:
+    """Whether *value* is a str every database can compare against: no NUL
+    (PostgreSQL refuses it in a text column) and no lone surrogate (not
+    encodable as UTF-8). Anything else is an unknown value, never a query."""
+    if not isinstance(value, str) or "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def revoke_redemption(record) -> None:
     """Revoke every token the exchange behind *record* minted."""
     if record is None:
@@ -147,6 +160,9 @@ class StapelOAuth2Validator(OAuth2Validator):
 
     def _load_application(self, client_id, request):
         # Every client lookup (authorize, token, revoke) goes through here.
+        if not storable_text(client_id):
+            request.client = None
+            return None
         client = super()._load_application(client_id, request)
         if client is not None and not self.cimd_client_admitted(client, request):
             log.info("oauth_server: CIMD client %r refused: CIMD off or host no longer allowed", client_id)
@@ -328,6 +344,8 @@ class StapelOAuth2Validator(OAuth2Validator):
         return False
 
     def validate_code(self, client_id, code, client, request, *args, **kwargs):
+        if not storable_text(code):
+            return False
         if not super().validate_code(client_id, code, client, request, *args, **kwargs):
             if isinstance(code, str) and code:
                 self._replayed_code(code)

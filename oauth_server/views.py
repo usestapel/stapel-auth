@@ -60,7 +60,7 @@ from oauth2_provider.views import TokenView as DotTokenView
 
 from .checks import mount_refusal
 from .config import SERVED_GRANT_TYPES
-from .validators import principal_refusal, server_config
+from .validators import principal_refusal, server_config, storable_text
 
 #: The serving verdict (:func:`serving_refusal`), computed once per process.
 _verdict: list[str] | None = None
@@ -153,11 +153,16 @@ JWT_BEARER_ASSERTION = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 #: Longest client_assertion this server will look into, in characters.
 MAX_ASSERTION_LENGTH = 8192
 _BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
+#: The only names an assertion may carry: an https URL of at most 255
+#: visible ASCII characters (no space, no control character, no NUL).
+_ASSERTED_NAME = re.compile(r"https://[\x21-\x7e]{1,247}")
 
 
 def assertion_names(assertion) -> str | None:
     """The client a JWT assertion names (``iss`` equal to ``sub``), read from
-    the payload WITHOUT verifying anything; None for any other input."""
+    the payload WITHOUT verifying anything; None for any other input,
+    including a name that is not an https URL of at most 255 visible ASCII
+    characters (such a name could not be a metadata-document client)."""
     if not isinstance(assertion, str) or not assertion or len(assertion) > MAX_ASSERTION_LENGTH:
         return None
     segments = assertion.split(".")
@@ -171,7 +176,7 @@ def assertion_names(assertion) -> str | None:
     if not isinstance(claims, dict):
         return None
     issuer, subject = claims.get("iss"), claims.get("sub")
-    if not isinstance(issuer, str) or not issuer or issuer != subject:
+    if not isinstance(issuer, str) or issuer != subject or not _ASSERTED_NAME.fullmatch(issuer):
         return None
     return issuer
 
@@ -302,7 +307,7 @@ class IntrospectionView(ServedByPosture, View):
             return None
         client_id, secret = credentials
         servers = server_config()["RESOURCE_SERVERS"]
-        listed = isinstance(servers, dict) and client_id in servers
+        listed = isinstance(servers, dict) and client_id in servers and storable_text(client_id)
         Application = get_application_model()
         # A plain lookup, never DOT's CIMD-resolving one: a URL client_id
         # must not make this endpoint fetch anything.

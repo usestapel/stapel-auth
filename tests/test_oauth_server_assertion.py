@@ -236,3 +236,130 @@ def test_switch_off(oauth_server, signed_in, client, settings):
     response = _token(client, _code_data(code, verifier, client_assertion=naming(DOC_CLIENT)))
     assert response.status_code == 401, response.content
     assert response.json()["error"] == "invalid_client"
+
+
+# ------------------------------------------- names the database cannot store
+
+
+def _raw_naming(raw_name: bytes) -> str:
+    """An assertion whose iss = sub is *raw_name*, a JSON string body: the
+    JSON escapes reach the parser as they are (a lone surrogate, a NUL)."""
+    payload = b'{"iss":"' + raw_name + b'","sub":"' + raw_name + b'"}'
+    return ".".join([_b64({"alg": "none"}), _b64(payload), "sig"])
+
+
+UNUSABLE_NAMES = {
+    "lone surrogate": b"https://clients.example.com/\\ud800",
+    "NUL": b"https://clients.example.com/a\\u0000b",
+    "control character": b"https://clients.example.com/a\\u0001b",
+    "DEL": b"https://clients.example.com/a\\u007fb",
+    "space": b"https://clients.example.com/a b",
+    "non-ascii": b"https://clients.example.com/\\u00e9",
+    "256 characters": b"https://clients.example.com/" + b"a" * (256 - len("https://clients.example.com/")),
+    "not https": b"http://clients.example.com/assistant.json",
+    "no scheme": b"clients.example.com/assistant.json",
+}
+
+ENDPOINT_BODIES = {
+    "/token/": {"grant_type": "refresh_token", "refresh_token": "anything"},
+    "/revoke_token/": {"token": "anything"},
+}
+
+
+def test_name_bounds_are_exact():
+    from stapel_auth.oauth_server.views import assertion_names
+
+    longest = "https://clients.example.com/" + "a" * (255 - len("https://clients.example.com/"))
+    assert assertion_names(_raw_naming(longest.encode())) == longest
+    assert assertion_names(_raw_naming(longest.encode() + b"a")) is None
+
+
+@pytest.mark.parametrize("path", sorted(ENDPOINT_BODIES))
+@pytest.mark.parametrize("label", sorted(UNUSABLE_NAMES))
+def test_assertion_name_outside_bounds_is_absent(oauth_server, client, no_fetch, path, label):
+    """Only a visible-ASCII https URL of at most 255 characters is read as a
+    name; anything else is treated as no assertion at all (the 401 the
+    endpoint gives without one), never sent to the database."""
+    response = client.post(
+        path,
+        {**ENDPOINT_BODIES[path], "client_assertion_type": JWT_BEARER, "client_assertion": _raw_naming(UNUSABLE_NAMES[label])},
+    )
+    assert response.status_code == 401, (label, response.status_code, response.content)
+    assert response.json()["error"] == "invalid_client"
+
+
+UNSTORABLE_CLIENT_IDS = {"NUL": "a\x00b", "NUL in a URL": f"https://{CIMD_HOST}/a\x00.json"}
+
+
+@pytest.mark.parametrize("label", sorted(UNSTORABLE_CLIENT_IDS))
+@pytest.mark.parametrize(
+    "path,body",
+    [
+        ("/token/", {"grant_type": "refresh_token", "refresh_token": "anything"}),
+        ("/token/", {"grant_type": "authorization_code", "code": "anything", "code_verifier": "v" * 43}),
+        ("/revoke_token/", {"token": "anything"}),
+    ],
+)
+def test_client_id_with_nul_is_invalid_client(oauth_server, client, no_fetch, path, body, label):
+    """PostgreSQL refuses a NUL in a text column (DataError, a 500); the
+    client lookup treats such an id as unknown."""
+    response = client.post(path, {**body, "client_id": UNSTORABLE_CLIENT_IDS[label]})
+    assert response.status_code == 401, (response.status_code, response.content)
+    assert response.json()["error"] == "invalid_client"
+    response = client.post(path, body, HTTP_AUTHORIZATION=support.basic(UNSTORABLE_CLIENT_IDS[label], "secret"))
+    assert response.status_code == 401, (response.status_code, response.content)
+
+
+@pytest.mark.parametrize("label", sorted(UNSTORABLE_CLIENT_IDS))
+def test_client_id_with_nul_at_authorize_is_an_unknown_client(oauth_server, signed_in, no_fetch, label):
+    from stapel_auth.tests.oauth_server_support import authorize_params, pkce_pair
+
+    _, challenge = pkce_pair()
+    unknown = signed_in.get("/authorize/", authorize_params("no-such-client", challenge=challenge))
+    response = signed_in.get("/authorize/", authorize_params(UNSTORABLE_CLIENT_IDS[label], challenge=challenge))
+    assert response.status_code == unknown.status_code, (response.status_code, unknown.status_code)
+    assert response.status_code < 500
+
+
+@pytest.mark.parametrize("label", sorted(UNSTORABLE_CLIENT_IDS))
+def test_client_id_with_nul_at_introspection_is_invalid_client(oauth_server, client, label):
+    from stapel_auth.tests.oauth_server_support import RESOURCE_SERVER_ID
+
+    oauth_server.STAPEL_AUTH = {
+        **oauth_server.STAPEL_AUTH,
+        "OAUTH_SERVER": {
+            **oauth_server.STAPEL_AUTH["OAUTH_SERVER"],
+            "RESOURCE_SERVERS": {RESOURCE_SERVER_ID: support.RESOURCE, UNSTORABLE_CLIENT_IDS[label]: support.RESOURCE},
+        },
+    }
+    for response in (
+        client.post("/introspect/", {"token": "t", "client_id": UNSTORABLE_CLIENT_IDS[label], "client_secret": "s"}),
+        client.post("/introspect/", {"token": "t"}, HTTP_AUTHORIZATION=support.basic(UNSTORABLE_CLIENT_IDS[label], "s")),
+    ):
+        assert response.status_code == 401, (response.status_code, response.content)
+        assert response.json()["error"] == "invalid_client"
+
+
+#: Every parameter the endpoints read, each carrying a NUL.
+NUL_PARAMETERS = {
+    "/token/ code": ("/token/", {"grant_type": "authorization_code", "client_id": "test-public-client", "code": "a\x00b", "code_verifier": "v" * 43, "redirect_uri": support.APP_REDIRECT}),
+    "/token/ code_verifier": ("/token/", {"grant_type": "authorization_code", "client_id": "test-public-client", "code": "abc", "code_verifier": "v\x00" * 22, "redirect_uri": support.APP_REDIRECT}),
+    "/token/ redirect_uri": ("/token/", {"grant_type": "authorization_code", "client_id": "test-public-client", "code": "abc", "code_verifier": "v" * 43, "redirect_uri": support.APP_REDIRECT + "\x00"}),
+    "/token/ refresh_token": ("/token/", {"grant_type": "refresh_token", "client_id": "test-public-client", "refresh_token": "a\x00b"}),
+    "/token/ resource": ("/token/", {"grant_type": "refresh_token", "client_id": "test-public-client", "refresh_token": "abc", "resource": "https://mcp.example.com/\x00"}),
+    "/token/ scope": ("/token/", {"grant_type": "refresh_token", "client_id": "test-public-client", "refresh_token": "abc", "scope": "read\x00"}),
+    "/revoke_token/ token": ("/revoke_token/", {"client_id": "test-public-client", "token": "a\x00b"}),
+    "/revoke_token/ hint": ("/revoke_token/", {"client_id": "test-public-client", "token": "abc", "token_type_hint": "refresh_token\x00"}),
+    "/introspect/ token": ("/introspect/", {"token": "a\x00b"}),
+}
+
+
+@pytest.mark.parametrize("label", sorted(NUL_PARAMETERS))
+def test_nul_in_any_parameter_is_never_a_500(oauth_server, client, no_fetch, label):
+    """A NUL is refused or reads as an unknown value; revoking an unknown
+    token is 200 (RFC 7009 §2.2)."""
+    make_application()
+    path, body = NUL_PARAMETERS[label]
+    response = client.post(path, body)
+    allowed = (200, 400, 401) if path == "/revoke_token/" else (400, 401)
+    assert response.status_code in allowed, (response.status_code, response.content)
