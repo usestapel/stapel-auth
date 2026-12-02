@@ -33,6 +33,7 @@ from stapel_auth.tests.oauth_server_support import (  # noqa: E402
 oauth_server = support.oauth_server
 signed_in = support.signed_in
 user = support.user
+drifted_posture_served = support.drifted_posture_served
 
 pytestmark = pytest.mark.django_db
 
@@ -180,3 +181,88 @@ def test_authorize_ignores_a_first_party_jwt_header(oauth_server, client, user):
     response = client.post("/authorize/", {**params, "allow": "Authorize"}, **header)
     assert "code" not in query(response.get("Location", ""))
     assert _grants() == 0
+
+
+CORE_EMAIL_BACKEND = "stapel_core.django.jwt.session.EmailAuthBackend"
+
+
+def _bearer(user) -> dict:
+    from stapel_core.django.jwt.provider import jwt_provider
+
+    access, _ = jwt_provider.create_tokens(user)
+    return {"HTTP_AUTHORIZATION": f"Bearer {access}"}
+
+
+def _session_cookie_value(response):
+    from django.conf import settings
+
+    morsel = response.cookies.get(settings.SESSION_COOKIE_NAME)
+    return morsel.value if morsel is not None else None
+
+
+@pytest.mark.parametrize("backend_listed", [False, True])
+def test_bearer_refusal_hands_out_no_session(oauth_server, drifted_posture_served, user, settings, backend_listed):
+    """stapel-core's JWT middleware logs in whoever a bearer header names
+    before the view runs. The authorize refusal undoes that login: the 403
+    carries no authenticated session, and the same cookie jar without the
+    header is not signed in."""
+    from django.test import Client
+
+    if backend_listed:
+        settings.AUTHENTICATION_BACKENDS = [*settings.AUTHENTICATION_BACKENDS, CORE_EMAIL_BACKEND]
+    app = make_application()
+    _, challenge = pkce_pair()
+    params = authorize_params(app, challenge=challenge)
+    jar = Client()
+
+    refused = jar.get("/authorize/", params, **_bearer(user))
+    assert refused.status_code == 403
+    assert not _session_cookie_value(refused), "the 403 set a session cookie"
+
+    page = jar.get("/authorize/", params)
+    assert page.status_code == 302, (page.status_code, "consent rendered from the bearer's session")
+    response = jar.post("/authorize/", {**params, "allow": "Authorize"})
+    assert "code" not in query(response.get("Location", ""))
+    assert _grants() == 0
+
+
+def test_bearer_refusal_keeps_the_browser_session_it_found(oauth_server, drifted_posture_served, user, settings):
+    """A browser already signed in as the same user keeps its session: only
+    a login made within the refused request is undone. (Served despite E024
+    so the backend's sessions are usable, the case where it matters.)"""
+    from django.test import Client
+
+    settings.AUTHENTICATION_BACKENDS = [*settings.AUTHENTICATION_BACKENDS, CORE_EMAIL_BACKEND]
+    app = make_application()
+    _, challenge = pkce_pair()
+    params = authorize_params(app, challenge=challenge)
+    browser = Client()
+    browser.force_login(user)
+
+    assert browser.get("/authorize/", params, **_bearer(user)).status_code == 403
+    assert browser.get("/authorize/", params).status_code == 200
+
+
+@pytest.mark.parametrize("gate", [False, True])
+def test_core_email_backend_on_the_server_origin_is_an_error(oauth_server, settings, gate):
+    """Listed, the backend turns stapel-core's per-request login from any
+    bearer header (on any path of the origin) into a session that passes
+    authorize."""
+    from stapel_auth.oauth_server.checks import check_oauth_server
+
+    settings.AUTHENTICATION_BACKENDS = [*settings.AUTHENTICATION_BACKENDS, CORE_EMAIL_BACKEND]
+    if not gate:
+        settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, "AUTH_OAUTH_SERVER": False}
+        assert check_oauth_server() == []
+        return
+    errors = check_oauth_server()
+    assert [e.id for e in errors] == ["stapel_auth.E024"], errors
+    assert CORE_EMAIL_BACKEND in errors[0].msg
+
+
+def test_core_email_backend_listed_refuses_to_serve(oauth_server, signed_in, settings):
+    from django.core.exceptions import ImproperlyConfigured
+
+    settings.AUTHENTICATION_BACKENDS = [*settings.AUTHENTICATION_BACKENDS, CORE_EMAIL_BACKEND]
+    with pytest.raises(ImproperlyConfigured, match="stapel_auth.E024"):
+        signed_in.get("/.well-known/oauth-authorization-server")

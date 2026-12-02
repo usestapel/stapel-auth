@@ -57,9 +57,9 @@ def oauth_server(settings):
 
 @pytest.fixture
 def drifted_posture_served(monkeypatch):
-    """For a test that changes one builder key on purpose (a shorter fetch
-    deadline, DOT's stock fetcher): the views serve although E010 would
-    refuse them."""
+    """For a test that departs from the posture on purpose (a shorter fetch
+    deadline, DOT's stock fetcher, core's login backend listed): the views
+    serve although the mount-time verdict would refuse them."""
     from stapel_auth.oauth_server import views
 
     monkeypatch.setattr(views, "serving_refusal", lambda: [])

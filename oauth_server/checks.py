@@ -28,6 +28,10 @@
 - ``stapel_auth.E023`` — an ``OAUTH_SERVER`` value has the wrong type
   (``config.CONFIG_TYPES``: a real bool, an int that is not a bool, a list
   or tuple of str, ...). A truthy string such as ``"False"`` is not False.
+- ``stapel_auth.E024`` — stapel-core's ``EmailAuthBackend`` is in
+  ``AUTHENTICATION_BACKENDS``: core's JWT middleware logs in whoever a bearer
+  header names, on any path, with that backend; listed, the login becomes a
+  session the next header-less request carries into the authorize view.
 - ``stapel_auth.E019`` — the server is mounted under a path containing
   ``/api/``, where stapel-core's ``CsrfExemptAPIMiddleware`` strips the CSRF
   cookie the consent form needs.
@@ -47,7 +51,7 @@
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 
-E009–E018, E020, E022 and E023 are also verified when ``get_oauth_server_urls()`` builds the URL
+E009–E018, E020 and E022–E024 are also verified when ``get_oauth_server_urls()`` builds the URL
 patterns (:func:`mount_refusal`): Django runs no system checks at WSGI/ASGI
 boot, so the factory refuses to mount a server whose posture is not the
 builder's.
@@ -84,6 +88,9 @@ STOCK_MODELS = {
     "OAUTH2_PROVIDER_ID_TOKEN_MODEL": "oauth2_provider.IDToken",
     "OAUTH2_PROVIDER_DEVICE_GRANT_MODEL": "oauth2_provider.DeviceGrant",
 }
+
+#: The backend stapel-core's JWT middleware names in its ``login()`` call.
+CORE_JWT_LOGIN_BACKEND = "stapel_core.django.jwt.session.EmailAuthBackend"
 
 #: Loggers that log the authorization response (code included) at DEBUG.
 CODE_LOGGERS = ("oauth2_provider",)
@@ -156,7 +163,7 @@ def settings_drift() -> list[str]:
 
 
 def posture_errors() -> list:
-    """E009–E018, E020, E022 and E023 for a server whose gate is on. Settings only: no URLconf."""
+    """E009–E018, E020 and E022–E024 for a server whose gate is on. Settings only: no URLconf."""
     if not _installed():
         return [
             checks.Error(
@@ -244,6 +251,18 @@ def posture_errors() -> list:
                     id="stapel_auth.E022",
                 )
             )
+
+    if CORE_JWT_LOGIN_BACKEND in (getattr(settings, "AUTHENTICATION_BACKENDS", None) or ()):
+        errors.append(
+            checks.Error(
+                f"AUTHENTICATION_BACKENDS lists {CORE_JWT_LOGIN_BACKEND!r}: stapel-core's JWT middleware "
+                "logs in whoever a bearer header names with that backend, so on this origin any "
+                "request with a first-party bearer token leaves a session that passes the "
+                "authorization endpoint.",
+                hint="Do not list that backend on the authorization server's origin.",
+                id="stapel_auth.E024",
+            )
+        )
 
     from stapel_auth.conf import auth_settings
 

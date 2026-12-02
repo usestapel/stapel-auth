@@ -326,7 +326,7 @@ def get_oauth_server_urls(enabled=None):
 
     Building the patterns verifies the posture (Django runs no system checks
     at WSGI/ASGI boot): ``ImproperlyConfigured`` unless AUTH_OAUTH_SERVER is
-    on and boot checks E009-E018, E020, E022 and E023 are clean, ``enabled=True``
+    on and boot checks E009-E018, E020 and E022-E024 are clean, ``enabled=True``
     included. Mount it under a path without ``/api/`` (stapel_auth.E019), and
     never django-oauth-toolkit's own ``oauth2_provider.urls`` (E021).
     """

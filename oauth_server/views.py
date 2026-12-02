@@ -11,11 +11,20 @@ these changes; the consent page proper is a later slice.
 - Every redirect back to the client carries the RFC 9207 ``iss`` parameter,
   error redirects included (stock DOT adds it to successful responses only).
 - It refuses to serve under a path containing ``/api/`` (stapel_auth.E019).
-- The resource owner is the session user only: a request carrying a bearer
-  ``Authorization`` header is refused (stapel-core's ``JWTAuthMiddleware``
-  would otherwise log in whoever a first-party JWT in that header names). A
-  signed-in user who is not active is refused (403), whatever the session
-  backend lets through.
+- The resource owner is the first-party cookie identity (the session, or
+  the first-party JWT cookie, which stapel-core's ``JWTAuthMiddleware`` turns
+  into a login); a request carrying a bearer ``Authorization`` header is
+  refused (403). The middleware has already logged in whoever that header
+  names when the view runs, so the refusal undoes a login made within the
+  request (:func:`undo_login_of_this_request`); a browser session that
+  existed before the request is kept. This is not a "session only"
+  boundary: a holder of a valid first-party token can send it as the JWT
+  cookie and obtain a longer-lived grant, until grants are bound to the
+  first-party session (the connections slice). With core's
+  ``EmailAuthBackend`` in ``AUTHENTICATION_BACKENDS`` a bearer header on ANY
+  path of the origin leaves a usable session (stapel_auth.E024). A signed-in
+  user who is not active is refused (403), whatever the session backend lets
+  through.
 
 The token view answers ``unsupported_grant_type`` for any grant other than
 ``authorization_code`` and ``refresh_token`` before DOT sees the request
@@ -102,6 +111,33 @@ class ServedByPosture:
         return super().dispatch(request, *args, **kwargs)
 
 
+def undo_login_of_this_request(request) -> None:
+    """Log out a session login made while handling *request*.
+
+    stapel-core's JWT middleware calls ``login()`` only when the session does
+    not already hold the user a token names, and ``login()`` always moves the
+    session to a new key. So the session the request arrived with (read
+    again from its cookie) holding the same user means the login predates
+    the request and is kept; anything else was made by this request and is
+    flushed, leaving the response without an authenticated session cookie.
+    A browser session of ANOTHER user that the middleware replaced is gone
+    either way: ``login()`` deleted it.
+    """
+    from django.conf import settings
+    from django.contrib.auth import SESSION_KEY
+    from django.contrib.auth.models import AnonymousUser
+
+    session = getattr(request, "session", None)
+    if session is None or session.get(SESSION_KEY) is None:
+        return
+    incoming = request.COOKIES.get(settings.SESSION_COOKIE_NAME)
+    before = type(session)(session_key=incoming).load() if incoming else {}
+    if before.get(SESSION_KEY) == session.get(SESSION_KEY):
+        return
+    session.flush()
+    request.user = AnonymousUser()
+
+
 class _ConsentRequired(Exception):
     """Raised instead of issuing an authorization response on a GET."""
 
@@ -116,7 +152,11 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             )
         scheme = request.META.get("HTTP_AUTHORIZATION", "").split(" ", 1)[0]
         if scheme.lower() == "bearer":
-            raise PermissionDenied("The authorization endpoint knows the resource owner from the session only.")
+            undo_login_of_this_request(request)
+            raise PermissionDenied(
+                "The authorization endpoint takes the resource owner from the first-party cookie "
+                "identity; a bearer header is refused."
+            )
         if request.user.is_authenticated and principal_refusal(request.user):
             raise PermissionDenied("This account may not authorize clients.")
         return super().dispatch(request, *args, **kwargs)
