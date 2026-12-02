@@ -15,6 +15,8 @@ Modules:
   document before stock DOT judges it.
 - ``views`` / ``urls`` — the authorize view, the RFC 8414 metadata and the URL
   factory.
-- ``checks`` — boot checks (``stapel_auth.E009``–``E019``, ``W016``) and the
+- ``models`` / ``apps`` — the redeemed-code table of app
+  ``stapel_auth_oauth_server`` (installed by hosts that turn the server on).
+- ``checks`` — boot checks (``stapel_auth.E009``–``E022``, ``W016``) and the
   mount-time posture check.
 """

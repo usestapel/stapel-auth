@@ -113,6 +113,10 @@ table), installed only by hosts that turn the server on. Inert unless
   held a worker for 9.9 s against a 1 s deadline). The fetcher owns the
   connection; URL validation, resolution and the public-address check stay
   DOT's. DNS resolution is bounded by the system resolver (documented).
+- MODULE.md lists the deployment requirements: edge rate limits on the four
+  endpoints, a mount path without `/api/`, `manage.py check` in the deploy
+  pipeline, `migrate` for both apps, the provider logger above DEBUG, a
+  same-origin `LOGIN_URL`.
 
 ## [0.54.1] — 2026-11-20
 
