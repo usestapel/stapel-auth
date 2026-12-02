@@ -11,7 +11,14 @@ from django.core.exceptions import ImproperlyConfigured
 from django.urls import include, path
 
 from .checks import FACTORY_MARK, mount_refusal
-from .views import AuthorizationView, IntrospectionView, RevokeTokenView, ServerMetadataView, TokenView
+from .views import (
+    AuthorizationView,
+    IntrospectionView,
+    RevokeTokenView,
+    ServerMetadataView,
+    TokenExchangeView,
+    TokenView,
+)
 
 #: DOT reverses its endpoint names inside this namespace when it builds the
 #: metadata document, so the namespace is fixed.
@@ -31,6 +38,9 @@ def _patterns() -> list:
         path("token/", _mounted(TokenView), name="token"),
         path("revoke_token/", _mounted(RevokeTokenView), name="revoke-token"),
         path("introspect/", _mounted(IntrospectionView), name="introspect"),
+        # RFC 8693, for the configured resource servers only; not in the
+        # metadata document, 404 while DELEGATION_SCOPES is empty.
+        path("token_exchange/", _mounted(TokenExchangeView), name="token-exchange"),
         # RFC 8414 §3: for an issuer with no path the document lives at the
         # origin root, so mount this factory at the root (or route
         # /.well-known/oauth-authorization-server to it at the edge).
@@ -44,7 +54,7 @@ def _patterns() -> list:
 
 def urlpatterns_for_mount() -> list:
     """The namespaced include, or ``ImproperlyConfigured`` unless
-    AUTH_OAUTH_SERVER is on and E009-E018, E020 and E022-E024 are clean."""
+    AUTH_OAUTH_SERVER is on and E009-E018, E020, E022-E024 and E026-E029 are clean."""
     refusal = mount_refusal()
     if refusal:
         raise ImproperlyConfigured(

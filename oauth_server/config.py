@@ -106,6 +106,19 @@ CONFIG_DEFAULTS: dict = {
     # context for the consent and error pages. Cannot replace the
     # security-relevant blocks.
     "CONSENT_CONTEXT": None,
+    # Absolute lifetime of a connection, counted from the consent and never
+    # moved: past it refresh, introspection and token exchange refuse and
+    # the connection ends. Bounded to CONNECTION_ABSOLUTE_BOUNDS (E017).
+    "CONNECTION_ABSOLUTE_SECONDS": 90 * 24 * 3600,
+    # Live (pending or active) connections one user may hold; a consent at
+    # the cap is refused with a page naming it. Bounds CONNECTION_CAP_BOUNDS.
+    "CONNECTION_MAX_PER_USER": 20,
+    # Token exchange: granted OAuth scope -> stapel-core delegated scope.
+    # Unmapped scopes are dropped. Empty = the exchange endpoint answers 404.
+    "DELEGATION_SCOPES": {},
+    # Lifetime of a delegated token minted by the exchange (stapel-core
+    # clamps it again to its own ceiling). Bounds DELEGATION_LIFETIME_BOUNDS.
+    "DELEGATION_LIFETIME_SECONDS": 300,
 }
 
 VALIDATOR_CLASS = "stapel_auth.oauth_server.validators.StapelOAuth2Validator"
@@ -122,6 +135,9 @@ RESERVED_SCOPES = frozenset({"introspection"})
 ACCESS_TOKEN_LIFETIME_BOUNDS = (60, 24 * 3600)
 REFRESH_TOKEN_IDLE_BOUNDS = (3600, 90 * 24 * 3600)
 FRESH_LOGIN_BOUNDS = (60, 24 * 3600)
+CONNECTION_ABSOLUTE_BOUNDS = (24 * 3600, 366 * 24 * 3600)
+CONNECTION_CAP_BOUNDS = (1, 100)
+DELEGATION_LIFETIME_BOUNDS = (30, 300)
 
 #: The only grants the token endpoint serves, for every client.
 SERVED_GRANT_TYPES = frozenset({"authorization_code", "refresh_token"})
@@ -257,6 +273,10 @@ CONFIG_TYPES: dict = {
     "CONSENT_APPROVED_BEFORE_EXEMPT": ("a bool", _is_bool),
     "AUTHENTICATED_AT": ("None, a dotted path or a callable", _is_hook),
     "CONSENT_CONTEXT": ("None, a dotted path or a callable", _is_hook),
+    "CONNECTION_ABSOLUTE_SECONDS": ("an int (not a bool)", _is_int),
+    "CONNECTION_MAX_PER_USER": ("an int (not a bool)", _is_int),
+    "DELEGATION_SCOPES": ("a dict of str to str", _is_str_mapping),
+    "DELEGATION_LIFETIME_SECONDS": ("an int (not a bool)", _is_int),
 }
 
 #: Keys holding a dotted path (or a callable) that must import (E015).
@@ -434,10 +454,14 @@ def lifetime_problems(config: dict) -> list[str]:
     for key, (low, high) in (
         ("ACCESS_TOKEN_LIFETIME_SECONDS", ACCESS_TOKEN_LIFETIME_BOUNDS),
         ("REFRESH_TOKEN_IDLE_SECONDS", REFRESH_TOKEN_IDLE_BOUNDS),
+        ("CONNECTION_ABSOLUTE_SECONDS", CONNECTION_ABSOLUTE_BOUNDS),
+        ("CONNECTION_MAX_PER_USER", CONNECTION_CAP_BOUNDS),
+        ("DELEGATION_LIFETIME_SECONDS", DELEGATION_LIFETIME_BOUNDS),
     ):
         value = resolved[key]
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-            problems.append(f"{key}={value!r} is outside {low}..{high} seconds")
+            unit = "" if key == "CONNECTION_MAX_PER_USER" else " seconds"
+            problems.append(f"{key}={value!r} is outside {low}..{high}{unit}")
     fresh = resolved["CONSENT_FRESH_LOGIN_SECONDS"]
     low, high = FRESH_LOGIN_BOUNDS
     if fresh is not None and not low <= fresh <= high:
@@ -456,6 +480,61 @@ def resource_server_problems(config: dict) -> list[str]:
         for client_id, resource in servers.items()
         if not isinstance(client_id, str) or not client_id or resource not in resources
     ]
+
+
+def default_scope_problems(config: dict) -> list[str]:
+    """``DEFAULT_SCOPES: None`` (every scope for a client that asks for
+    none) while a configured scope is not in READ_ONLY_SCOPES (E029): a
+    client asking for nothing would silently be granted more than reading."""
+    resolved = resolve_config(config)
+    if resolved["DEFAULT_SCOPES"] is not None:
+        return []
+    scopes = resolved["SCOPES"] if isinstance(resolved["SCOPES"], dict) else {}
+    beyond = sorted(set(scopes) - set(resolved["READ_ONLY_SCOPES"]))
+    if not beyond:
+        return []
+    return [
+        f"DEFAULT_SCOPES is None (every scope) while {beyond} are not in READ_ONLY_SCOPES: a client that "
+        "asks for no scope would be granted them"
+    ]
+
+
+def connection_lifetime_problems(config: dict) -> list[str]:
+    """The idle window must fit inside the absolute lifetime (E027)."""
+    resolved = resolve_config(config)
+    idle, absolute = resolved["REFRESH_TOKEN_IDLE_SECONDS"], resolved["CONNECTION_ABSOLUTE_SECONDS"]
+    if idle > absolute:
+        return [
+            f"REFRESH_TOKEN_IDLE_SECONDS={idle} is longer than CONNECTION_ABSOLUTE_SECONDS={absolute}: "
+            "the idle window would never be what ends a connection"
+        ]
+    return []
+
+
+#: A stapel-core delegated scope name as this server writes it into a token.
+_DELEGATED_SCOPE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+
+
+def delegation_problems(config: dict) -> list[str]:
+    """``DELEGATION_SCOPES`` that cannot be served (E026): a key that is not
+    a configured scope, a value that is not one delegated scope name, or a
+    mapping with no resource server to call the exchange."""
+    resolved = resolve_config(config)
+    mapping = resolved["DELEGATION_SCOPES"]
+    if not mapping:
+        return []
+    problems = []
+    scopes = resolved["SCOPES"] if isinstance(resolved["SCOPES"], dict) else {}
+    for name in sorted(set(mapping) - set(scopes)):
+        problems.append(f"DELEGATION_SCOPES names {name!r}, which is not one of SCOPES")
+    for name, delegated in sorted(mapping.items()):
+        if not _DELEGATED_SCOPE.fullmatch(delegated):
+            problems.append(
+                f"DELEGATION_SCOPES[{name!r}] = {delegated!r} is not one scope name ([A-Za-z0-9._:-], 1..64)"
+            )
+    if not resolved["RESOURCE_SERVERS"]:
+        problems.append("DELEGATION_SCOPES is set while RESOURCE_SERVERS is empty: no client could exchange")
+    return problems
 
 
 def cimd_client_id_problem(client_id: str) -> str | None:

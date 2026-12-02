@@ -54,10 +54,22 @@
 - ``stapel_auth.E025`` — ``LOGIN_URL`` is not on the issuer's origin (a path,
   or an https URL with the ISSUER's host and port): the signed-out user is
   sent there with ``next=<authorize URL>``.
+- ``stapel_auth.E026`` — ``DELEGATION_SCOPES`` names a scope outside SCOPES,
+  maps to something that is not one delegated scope name, is set while
+  RESOURCE_SERVERS is empty, or the installed stapel-core cannot mint
+  delegated tokens.
+- ``stapel_auth.E027`` — ``REFRESH_TOKEN_IDLE_SECONDS`` is longer than
+  ``CONNECTION_ABSOLUTE_SECONDS``.
+- ``stapel_auth.E028`` — this service accepts delegated tokens
+  (``STAPEL_DELEGATION["ACCEPT"]``): the authorization server never admits
+  what its token exchange mints.
+- ``stapel_auth.E029`` — ``DEFAULT_SCOPES`` is None (every scope for a
+  client that asks for none) while a configured scope is outside
+  ``READ_ONLY_SCOPES``.
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 
-E009–E018, E020 and E022–E024 are also verified when ``get_oauth_server_urls()`` builds the URL
+E009–E018, E020, E022–E024 and E026–E029 are also verified when ``get_oauth_server_urls()`` builds the URL
 patterns (:func:`mount_refusal`): Django runs no system checks at WSGI/ASGI
 boot, so the factory refuses to mount a server whose posture is not the
 builder's.
@@ -75,6 +87,9 @@ from .config import (
     HOOK_KEYS,
     UNBUILT_KEYS_ALLOWED,
     build_oauth2_provider_settings,
+    connection_lifetime_problems,
+    default_scope_problems,
+    delegation_problems,
     host_problems,
     issuer_problems,
     lifetime_problems,
@@ -170,7 +185,7 @@ def settings_drift() -> list[str]:
 
 
 def posture_errors() -> list:
-    """E009–E018, E020 and E022–E024 for a server whose gate is on. Settings only: no URLconf."""
+    """E009–E018, E020, E022–E024 and E026–E029 for a server whose gate is on. Settings only: no URLconf."""
     if not _installed():
         return [
             checks.Error(
@@ -245,6 +260,30 @@ def posture_errors() -> list:
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E017"))
     for message in resource_server_problems(config):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E018"))
+    delegation = delegation_problems(config)
+    if config["DELEGATION_SCOPES"] and not _core_mints_delegated():
+        delegation.append("the installed stapel-core cannot mint delegated tokens (needs stapel-core>=0.100.0)")
+    for message in delegation:
+        errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E026"))
+    for message in default_scope_problems(config):
+        errors.append(
+            checks.Error(
+                f"STAPEL_AUTH['OAUTH_SERVER']: {message}.",
+                hint="List DEFAULT_SCOPES explicitly (the read-only ones), or mark every scope read-only.",
+                id="stapel_auth.E029",
+            )
+        )
+    for message in connection_lifetime_problems(config):
+        errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E027"))
+    if _accepts_delegated():
+        errors.append(
+            checks.Error(
+                "STAPEL_DELEGATION['ACCEPT'] is on in the authorization server's own service: it would "
+                "admit the delegated tokens its token exchange mints.",
+                hint="Accept delegated tokens only in the resource services, never in the one that mints them.",
+                id="stapel_auth.E028",
+            )
+        )
     from django.conf import settings
 
     for setting, stock in STOCK_MODELS.items():
@@ -285,6 +324,22 @@ def posture_errors() -> list:
             )
         )
     return errors
+
+
+def _core_mints_delegated() -> bool:
+    try:
+        from stapel_core.django.jwt.provider import jwt_provider
+    except ImportError:
+        return False
+    return callable(getattr(jwt_provider, "create_delegated_token", None))
+
+
+def _accepts_delegated() -> bool:
+    try:
+        from stapel_core.django.jwt.delegation import delegation_accepted
+    except ImportError:
+        return False
+    return bool(delegation_accepted())
 
 
 def mount_refusal() -> list[str]:

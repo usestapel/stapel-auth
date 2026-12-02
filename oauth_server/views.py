@@ -67,7 +67,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from oauth2_provider.compat import login_not_required
 from oauth2_provider.exceptions import OAuthToolkitError
-from oauth2_provider.models import get_access_token_model, get_application_model, get_refresh_token_model
+from oauth2_provider.models import get_access_token_model, get_application_model
 from oauth2_provider.oauth2_backends import _add_iss_to_redirect
 from oauth2_provider.settings import oauth2_settings
 from oauth2_provider.views import AuthorizationView as DotAuthorizationView
@@ -80,8 +80,8 @@ from oauthlib.common import add_params_to_uri
 from . import consent
 from .checks import login_url_problem, mount_refusal
 from .config import SERVED_GRANT_TYPES, default_resource
+from . import connections
 from .validators import (
-    honoured_refresh_tokens,
     principal_refusal,
     redirect_scheme_allowed,
     server_config,
@@ -318,6 +318,9 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         demand = self.sign_in_demand(request, prompts, application)
         if demand is not None:
             return demand
+        connections.sweep()
+        if connections.at_cap(request.user):
+            return self.cap_page()
         data = {
             "redirect_uri": credentials["redirect_uri"],
             "response_type": credentials["response_type"],
@@ -329,6 +332,10 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         }
         if stored_request_problem(data) is not None:
             return self.client_error(credentials, application, "invalid_request")
+        # What the page shows is stored with the transaction: the connection
+        # records exactly that, whatever the client's row says by the time
+        # the user answers.
+        data["shown"] = self.shown_identity(application, data)
         token = consent.open_transaction(request, application.client_id, data)
         if token is None:
             response = self.error_page("error.busy", 429)
@@ -372,16 +379,11 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         return list(dict.fromkeys(asked))
 
     def approved_before(self, user, application) -> bool:
-        """*user* holds a credential for *application* this server would
-        still honour: an unexpired access token, or a refresh token the
-        refresh grant would accept (:func:`honoured_refresh_tokens`)."""
-        now = timezone.now()
-        return (
-            get_access_token_model().objects.filter(user=user, application=application, expires__gt=now).exists()
-            or honoured_refresh_tokens(
-                get_refresh_token_model().objects.filter(user=user, application=application), now
-            ).exists()
-        )
+        """*user* holds a live connection to *application*: active, inside
+        its absolute and idle lifetimes, its user passing the floor
+        (:func:`.connections.has_live`). An ended, expired or merely pending
+        connection is no approval."""
+        return connections.has_live(user, application.client_id)
 
     def sign_in_demand(self, request, prompts, application):
         """A response asking for a (new) sign-in, or None to go on.
@@ -502,6 +504,15 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             return self.client_error(data, application, "access_denied")
         if not set(data["resources"]) <= set(server_config()["RESOURCES"] or []):
             return self.error_page("error.resource", 400)
+        return self.issue_code(request, application, data)
+
+    def issue_code(self, request, application, data):
+        """Issue the code for the consumed transaction *data*, together with
+        its pending connection (one transaction; the user's row locked so
+        concurrent answers cannot pass the cap together)."""
+        from django.contrib.auth import get_user_model
+        from django.db import transaction as db_transaction
+
         credentials = {
             "client_id": application.client_id,
             "redirect_uri": data["redirect_uri"],
@@ -510,14 +521,44 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             "code_challenge": data["code_challenge"],
             "code_challenge_method": data["code_challenge_method"],
             "resource": list(data["resources"]),
+            "stapel_consent": self.consent_record(request, data),
         }
         try:
-            uri, _headers, _body, _status = self.create_authorization_response(
-                request=_clean_request(request), scopes=" ".join(data["scopes"]), credentials=credentials, allow=True
-            )
+            with db_transaction.atomic():
+                get_user_model().objects.select_for_update().filter(pk=request.user.pk).exists()
+                if connections.at_cap(request.user):
+                    return self.cap_page()
+                uri, _headers, _body, _status = self.create_authorization_response(
+                    request=_clean_request(request), scopes=" ".join(data["scopes"]), credentials=credentials, allow=True
+                )
         except OAuthToolkitError as error:
             return self.error_response(error, application)
         return self.redirect(uri, application)
+
+    def consent_record(self, request, data) -> dict:
+        """What the connection records about this answer: what the page
+        showed, the approving first-party session and when it last proved a
+        credential, the address and user agent (shown only to the user,
+        cleared when the connection ends) and the page's language."""
+        from stapel_core.security import client_ip
+
+        from stapel_auth.sessions.services import current_session
+
+        session = current_session(request)
+        return {
+            "shown": dict(data.get("shown") or {}),
+            "sid": str(session.pk) if session is not None else "",
+            "authenticated_at": consent.authenticated_at(request),
+            "ip": client_ip(request),
+            "user_agent": request.META.get("HTTP_USER_AGENT", "")[:256],
+            "language": consent.texts_for(request).language,
+        }
+
+    def cap_page(self):
+        texts = consent.texts_for(self.request)
+        cap = str(server_config()["CONNECTION_MAX_PER_USER"])
+        context = {"message": texts.html("error.connection_cap", cap=cap), "signin_url": ""}
+        return consent.render_page(self.request, consent.ERROR_TEMPLATE, context, texts, status=409)
 
     def current_client(self, client_id: str, redirect_uri: str):
         """The client row, if it is still served (CIMD allowlist judged
@@ -578,6 +619,30 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         context = {"message": texts[key], "signin_url": signin_url}
         return consent.render_page(self.request, consent.ERROR_TEMPLATE, context, texts, status=status)
 
+    def verified_name(self, application) -> str | None:
+        """The operator-vouched name of a registered client, or None (never
+        for a metadata-document client)."""
+        if application.registration_source == application.RegistrationSource.CIMD:
+            return None
+        return consent.display_name(server_config()["VERIFIED_CLIENT_NAMES"].get(application.client_id, "")) or None
+
+    def shown_identity(self, application, data) -> dict:
+        """The identity the consent page shows for *application* and the
+        redirect in *data*, as the connection records it: the verified
+        host (metadata-document client) or empty, the verified name if the
+        operator vouches for one else the client's sanitised own name, and
+        the redirect host."""
+        from_document = application.registration_source == application.RegistrationSource.CIMD
+        client_host = consent.ascii_host(urlsplit(application.client_id).hostname or "") if from_document else ""
+        verified_name = self.verified_name(application)
+        redirect_host, _loopback = consent.redirect_target(data["redirect_uri"])
+        return {
+            "client_host": client_host,
+            "client_name": verified_name or consent.display_name(application.name),
+            "client_verified": bool(verified_name),
+            "redirect_host": redirect_host or "",
+        }
+
     def consent_page(self, application, data, token, *, status=200, notice=""):
         from django.middleware.csrf import get_token
         from django.urls import reverse
@@ -587,9 +652,7 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         config = server_config()
         from_document = application.registration_source == application.RegistrationSource.CIMD
         client_host = consent.ascii_host(urlsplit(application.client_id).hostname or "") if from_document else None
-        verified_name = None
-        if not from_document:
-            verified_name = consent.display_name(config["VERIFIED_CLIENT_NAMES"].get(application.client_id, "")) or None
+        verified_name = self.verified_name(application)
         redirect_host, loopback = consent.redirect_target(data["redirect_uri"])
         resources = [
             config["RESOURCE_LABELS"].get(resource) or consent.ascii_host(urlsplit(resource).hostname or "")
@@ -783,17 +846,15 @@ def _dummy_secret_hash() -> str:
 @method_decorator(csrf_exempt, name="dispatch")
 @method_decorator(login_not_required, name="dispatch")
 @method_decorator(never_cache, name="dispatch")
-class IntrospectionView(ServedByPosture, View):
-    """RFC 7662 introspection for the configured resource servers only.
+class ResourceServerEndpoint(ServedByPosture, View):
+    """An endpoint only the configured resource servers call
+    (introspection, token exchange).
 
-    - POST only, token in the body.
+    - POST only, form-encoded.
     - The caller authenticates as a confidential client (HTTP Basic, or
       ``client_id`` + ``client_secret`` in the body) whose client_id is a key
       of ``OAUTH_SERVER["RESOURCE_SERVERS"]``. No bearer-token caller, no
       public client, never an empty secret. Anything else: 401.
-    - ``active: true`` only for a live access token whose audience holds the
-      caller's resource and whose user is active; everything else is
-      ``{"active": false}``. ``aud`` lists the caller's resource only.
     - HTTP Basic credentials are form-urlencoded (RFC 6749 §2.3.1): a secret
       holding ``+`` or ``%`` must be sent encoded.
     - Every refusal after the credentials are read costs one secret-hash
@@ -801,6 +862,7 @@ class IntrospectionView(ServedByPosture, View):
     """
 
     http_method_names = ["post", "options"]
+    realm = "resource-server"
 
     def _credentials(self, request) -> tuple[str, str] | None:
         header = request.META.get("HTTP_AUTHORIZATION", "")
@@ -822,7 +884,8 @@ class IntrospectionView(ServedByPosture, View):
             return client_id, secret
         return None
 
-    def _caller_resource(self, request) -> str | None:
+    def _caller(self, request) -> tuple[str, str] | None:
+        """``(client_id, resource)`` of the authenticated resource server."""
         credentials = self._credentials(request)
         if credentials is None:
             return None
@@ -844,26 +907,69 @@ class IntrospectionView(ServedByPosture, View):
         matched = _check_secret(secret, application.client_secret if eligible else _dummy_secret_hash())
         if not (eligible and matched):
             return None
-        return servers[client_id]
+        return client_id, servers[client_id]
+
+    def _caller_resource(self, request) -> str | None:
+        caller = self._caller(request)
+        return caller[1] if caller else None
+
+    def unauthorized(self):
+        return _oauth_error("invalid_client", 401, **{"WWW-Authenticate": f'Basic realm="{self.realm}"'})
+
+
+def _access_token(value):
+    """The stored access token whose checksum matches *value*, with its user
+    and application, or None (also for a value no database can compare)."""
+    if not storable_text(value) or len(value) > MAX_PRESENTED_TOKEN_LENGTH:
+        return None
+    return (
+        get_access_token_model()
+        .objects.select_related("user", "application")
+        .filter(token_checksum=hashlib.sha256(value.encode("utf-8")).hexdigest())
+        .first()
+    )
+
+
+#: Longest token value this server looks up, in characters. Its own tokens
+#: are far shorter; anything longer is unknown without a query.
+MAX_PRESENTED_TOKEN_LENGTH = 512
+
+
+def _host_policy_refusal(user, *, step: str) -> str | None:
+    validator = oauth2_settings.OAUTH2_VALIDATOR_CLASS()
+    return validator.refuse_principal(user, None, step=step)
+
+
+class IntrospectionView(ResourceServerEndpoint):
+    """RFC 7662 introspection for the configured resource servers only.
+
+    ``active: true`` only for a live access token whose audience holds the
+    caller's resource, whose connection is alive (:func:`.connections.verdict`:
+    active, inside its lifetimes, its user passing the floor) and whose user
+    the host policy does not refuse; everything else is ``{"active": false}``.
+    Introspection is a read: it never ends a connection and does not move
+    ``last_used_at``. ``aud`` lists the caller's resource only; the answer
+    carries the ``connection_id``.
+    """
+
+    realm = "introspection"
 
     def post(self, request, *args, **kwargs):
         resource = self._caller_resource(request)
         if resource is None:
-            return _oauth_error("invalid_client", 401, **{"WWW-Authenticate": 'Basic realm="introspection"'})
+            return self.unauthorized()
         token_value = request.POST.get("token")
         if not token_value:
             return _oauth_error("invalid_request", 400)
-        token = (
-            get_access_token_model()
-            .objects.select_related("user", "application")
-            .filter(token_checksum=hashlib.sha256(token_value.encode("utf-8")).hexdigest())
-            .first()
-        )
+        token = _access_token(token_value)
+        if token is None or not token.is_valid() or resource not in (token.resource or []):
+            return JsonResponse({"active": False})
+        connection = connections.for_access_token(token)
         if (
-            token is None
-            or not token.is_valid()
-            or resource not in (token.resource or [])
-            or principal_refusal(token.user)
+            principal_refusal(token.user)
+            or not connections.verdict(connection)[0]
+            or connection.user_id != token.user_id
+            or _host_policy_refusal(token.user, step="introspect")
         ):
             return JsonResponse({"active": False})
         data = {
@@ -873,12 +979,144 @@ class IntrospectionView(ServedByPosture, View):
             # Only the caller's own resource: a resource server does not learn
             # which other resources the token is also valid for.
             "aud": [resource],
+            "connection_id": str(connection.pk),
         }
         if token.application:
             data["client_id"] = token.application.client_id
         if token.user:
             data["username"] = token.user.get_username()
         return JsonResponse(data)
+
+
+TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange"
+ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
+JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
+#: RFC 8693 parameters this server does not support in v1: any of them is
+#: ``invalid_request``. Other unknown parameters are ignored (RFC 6749 §3.2).
+UNSUPPORTED_EXCHANGE_PARAMETERS = ("actor_token", "actor_token_type", "audience", "resource")
+#: Unexpired delegated tokens one connection may hold at once; past it the
+#: exchange answers 429 until some expire. A resource server that caches its
+#: token for its lifetime holds one.
+MINTS_PER_CONNECTION = 100
+
+
+class TokenExchangeView(ResourceServerEndpoint):
+    """RFC 8693 token exchange: a resource server trades the connector access
+    token it was presented for a stapel-core delegated token (read-only,
+    scope-limited, at most ``DELEGATION_LIFETIME_SECONDS``).
+
+    Not advertised in the metadata document; answers 404 while
+    ``DELEGATION_SCOPES`` is empty. The user is read from the subject
+    token's row only, never from a parameter. Every refusal of the subject
+    token is the same ``invalid_grant`` body. Contract: MODULE.md.
+    """
+
+    realm = "token-exchange"
+
+    def post(self, request, *args, **kwargs):
+        config = server_config()
+        mapping = config["DELEGATION_SCOPES"]
+        if not mapping:
+            return _oauth_error("not_found", 404)
+        caller = self._caller(request)
+        if caller is None:
+            return self.unauthorized()
+        caller_id, resource = caller
+        post = request.POST
+        if any(len(post.getlist(name)) > 1 for name in post):
+            return _oauth_error("invalid_request", 400)
+        if post.get("grant_type") != TOKEN_EXCHANGE_GRANT:
+            return _oauth_error("unsupported_grant_type", 400)
+        if any(name in post for name in UNSUPPORTED_EXCHANGE_PARAMETERS):
+            return _oauth_error("invalid_request", 400)
+        if post.get("requested_token_type", JWT_TOKEN_TYPE) != JWT_TOKEN_TYPE:
+            return _oauth_error("invalid_request", 400)
+        if post.get("subject_token_type") != ACCESS_TOKEN_TYPE or not post.get("subject_token"):
+            return _oauth_error("invalid_request", 400)
+        requested = None
+        if "scope" in post:
+            raw = post.get("scope")
+            if not storable_text(raw) or len(raw) > 1024:
+                return _oauth_error("invalid_request", 400)
+            requested = {name for name in raw.split(" ") if name}
+            if not requested:
+                return _oauth_error("invalid_request", 400)
+        return self.exchange(post["subject_token"], caller_id, resource, requested, config)
+
+    def exchange(self, subject_token, caller_id, resource, requested, config):
+        from django.db import transaction as db_transaction
+
+        refused = _oauth_error("invalid_grant", 400)
+        token = _access_token(subject_token)
+        # The audience is compared with the caller's resource itself, never
+        # through allows_audience(): an empty audience is no audience.
+        if token is None or not token.is_valid() or resource not in (token.resource or []):
+            return refused
+        found = connections.for_access_token(token)
+        if found is None or found.user_id != token.user_id:
+            return refused
+        with db_transaction.atomic():
+            connection = connections.lock(found.pk)
+            if connection is None or not connections.settle(connection):
+                return refused
+            user = connection.user
+            if _host_policy_refusal(user, step="exchange"):
+                return refused
+            granted = set(token.scope.split()) & set(connection.scopes or [])
+            if requested is not None:
+                if not requested <= granted:
+                    return _oauth_error("invalid_scope", 400)
+                granted = requested
+            delegated = sorted({config["DELEGATION_SCOPES"][name] for name in granted if name in config["DELEGATION_SCOPES"]})
+            if not delegated:
+                return refused
+            now = timezone.now()
+            remaining = int((connection.absolute_expires_at - now).total_seconds())
+            lifetime = min(config["DELEGATION_LIFETIME_SECONDS"], remaining)
+            if lifetime < 1:
+                return refused
+            if connection.mints.filter(expires_at__gt=now).count() >= MINTS_PER_CONNECTION:
+                response = _oauth_error("temporarily_unavailable", 429)
+                response["Retry-After"] = str(config["DELEGATION_LIFETIME_SECONDS"])
+                return response
+            minted, jti, expires_at, issued_at = _mint_delegated(user, delegated, connection, lifetime)
+            connections.record_mint(connection, jti=jti, resource_server=caller_id, issued_at=issued_at, expires_at=expires_at)
+            connections.touch(connection, now)
+        connections.purge_mints(now)
+        answer = JsonResponse(
+            {
+                "access_token": minted,
+                "issued_token_type": JWT_TOKEN_TYPE,
+                "token_type": "Bearer",
+                "expires_in": max(0, int((expires_at - issued_at).total_seconds())),
+                "scope": " ".join(delegated),
+                "sub": str(user.pk),
+                "connection_id": str(connection.pk),
+            }
+        )
+        answer["Cache-Control"] = "no-store"
+        answer["Pragma"] = "no-cache"
+        return answer
+
+
+def _mint_delegated(user, scopes, connection, lifetime):
+    """THE one call of stapel-core's ``create_delegated_token`` in this
+    package (``tests/test_oauth_server_connections.py`` pins the roster).
+    Claims come from the user's database row; ``sid`` is the connection.
+    Returns ``(token, jti, expires_at, issued_at)``."""
+    from datetime import datetime
+    from datetime import timezone as dt_timezone
+
+    from stapel_core.django.jwt.provider import jwt_provider
+
+    minted = jwt_provider.create_delegated_token(
+        user, scope=list(scopes), actor=connection.client_id, session_id=str(connection.pk), lifetime=lifetime
+    )
+    # Our own output, just minted: read without verifying.
+    claims = jwt_provider.handler.decode_token(minted, verify=False) or {}
+    expires_at = datetime.fromtimestamp(int(claims["exp"]), tz=dt_timezone.utc)
+    issued_at = datetime.fromtimestamp(int(claims["iat"]), tz=dt_timezone.utc)
+    return minted, str(claims["jti"]), expires_at, issued_at
 
 
 class ServerMetadataView(ServedByPosture, DotServerMetadataView):

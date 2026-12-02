@@ -31,13 +31,23 @@ On top of django-oauth-toolkit's validator:
   code replay, interleaved refresh and DOT's stale-token reuse detection all
   lock the family's live rows before revoking, so a successor inserted by a
   concurrent rotation is revoked too.
-- **The principal floor**: a user who is not active (or no user at all) is
-  refused at the code exchange and at refresh (:func:`principal_refusal`,
-  also applied by the authorize and introspection views). It runs before the
-  host hook and no hook can lift it.
-- **Hook points** for later slices, called after the floor and doing nothing
-  by default: ``refuse_principal`` (token endpoint, code and refresh) and
-  ``connection_alive`` (refresh).
+- **The principal floor**: a user who is missing, not active, staff,
+  superuser or a guest (``is_anonymous``) is refused at consent, the code
+  exchange, refresh, introspection and token exchange
+  (:func:`principal_refusal`). It runs before the host policy and no hook
+  can lift it.
+- **Connections** (:mod:`.connections`): the code is issued only with a
+  pending connection recorded in the same transaction
+  (``save_authorization_code``); ``validate_code`` honours a code only with
+  that pending connection; the code exchange activates it with the token
+  family it starts; refresh needs the family's connection alive (a dead one
+  is ended, its family revoked; a host-policy refusal only suspends);
+  every family revocation ends the connection holding that family
+  (``token_replay``), an RFC 7009 revocation of one of its tokens ends it
+  (``client_revoked``). Lock order: the connection row, then the family.
+- **Hook points**: ``refuse_principal`` (host policy, after the floor) and
+  ``connection_alive`` (refresh, after the library's own liveness rule; it
+  can only narrow).
 """
 from __future__ import annotations
 
@@ -49,13 +59,14 @@ from urllib.parse import urlsplit
 from django.db import IntegrityError, router, transaction
 from django.utils import timezone
 from django.utils.module_loading import import_string
-from oauth2_provider.models import get_access_token_model, get_refresh_token_model, refresh_token_expire_timedelta
+from oauth2_provider.models import get_access_token_model, get_refresh_token_model
 from oauth2_provider.oauth2_validators import OAuth2Validator
 from oauth2_provider.settings import oauth2_settings
 from oauthlib.oauth2.rfc6749 import errors
 
+from . import connections
 from .config import SERVED_GRANT_TYPES, default_resource, resolve_config
-from .models import RedeemedAuthorizationCode
+from .models import Connection, RedeemedAuthorizationCode
 
 log = logging.getLogger(__name__)
 
@@ -85,23 +96,6 @@ def storable_text(value) -> bool:
     return True
 
 
-def honoured_refresh_tokens(queryset, now=None):
-    """The rows of *queryset* (refresh tokens) the refresh grant would still
-    accept, by django-oauth-toolkit's own validation-time test
-    (``validate_refresh_token``): not revoked, still paired with an access
-    token, and, with idle expiry on (``refresh_token_expire_timedelta()``,
-    the function that test calls), that access token expired less than the
-    idle window ago. There is no absolute lifetime to apply.
-    ``tests/test_oauth_server_approved_before.py`` pins the agreement with
-    the token endpoint on both sides of the window."""
-    now = now or timezone.now()
-    queryset = queryset.filter(revoked__isnull=True, access_token__isnull=False)
-    idle = refresh_token_expire_timedelta()
-    if idle:
-        queryset = queryset.filter(access_token__expires__gt=now - idle)
-    return queryset
-
-
 def revoke_family(token_family) -> None:
     """Revoke a refresh-token family, a member rotated in concurrently included.
 
@@ -127,12 +121,16 @@ def revoke_family(token_family) -> None:
 
 
 def revoke_redemption(record) -> None:
-    """Revoke every token the exchange behind *record* minted."""
+    """Revoke every token the exchange behind *record* minted, ending the
+    connection that holds them (``token_replay``)."""
     if record is None:
         return
     if record.token_family:
-        revoke_family(record.token_family)
+        connections.end_family(record.token_family, connections.TOKEN_REPLAY)
     if record.access_token_checksum:
+        connection = Connection.objects.filter(access_token_checksum=record.access_token_checksum).first()
+        if connection is not None:
+            connections.end_connection(connection, connections.TOKEN_REPLAY)
         for access_token in get_access_token_model().objects.filter(token_checksum=record.access_token_checksum):
             access_token.revoke()
 
@@ -145,11 +143,20 @@ def server_config() -> dict:
 
 def principal_refusal(user) -> str | None:
     """Why *user* may not hold or use a credential of this server, whatever
-    the host policy says: missing (deleted) or not active."""
+    the host policy says: missing (deleted), not active, staff, superuser
+    or a guest account (``is_anonymous`` true). stapel-core refuses the last
+    three on every delegated request, so a connection for them could never
+    read; least privilege for a third-party grant."""
     if user is None or getattr(user, "pk", None) is None:
         return "no such user"
     if not getattr(user, "is_active", False):
         return "user is not active"
+    if getattr(user, "is_superuser", False):
+        return "user is a superuser"
+    if getattr(user, "is_staff", False):
+        return "user is staff"
+    if getattr(user, "is_anonymous", False) is not False:
+        return "user is a guest account"
     return None
 
 
@@ -265,8 +272,25 @@ class StapelOAuth2Validator(OAuth2Validator):
         return resources
 
     def save_authorization_code(self, client_id, code, request, *args, **kwargs):
+        """Write the grant and, in the same transaction, the pending
+        connection it belongs to. Only the authorize view's consent POST
+        hands over the consent record (``stapel_consent``); a code issued
+        any other way has no connection and mints nothing."""
         request.resource = self.normalise_grant_resource(request)
-        return super().save_authorization_code(client_id, code, request, *args, **kwargs)
+        consent = getattr(request, "stapel_consent", None)
+        with transaction.atomic(using=router.db_for_write(Connection)):
+            grant = super().save_authorization_code(client_id, code, request, *args, **kwargs)
+            if isinstance(consent, dict):
+                connections.record_consent(
+                    user=request.user,
+                    client_id=request.client.client_id,
+                    code=code["code"],
+                    redirect_uri=request.redirect_uri,
+                    scopes=list(request.scopes or []),
+                    resources=list(request.resource or []),
+                    consent=consent,
+                )
+        return grant
 
     def _check_and_set_request_resource(self, request):
         # DOT normalises, narrows to the grant's / refresh token's resources
@@ -280,28 +304,73 @@ class StapelOAuth2Validator(OAuth2Validator):
             request.resource = [fallback] if fallback else []
         self.enforce_resource_allowlist(request, request.resource)
 
-    # ----------------------------------------------------------- refresh reuse
+    # ----------------------------------------------------------- token writes
 
     def save_bearer_token(self, token, request, *args, **kwargs):
+        """Write the tokens of a code exchange or a refresh under the lock of
+        their connection (connection row first, then the family).
+
+        Code exchange: the pending connection of the code is locked; gone
+        (a concurrent exchange of the same code activated it first) is a
+        replay. Refresh: the family's connection is locked and must still be
+        active (an ``end`` that won the race leaves nothing to mint).
+        """
         AccessToken = get_access_token_model()
         try:
             with transaction.atomic(using=router.db_for_write(AccessToken)):
-                if not self._presented_refresh_token_reused(request):
+                connection = self._lock_connection(request)
+                if not self._presented_refresh_token_reused(request, connection):
                     saved = self._save_bearer_token(token, request, *args, **kwargs)
                     if request.grant_type == "authorization_code":
-                        self._remember_redeemed_code(token, request)
+                        family = self._remember_redeemed_code(token, request)
+                        connections.activate(
+                            connection, token_family=family, access_token_checksum=_checksum(token["access_token"])
+                        )
+                    else:
+                        connections.touch(connection)
                     return saved
         except _CodeAlreadyRedeemed as replay:
             # This exchange's tokens were rolled back with the block.
             revoke_redemption(replay.record)
             log.warning("oauth_server: authorization code redeemed twice at once; first use revoked")
             raise errors.InvalidGrantError(description="The authorization code was already used.", request=request)
+        except _ConnectionGone:
+            raise errors.InvalidGrantError(description="The grant is no longer valid.", request=request) from None
         # Outside the block: the family revocation above is committed.
         raise errors.InvalidGrantError(description="The refresh token was already used.", request=request)
 
-    def _remember_redeemed_code(self, token, request) -> None:
+    def _lock_connection(self, request):
+        """The connection this token request writes for, locked; raises
+        ``_CodeAlreadyRedeemed`` / ``_ConnectionGone`` when there is none to
+        write for."""
+        if request.grant_type == "authorization_code":
+            code_checksum = _checksum(request.code)
+            connection = (
+                Connection.objects.select_for_update()
+                .filter(code_checksum=code_checksum, status=Connection.PENDING)
+                .first()
+            )
+            if connection is None:
+                record = RedeemedAuthorizationCode.objects.filter(code_checksum=code_checksum).first()
+                if record is not None:
+                    raise _CodeAlreadyRedeemed(record)
+                raise _ConnectionGone()
+            return connection
+        presented = getattr(request, "refresh_token_instance", None)
+        family = getattr(presented, "token_family", None)
+        connection = connections.for_family(family, locked=True)
+        if connection is None:
+            raise _ConnectionGone()
+        if connection.status != Connection.ACTIVE:
+            # Ended while this refresh was being validated; whoever ended
+            # it revoked the family.
+            raise _ConnectionGone()
+        return connection
+
+    def _remember_redeemed_code(self, token, request):
         """Record this exchange for the code lifetime; a concurrent exchange
-        of the same code that got here first raises ``_CodeAlreadyRedeemed``."""
+        of the same code that got here first raises ``_CodeAlreadyRedeemed``.
+        Returns the token family the exchange started."""
         now = timezone.now()
         refresh_value = token.get("refresh_token")
         family = None
@@ -326,6 +395,7 @@ class StapelOAuth2Validator(OAuth2Validator):
             raise _CodeAlreadyRedeemed(
                 RedeemedAuthorizationCode.objects.filter(code_checksum=code_checksum).first()
             ) from None
+        return family
 
     def _replayed_code(self, code) -> bool:
         """A code that no grant holds any more but that was redeemed within
@@ -339,9 +409,10 @@ class StapelOAuth2Validator(OAuth2Validator):
         log.warning("oauth_server: authorization code replayed; tokens of its first use revoked")
         return True
 
-    def _presented_refresh_token_reused(self, request) -> bool:
-        """Lock the presented refresh token's row; if another request rotated
-        or revoked it after this one validated it, revoke its family."""
+    def _presented_refresh_token_reused(self, request, connection) -> bool:
+        """Lock the presented refresh token's row (after its connection); if
+        another request rotated or revoked it after this one validated it,
+        end the connection (its family revoked)."""
         RefreshToken = get_refresh_token_model()
         presented = getattr(request, "refresh_token_instance", None)
         if request.grant_type != "refresh_token" or not isinstance(presented, RefreshToken):
@@ -349,15 +420,15 @@ class StapelOAuth2Validator(OAuth2Validator):
         locked = RefreshToken.objects.select_for_update().filter(pk=presented.pk).first()
         if locked is not None and locked.revoked is None:
             return False
-        revoke_family((locked or presented).token_family)
+        connections.end_connection(connection, connections.TOKEN_REPLAY)
         log.warning("oauth_server: refresh token %s used twice; family revoked", presented.pk)
         return True
 
     def _revoke_reused_family(self, refresh_token) -> None:
         """DOT's reuse detection revoked the family of a superseded token with
-        its own unlocked UPDATE; revoke it again through :func:`revoke_family`
-        so a rotation in flight loses its new row too. The row DOT judged is
-        found the way DOT finds it."""
+        its own unlocked UPDATE; end that family's connection, which revokes
+        it again through :func:`revoke_family` so a rotation in flight loses
+        its new row too. The row DOT judged is found the way DOT finds it."""
         if not storable_text(refresh_token) or not oauth2_settings.REFRESH_TOKEN_REUSE_PROTECTION:
             return
         from django.db.models import F
@@ -370,18 +441,61 @@ class StapelOAuth2Validator(OAuth2Validator):
             .first()
         )
         if judged is not None and judged[0] is not None:
-            revoke_family(judged[1])
+            connections.end_family(judged[1], connections.TOKEN_REPLAY)
 
-    # ----------------------------------------------------- hooks (later slices)
+    def _settle_refused_refresh(self, refresh_token) -> None:
+        """DOT refused a live refresh token (its own idle window): end the
+        connection when it is past one of the library's limits too, so the
+        refusal and the connection's state agree."""
+        if not storable_text(refresh_token):
+            return
+        family = (
+            get_refresh_token_model()
+            .objects.filter(token_checksum=_checksum(refresh_token), revoked__isnull=True)
+            .values_list("token_family", flat=True)
+            .first()
+        )
+        connection = connections.for_family(family)
+        if connection is not None:
+            connections.settle(connection)
+
+    # ----------------------------------------------------------- revocation
+
+    def revoke_token(self, token, token_type_hint, request, *args, **kwargs):
+        """RFC 7009: revoking a live refresh or access token of the calling
+        client ends its connection (``client_revoked``), every token of the
+        family with it. (django-oauth-toolkit never refreshes a refresh token
+        whose access token is gone, so revoking the access token alone would
+        leave a connection nothing can use.) A token of another client, or
+        an unknown one, changes nothing."""
+        application_pk = getattr(getattr(request, "client", None), "pk", None)
+        if application_pk is not None and storable_text(token):
+            lookup = {"token_checksum": _checksum(token), "application_id": application_pk}
+            families = set(
+                get_refresh_token_model()
+                .objects.filter(revoked__isnull=True, **lookup)
+                .values_list("token_family", flat=True)
+            )
+            for family in families:
+                connections.end_family(family, connections.CLIENT_REVOKED)
+            for access_token in get_access_token_model().objects.filter(**lookup):
+                connection = connections.for_access_token(access_token)
+                if connection is not None:
+                    connections.end_connection(connection, connections.CLIENT_REVOKED)
+        return super().revoke_token(token, token_type_hint, request, *args, **kwargs)
+
+    # ----------------------------------------------------- hooks
 
     def refuse_principal(self, user, request, *, step: str) -> str | None:
-        """Host policy: a reason to refuse *user* at the token endpoint, or None.
+        """Host policy: a reason to refuse *user*, or None.
 
-        Called from ``validate_code`` (``step="code"``) and
-        ``validate_refresh_token`` (``step="refresh"``), after
-        :func:`principal_refusal` passed. Runs
-        ``OAUTH_SERVER["PRINCIPAL_POLICY"]`` when one is configured; none is
-        configured by default.
+        Called after :func:`principal_refusal` passed, at consent
+        (``step="consent"``), the code exchange (``"code"``), refresh
+        (``"refresh"``), introspection (``"introspect"``) and the token
+        exchange (``"exchange"``); *step* is for the log line. Runs
+        ``OAUTH_SERVER["PRINCIPAL_POLICY"]`` (``policy(user) -> reason |
+        None``) when one is configured. A refusal suspends: nothing is
+        revoked or ended.
         """
         path = server_config()["PRINCIPAL_POLICY"]
         if not path:
@@ -392,10 +506,12 @@ class StapelOAuth2Validator(OAuth2Validator):
     def connection_alive(self, refresh_token, request) -> bool:
         """Whether the connection behind *refresh_token* may still refresh.
 
-        Called from ``validate_refresh_token`` after DOT accepted the token.
-        Always True until connections exist.
+        Called from ``validate_refresh_token`` only after the library's own
+        rule (:func:`.connections.settle`) found the connection alive, so an
+        override can refuse more but never revive an ended, expired or
+        floor-refused connection. The default reads the same rule again.
         """
-        return True
+        return connections.verdict(connections.for_family(refresh_token.token_family))[0]
 
     def _principal_refused(self, request, *, step: str) -> bool:
         user = request.user
@@ -406,18 +522,50 @@ class StapelOAuth2Validator(OAuth2Validator):
         return False
 
     def validate_code(self, client_id, code, client, request, *args, **kwargs):
+        """DOT's checks, then: the floor and the host policy, and a pending
+        connection recorded with this code (a code without one mints
+        nothing)."""
         if not storable_text(code):
             return False
         if not super().validate_code(client_id, code, client, request, *args, **kwargs):
             if isinstance(code, str) and code:
                 self._replayed_code(code)
             return False
-        return not self._principal_refused(request, step="code")
+        if self._principal_refused(request, step="code"):
+            return False
+        pending = Connection.objects.filter(
+            code_checksum=_checksum(code),
+            status=Connection.PENDING,
+            user=request.user,
+            client_id=client_id,
+        ).exists()
+        if not pending:
+            log.info("oauth_server: a code without a pending connection was refused")
+        return pending
 
     def validate_refresh_token(self, refresh_token, client, request, *args, **kwargs):
+        """DOT's checks; then the family's connection must be alive by the
+        library's rule (one past a limit, or whose user fails the floor, is
+        ended and its family revoked); then the host policy (a refusal
+        suspends, nothing revoked); then the ``connection_alive`` hook."""
         if not super().validate_refresh_token(refresh_token, client, request, *args, **kwargs):
             self._revoke_reused_family(refresh_token)
+            self._settle_refused_refresh(refresh_token)
+            return False
+        presented = request.refresh_token_instance
+        connection = connections.for_family(presented.token_family)
+        if connection is None:
+            # A family no connection holds (written outside this package):
+            # nothing vouches for it.
+            revoke_family(presented.token_family)
+            log.info("oauth_server: refresh of a family without a connection refused")
+            return False
+        if not connections.settle(connection):
             return False
         if self._principal_refused(request, step="refresh"):
             return False
-        return self.connection_alive(request.refresh_token_instance, request)
+        return bool(self.connection_alive(presented, request))
+
+
+class _ConnectionGone(Exception):
+    """No connection to write tokens for."""

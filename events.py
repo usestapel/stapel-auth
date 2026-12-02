@@ -24,6 +24,8 @@ EVENT_USER_DEACTIVATED = "user.deactivated"
 EVENT_USER_REACTIVATED = "user.reactivated"
 EVENT_USER_MERGED = "user.merged"
 EVENT_USER_CONTACT_CHANGED = "user.contact.changed"
+EVENT_USER_CONNECTION_CREATED = "user.connection_created"
+EVENT_USER_CONNECTION_ENDED = "user.connection_ended"
 
 
 @dataclass
@@ -378,6 +380,48 @@ class UserContactChangedPayload:
     phone_verified: bool = False
 
 
+@dataclass
+class UserConnectionPayload:
+    """Payload for ``user.connection_created`` / ``user.connection_ended``
+    (schemas/emits/). Emitted by the OAuth authorization server
+    (``stapel_auth.oauth_server.connections``): created when a connection's
+    authorization code is exchanged (not at consent: an unredeemed code
+    grants nothing), ended once when a connection that had been active ends.
+
+    Ids and display strings only: no address, no user agent, no token
+    material.
+
+    Fields:
+        user_id: The account that consented.
+        connection_id: UUID of the connection (the ``sid`` of its delegated
+            tokens).
+        client_id: The OAuth client.
+        client_host / client_name / client_verified / redirect_host: exactly
+            what the consent page showed.
+        scopes / resources: what was granted.
+        consented_at / activated_at / absolute_expires_at: ISO 8601.
+        language: the consent page's language, omitted when unknown.
+        ended_at / reason / actor_id: on ``user.connection_ended`` only;
+            ``actor_id`` omitted when the system ended it.
+    """
+    user_id: str
+    connection_id: str
+    client_id: str
+    client_host: str
+    client_name: str
+    client_verified: bool
+    redirect_host: str
+    scopes: list = field(default_factory=list)
+    resources: list = field(default_factory=list)
+    consented_at: str = ""
+    absolute_expires_at: str = ""
+    activated_at: str | None = None
+    language: str | None = None
+    ended_at: str | None = None
+    reason: str | None = None
+    actor_id: str | None = None
+
+
 # Canonical event registry — keyed by the action name actually emitted.
 EVENT_REGISTRY = {
     EVENT_USER_REGISTERED: UserRegisteredPayload,
@@ -394,4 +438,6 @@ EVENT_REGISTRY = {
     EVENT_USER_REACTIVATED: UserReactivatedPayload,
     EVENT_USER_MERGED: UserMergedPayload,
     EVENT_USER_CONTACT_CHANGED: UserContactChangedPayload,
+    EVENT_USER_CONNECTION_CREATED: UserConnectionPayload,
+    EVENT_USER_CONNECTION_ENDED: UserConnectionPayload,
 }

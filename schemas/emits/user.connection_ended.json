@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "user.connection_ended",
+  "description": "A third-party OAuth connection that had been active ended; every credential minted under it is revoked. Ids and display strings only.",
+  "type": "object",
+  "required": [
+    "user_id",
+    "connection_id",
+    "client_id",
+    "client_host",
+    "client_name",
+    "client_verified",
+    "redirect_host",
+    "scopes",
+    "resources",
+    "consented_at",
+    "absolute_expires_at",
+    "activated_at",
+    "ended_at",
+    "reason"
+  ],
+  "properties": {
+    "user_id": {
+      "type": "string"
+    },
+    "connection_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "client_id": {
+      "type": "string"
+    },
+    "client_host": {
+      "type": "string"
+    },
+    "client_name": {
+      "type": "string"
+    },
+    "client_verified": {
+      "type": "boolean"
+    },
+    "redirect_host": {
+      "type": "string"
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "consented_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "activated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "absolute_expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "language": {
+      "type": "string"
+    },
+    "ended_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "user_revoked",
+        "revoke_all",
+        "session_compromised",
+        "account_deactivated",
+        "account_erased",
+        "token_replay",
+        "client_revoked",
+        "absolute_expired",
+        "idle_expired",
+        "principal_refused",
+        "not_redeemed"
+      ]
+    },
+    "actor_id": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

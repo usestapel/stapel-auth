@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "user.connection_created",
+  "description": "A third-party OAuth connection became active: its authorization code was exchanged. Ids and display strings only; no address, user agent or token material.",
+  "type": "object",
+  "required": [
+    "user_id",
+    "connection_id",
+    "client_id",
+    "client_host",
+    "client_name",
+    "client_verified",
+    "redirect_host",
+    "scopes",
+    "resources",
+    "consented_at",
+    "absolute_expires_at",
+    "activated_at"
+  ],
+  "properties": {
+    "user_id": {
+      "type": "string"
+    },
+    "connection_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "client_id": {
+      "type": "string"
+    },
+    "client_host": {
+      "type": "string"
+    },
+    "client_name": {
+      "type": "string"
+    },
+    "client_verified": {
+      "type": "boolean"
+    },
+    "redirect_host": {
+      "type": "string"
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "consented_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "activated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "absolute_expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "language": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

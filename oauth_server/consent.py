@@ -125,6 +125,7 @@ TEXTS: dict[str, str] = {
     "error.refused": "This request was refused. Go back to the application and start again.",
     "error.principal": "This account cannot connect applications.",
     "error.busy": "Too many requests are waiting for your answer. Answer one of them, or try again in a moment.",
+    "error.connection_cap": "This account already has the most connected applications it may have ({cap}). Disconnect one before connecting another.",
     "error.client_gone": "This application is no longer allowed to connect.",
     "error.resource": "The application asked for access this service does not provide.",
     "error.reauth": "To connect this application, sign in again.",
