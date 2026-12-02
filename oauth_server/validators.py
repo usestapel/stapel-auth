@@ -27,6 +27,10 @@ On top of django-oauth-toolkit's validator:
   lifetime); a later use of that code is refused and the family revoked,
   rotated descendants included. Two concurrent exchanges of one code meet on
   that record's uniqueness: the second is refused and revokes the first.
+- **A family revocation waits for a rotation in flight** (:func:`revoke_family`):
+  code replay, interleaved refresh and DOT's stale-token reuse detection all
+  lock the family's live rows before revoking, so a successor inserted by a
+  concurrent rotation is revoked too.
 - **The principal floor**: a user who is not active (or no user at all) is
   refused at the code exchange and at refresh (:func:`principal_refusal`,
   also applied by the authorize and introspection views). It runs before the
@@ -81,12 +85,36 @@ def storable_text(value) -> bool:
     return True
 
 
+def revoke_family(token_family) -> None:
+    """Revoke a refresh-token family, a member rotated in concurrently included.
+
+    DOT's ``revoke_family`` is one UPDATE: a rotation in flight holds the
+    presented row and has inserted its successor uncommitted, so the UPDATE
+    waits on the presented row and then never sees the successor, which
+    stays live (without an access token). Locking the family's live rows
+    first (pk order, the same as every other path) waits for that rotation to
+    commit; the UPDATE that follows is a new statement and sees its row.
+    Every family revocation of this package goes through here.
+    """
+    if not token_family:
+        return
+    RefreshToken = get_refresh_token_model()
+    with transaction.atomic(using=router.db_for_write(RefreshToken)):
+        list(
+            RefreshToken.objects.select_for_update()
+            .filter(token_family=token_family, revoked__isnull=True)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        RefreshToken.revoke_family(token_family)
+
+
 def revoke_redemption(record) -> None:
     """Revoke every token the exchange behind *record* minted."""
     if record is None:
         return
     if record.token_family:
-        get_refresh_token_model().revoke_family(record.token_family)
+        revoke_family(record.token_family)
     if record.access_token_checksum:
         for access_token in get_access_token_model().objects.filter(token_checksum=record.access_token_checksum):
             access_token.revoke()
@@ -304,11 +332,28 @@ class StapelOAuth2Validator(OAuth2Validator):
         locked = RefreshToken.objects.select_for_update().filter(pk=presented.pk).first()
         if locked is not None and locked.revoked is None:
             return False
-        family = (locked or presented).token_family
-        if family:
-            RefreshToken.revoke_family(family)
+        revoke_family((locked or presented).token_family)
         log.warning("oauth_server: refresh token %s used twice; family revoked", presented.pk)
         return True
+
+    def _revoke_reused_family(self, refresh_token) -> None:
+        """DOT's reuse detection revoked the family of a superseded token with
+        its own unlocked UPDATE; revoke it again through :func:`revoke_family`
+        so a rotation in flight loses its new row too. The row DOT judged is
+        found the way DOT finds it."""
+        if not storable_text(refresh_token) or not oauth2_settings.REFRESH_TOKEN_REUSE_PROTECTION:
+            return
+        from django.db.models import F
+
+        judged = (
+            get_refresh_token_model()
+            .objects.filter(token_checksum=_checksum(refresh_token))
+            .order_by(F("revoked").desc(nulls_first=True))
+            .values_list("revoked", "token_family")
+            .first()
+        )
+        if judged is not None and judged[0] is not None:
+            revoke_family(judged[1])
 
     # ----------------------------------------------------- hooks (later slices)
 
@@ -354,6 +399,7 @@ class StapelOAuth2Validator(OAuth2Validator):
 
     def validate_refresh_token(self, refresh_token, client, request, *args, **kwargs):
         if not super().validate_refresh_token(refresh_token, client, request, *args, **kwargs):
+            self._revoke_reused_family(refresh_token)
             return False
         if self._principal_refused(request, step="refresh"):
             return False

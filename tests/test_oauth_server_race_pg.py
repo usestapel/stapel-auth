@@ -14,12 +14,19 @@ sets it and runs this module.
 - Two exchanges of one authorization code, both past validation: one 200,
   the other ``invalid_grant``, and the tokens of the one that answered 200
   revoked (a code used twice revokes its first use).
+- A family revocation (code replay, a stale refresh token) racing a rotation
+  in flight: the rotation's new refresh row is revoked too, forced and free
+  running. Every family revocation locks the family's live rows first, so its
+  UPDATE runs after the rotation commits and sees the new row.
+- Refresh, refresh, revocation and code replay at once: no deadlock, no 500,
+  the family ends dead.
 """
 from __future__ import annotations
 
 import json
 import os
 import threading
+import time
 
 import pytest
 
@@ -232,3 +239,160 @@ def test_concurrent_double_code_exchange(oauth_server, owner, monkeypatch):
         winner = next(r for r in results if r.status_code == 200).json()
         assert _family_alive(winner["refresh_token"]) == (0, 0), round_
         assert not get_access_token_model().objects.filter(token_checksum=checksum(winner["access_token"])).exists()
+
+
+# ---------------------------------------------- family revocation vs rotation
+
+
+@pytest.fixture
+def rotation_held(monkeypatch):
+    """A refresh that has saved its rotation (presented row locked, successor
+    inserted, nothing committed) waits for ``go`` before committing."""
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    state = {"in_tx": None, "go": None}
+    original = StapelOAuth2Validator._save_bearer_token
+
+    def save_then_hold(self, token, request, *args, **kwargs):
+        saved = original(self, token, request, *args, **kwargs)
+        if request.grant_type == "refresh_token" and state["in_tx"] is not None and not state["in_tx"].is_set():
+            state["in_tx"].set()
+            state["go"].wait(5)
+        return saved
+
+    monkeypatch.setattr(StapelOAuth2Validator, "_save_bearer_token", save_then_hold)
+    return state
+
+
+def _hold_round(rotation_held, rotate, revoke):
+    """*rotate* holds its transaction open; *revoke* starts once it is in,
+    and the rotation commits 0.7 s later, while the revocation waits."""
+    rotation_held.update(in_tx=threading.Event(), go=threading.Event())
+
+    def revoke_after_rotation_saved():
+        rotation_held["in_tx"].wait(10)
+        timer = threading.Timer(0.7, rotation_held["go"].set)
+        timer.start()
+        revoke()
+
+    errors, finished = _run_pair(rotate, revoke_after_rotation_saved)
+    rotation_held.update(in_tx=None, go=None)
+    return errors, finished
+
+
+FORCED_ROUNDS = 3
+FREE_ROUNDS = 20
+
+
+def test_replay_revocation_lost_against_inflight_rotation(oauth_server, owner, rotation_held):
+    """A code replay while the first exchange's refresh token is rotating:
+    the replay's revocation must cover the successor the rotation inserts."""
+    from django.test import Client
+
+    app = make_application()
+    for round_ in range(FORCED_ROUNDS):
+        code, verifier = obtain_code(owner, app)
+        first = exchange(Client(), app, code, verifier).json()
+        results = {}
+
+        def rotate():
+            results["refresh"] = refresh(Client(), app, first["refresh_token"])
+
+        def replay():
+            results["replay"] = exchange(Client(), app, code, verifier)
+
+        errors, finished = _hold_round(rotation_held, rotate, replay)
+        assert finished and errors == [], (round_, errors)
+        assert results["replay"].status_code == 400, round_
+        assert _family_alive(first["refresh_token"]) == (0, 0), (round_, results["refresh"].status_code)
+        if results["refresh"].status_code == 200:
+            again = refresh(Client(), app, results["refresh"].json()["refresh_token"])
+            assert again.status_code == 400, round_
+
+
+def test_stale_refresh_revocation_lost_against_inflight_rotation(oauth_server, owner, rotation_held):
+    """DOT's own reuse detection: a superseded refresh token replayed while
+    the current one rotates revokes the successor too."""
+    from django.test import Client
+
+    app = make_application()
+    for round_ in range(FORCED_ROUNDS):
+        first = full_flow(owner, app)
+        second = refresh(Client(), app, first["refresh_token"]).json()
+        results = {}
+
+        def rotate():
+            results["current"] = refresh(Client(), app, second["refresh_token"])
+
+        def replay_stale():
+            results["stale"] = refresh(Client(), app, first["refresh_token"])
+
+        errors, finished = _hold_round(rotation_held, rotate, replay_stale)
+        assert finished and errors == [], (round_, errors)
+        assert results["stale"].status_code == 400, round_
+        assert _family_alive(first["refresh_token"]) == (0, 0), (round_, results["current"].status_code)
+
+
+def test_replay_against_rotation_free_running(oauth_server, owner):
+    from django.test import Client
+
+    app = make_application()
+    outcomes = {"refresh 200": 0, "refresh 400": 0}
+    for round_ in range(FREE_ROUNDS):
+        code, verifier = obtain_code(owner, app)
+        first = exchange(Client(), app, code, verifier).json()
+        barrier = threading.Barrier(2, timeout=20)
+        results = {}
+
+        def rotate():
+            barrier.wait()
+            results["refresh"] = refresh(Client(), app, first["refresh_token"])
+
+        def replay():
+            barrier.wait()
+            # Staggered so the replay lands before, inside and after the rotation.
+            time.sleep((round_ % 5) * 0.015)
+            results["replay"] = exchange(Client(), app, code, verifier)
+
+        errors, finished = _run_pair(rotate, replay)
+        assert finished and errors == [], (round_, errors)
+        assert results["replay"].status_code == 400, round_
+        outcomes[f"refresh {results['refresh'].status_code}"] += 1
+        assert _family_alive(first["refresh_token"]) == (0, 0), round_
+    print("replay vs rotation outcomes:", outcomes)
+
+
+def test_refresh_refresh_revoke_replay_never_deadlock(oauth_server, owner):
+    """Every path that writes a family at once: lock order holds (no
+    deadlock, no 500) and the replay leaves nothing of the family alive."""
+    from django.test import Client
+
+    app = make_application()
+    for round_ in range(ROUNDS):
+        code, verifier = obtain_code(owner, app)
+        first = exchange(Client(), app, code, verifier).json()
+        barrier = threading.Barrier(4, timeout=20)
+        results = []
+
+        def one(call):
+            def run():
+                barrier.wait()
+                results.append(call())
+
+            return run
+
+        errors, finished = _run_pair(
+            one(lambda: refresh(Client(), app, first["refresh_token"])),
+            one(lambda: refresh(Client(), app, first["refresh_token"])),
+            one(
+                lambda: Client().post(
+                    "/revoke_token/",
+                    {"token": first["refresh_token"], "token_type_hint": "refresh_token", "client_id": app.client_id},
+                )
+            ),
+            one(lambda: exchange(Client(), app, code, verifier)),
+        )
+        assert finished, f"round {round_}: a request never returned (deadlock?)"
+        assert errors == [], (round_, errors)
+        assert all(r.status_code < 500 for r in results), (round_, [r.status_code for r in results])
+        assert _family_alive(first["refresh_token"]) == (0, 0), round_
