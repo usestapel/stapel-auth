@@ -1,7 +1,8 @@
 """Boot checks of the authorization server (run only while AUTH_OAUTH_SERVER is on).
 
 - ``stapel_auth.E009`` — django-oauth-toolkit missing, or ``oauth2_provider``
-  not in INSTALLED_APPS.
+  or ``stapel_auth.oauth_server`` (the redeemed-code table) not in
+  INSTALLED_APPS.
 - ``stapel_auth.E010`` — the effective ``oauth2_settings`` differ from
   ``build_oauth2_provider_settings(STAPEL_AUTH["OAUTH_SERVER"])``. DOT ignores
   a misspelt key silently, so this is the only place such a typo surfaces.
@@ -89,9 +90,13 @@ def _config() -> dict:
 
 
 def _installed() -> bool:
-    from django.conf import settings
+    from django.apps import apps
 
-    return find_spec("oauth2_provider") is not None and "oauth2_provider" in settings.INSTALLED_APPS
+    return (
+        find_spec("oauth2_provider") is not None
+        and apps.is_installed("oauth2_provider")
+        and apps.is_installed("stapel_auth.oauth_server")
+    )
 
 
 def _normalise(value):
@@ -133,9 +138,10 @@ def posture_errors() -> list:
     if not _installed():
         return [
             checks.Error(
-                "AUTH_OAUTH_SERVER is on but django-oauth-toolkit is not installed or "
-                "'oauth2_provider' is not in INSTALLED_APPS.",
-                hint="pip install 'stapel-auth[oauth-server]' and add 'oauth2_provider' to INSTALLED_APPS.",
+                "AUTH_OAUTH_SERVER is on but django-oauth-toolkit is not installed, or "
+                "'oauth2_provider' or 'stapel_auth.oauth_server' is not in INSTALLED_APPS.",
+                hint="pip install 'stapel-auth[oauth-server]' and add 'oauth2_provider' and "
+                "'stapel_auth.oauth_server' to INSTALLED_APPS.",
                 id="stapel_auth.E009",
             )
         ]

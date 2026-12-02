@@ -289,6 +289,66 @@ def test_refresh_reuse_revokes_family(oauth_server, signed_in, client):
     assert alive.status_code == 200, alive.content
 
 
+# --------------------------------------------------------------- code replay
+
+
+def test_code_replay_revokes_what_the_code_minted(oauth_server, signed_in, client):
+    """OAuth 2.1 §4.1.3: a second use of a code is refused and the tokens
+    issued from its first use are revoked, rotated descendants included."""
+    from oauth2_provider.models import get_access_token_model
+
+    AccessToken = get_access_token_model()
+    app = make_application()
+    code, verifier = obtain_code(signed_in, app)
+    first = exchange(client, app, code, verifier)
+    assert first.status_code == 200, first.content
+    tokens = first.json()
+    rotated = refresh(client, app, tokens["refresh_token"])
+    assert rotated.status_code == 200
+    rotated = rotated.json()
+
+    replay = exchange(client, app, code, verifier)
+    assert replay.status_code == 400
+    assert body(replay)["error"] == "invalid_grant"
+
+    assert refresh(client, app, rotated["refresh_token"]).status_code == 400
+    for access in (tokens["access_token"], rotated["access_token"]):
+        assert not AccessToken.objects.filter(token_checksum=checksum(access)).exists()
+
+
+def test_code_replay_by_another_client_still_revokes(oauth_server, signed_in, client):
+    """The code leaked: whoever replays it, the first use's tokens die."""
+    app = make_application()
+    other = make_application(client_id="other-public-client")
+    code, verifier = obtain_code(signed_in, app)
+    tokens = exchange(client, app, code, verifier).json()
+    assert exchange(client, other, code, verifier).status_code == 400
+    assert refresh(client, app, tokens["refresh_token"]).status_code == 400
+
+
+def test_redeemed_codes_are_kept_only_for_the_code_lifetime(oauth_server, signed_in, client):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from stapel_auth.oauth_server.models import RedeemedAuthorizationCode
+
+    app = make_application()
+    code, verifier = obtain_code(signed_in, app)
+    exchange(client, app, code, verifier)
+    (record,) = RedeemedAuthorizationCode.objects.all()
+    assert record.code_checksum == checksum(code)
+    assert code not in str(record.__dict__)
+    lifetime = (record.expires - timezone.now()).total_seconds()
+    assert 0 < lifetime <= 60
+
+    # Past its lifetime a record is swept by the next redemption.
+    RedeemedAuthorizationCode.objects.update(expires=timezone.now() - timedelta(seconds=1))
+    full_flow(signed_in, app)
+    assert list(RedeemedAuthorizationCode.objects.values_list("code_checksum", flat=True)) != [checksum(code)]
+    assert RedeemedAuthorizationCode.objects.count() == 1
+
+
 # --------------------------------------------------------------- storage
 
 

@@ -11,6 +11,9 @@ sets it and runs this module.
 - A refresh racing the revocation of the same refresh token: no deadlock, no
   500, the presented token ends revoked, and a refresh that lost to the
   revocation leaves nothing of the family alive.
+- Two exchanges of one authorization code, both past validation: one 200,
+  the other ``invalid_grant``, and the tokens of the one that answered 200
+  revoked (a code used twice revokes its first use).
 """
 from __future__ import annotations
 
@@ -27,8 +30,10 @@ from django.db import connection  # noqa: E402
 from stapel_auth.tests import oauth_server_support as support  # noqa: E402
 from stapel_auth.tests.oauth_server_support import (  # noqa: E402
     checksum,
+    exchange,
     full_flow,
     make_application,
+    obtain_code,
     refresh,
 )
 
@@ -191,3 +196,39 @@ def test_refresh_racing_revocation(oauth_server, owner, held_after_validation):
             outcomes["refresh won"] += 1
     print("refresh vs revocation outcomes:", outcomes)
     assert outcomes["revocation won"] >= ROUNDS // 2
+
+
+def test_concurrent_double_code_exchange(oauth_server, owner, monkeypatch):
+    from django.test import Client
+    from oauth2_provider.models import get_access_token_model
+
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    state = {"barrier": None}
+    original = StapelOAuth2Validator.validate_code
+
+    def validated_then_wait(self, *args, **kwargs):
+        ok = original(self, *args, **kwargs)
+        state["barrier"].wait()
+        return ok
+
+    monkeypatch.setattr(StapelOAuth2Validator, "validate_code", validated_then_wait)
+    app = make_application()
+    for round_ in range(ROUNDS):
+        code, verifier = obtain_code(owner, app)
+        state["barrier"] = threading.Barrier(2, timeout=20)
+        results = []
+
+        def one_exchange():
+            results.append(exchange(Client(), app, code, verifier))
+
+        errors, finished = _run_pair(one_exchange, one_exchange)
+        assert finished, f"round {round_}: an exchange never returned (deadlock?)"
+        assert errors == [], (round_, errors)
+        statuses = sorted(r.status_code for r in results)
+        assert statuses == [200, 400], (round_, [(r.status_code, r.content) for r in results])
+        loser = next(r for r in results if r.status_code == 400)
+        assert json.loads(loser.content)["error"] == "invalid_grant", round_
+        winner = next(r for r in results if r.status_code == 200).json()
+        assert _family_alive(winner["refresh_token"]) == (0, 0), round_
+        assert not get_access_token_model().objects.filter(token_checksum=checksum(winner["access_token"])).exists()

@@ -111,7 +111,7 @@ def settings_kwargs(
             # The authorization server's tables, when the `oauth-server` extra
             # is installed. Without it the suite runs as before and the
             # server's tests skip at import.
-            *(["oauth2_provider"] if _has_oauth_server_extra() else []),
+            *(["oauth2_provider", "stapel_auth.oauth_server"] if _has_oauth_server_extra() else []),
         ],
         MIDDLEWARE=[
             "django.middleware.security.SecurityMiddleware",
@@ -209,6 +209,7 @@ def settings_kwargs(
             "authentication": None,
             "gdpr": None,
             "oauth2_provider": None,
+            "stapel_auth_oauth_server": None,
         } if "sqlite" in database["ENGINE"] else {}),
     )
     return kwargs

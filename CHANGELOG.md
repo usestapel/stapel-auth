@@ -2,8 +2,10 @@
 
 ## [Unreleased]
 
-Minor. No migration of this app; the `oauth-server` extra brings
-django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
+Minor. No migration of the `stapel_auth` app. The `oauth-server` extra brings
+django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
+`stapel_auth.oauth_server` (label `stapel_auth_oauth_server`, `0001`, one new
+table), installed only by hosts that turn the server on. Inert unless
 `AUTH_OAUTH_SERVER` is on.
 
 ### Added — OAuth 2.1 authorization server (`stapel_auth.oauth_server`)
@@ -101,6 +103,11 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
 - New `E022` (also at mount time): a swapped django-oauth-toolkit model
   (`OAUTH2_PROVIDER_{APPLICATION,ACCESS_TOKEN,REFRESH_TOKEN,GRANT,ID_TOKEN,DEVICE_GRANT}_MODEL`)
   is refused.
+- A replayed authorization code revokes the tokens its first use minted
+  (OAuth 2.1 §4.1.3), rotated descendants included; two concurrent exchanges
+  of one code end with the second refused and the first revoked. Exchanges
+  are recorded (code SHA-256 + token family, 60 s) in the new app
+  `stapel_auth.oauth_server`, which hosts add to `INSTALLED_APPS` (`E009`).
 - Metadata-document fetch: one wall-clock deadline now bounds connect, TLS
   handshake, response headers and body (headers dripped one byte per read
   held a worker for 9.9 s against a 1 s deadline). The fetcher owns the

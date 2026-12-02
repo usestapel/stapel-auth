@@ -21,6 +21,12 @@ On top of django-oauth-toolkit's validator:
   row is locked for rotation, a token another request already rotated
   revokes the family and answers ``invalid_grant`` (stock DOT takes it for a
   grace-period retry and fails on the hashed token).
+- **A replayed authorization code revokes what its first use minted**
+  (OAuth 2.1 §4.1.3): every exchange records the code's SHA-256 with the
+  token family it started (``RedeemedAuthorizationCode``, kept for the code
+  lifetime); a later use of that code is refused and the family revoked,
+  rotated descendants included. Two concurrent exchanges of one code meet on
+  that record's uniqueness: the second is refused and revokes the first.
 - **The principal floor**: a user who is not active (or no user at all) is
   refused at the code exchange and at refresh (:func:`principal_refusal`,
   also applied by the authorize and introspection views). It runs before the
@@ -31,10 +37,13 @@ On top of django-oauth-toolkit's validator:
 """
 from __future__ import annotations
 
+import hashlib
 import logging
+from datetime import timedelta
 from urllib.parse import urlsplit
 
-from django.db import router, transaction
+from django.db import IntegrityError, router, transaction
+from django.utils import timezone
 from django.utils.module_loading import import_string
 from oauth2_provider.models import get_access_token_model, get_refresh_token_model
 from oauth2_provider.oauth2_validators import OAuth2Validator
@@ -42,10 +51,32 @@ from oauth2_provider.settings import oauth2_settings
 from oauthlib.oauth2.rfc6749 import errors
 
 from .config import SERVED_GRANT_TYPES, default_resource, resolve_config
+from .models import RedeemedAuthorizationCode
 
 log = logging.getLogger(__name__)
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _checksum(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+class _CodeAlreadyRedeemed(Exception):
+    def __init__(self, record):
+        super().__init__("authorization code already redeemed")
+        self.record = record
+
+
+def revoke_redemption(record) -> None:
+    """Revoke every token the exchange behind *record* minted."""
+    if record is None:
+        return
+    if record.token_family:
+        get_refresh_token_model().revoke_family(record.token_family)
+    if record.access_token_checksum:
+        for access_token in get_access_token_model().objects.filter(token_checksum=record.access_token_checksum):
+            access_token.revoke()
 
 
 def server_config() -> dict:
@@ -192,11 +223,60 @@ class StapelOAuth2Validator(OAuth2Validator):
 
     def save_bearer_token(self, token, request, *args, **kwargs):
         AccessToken = get_access_token_model()
-        with transaction.atomic(using=router.db_for_write(AccessToken)):
-            if not self._presented_refresh_token_reused(request):
-                return self._save_bearer_token(token, request, *args, **kwargs)
+        try:
+            with transaction.atomic(using=router.db_for_write(AccessToken)):
+                if not self._presented_refresh_token_reused(request):
+                    saved = self._save_bearer_token(token, request, *args, **kwargs)
+                    if request.grant_type == "authorization_code":
+                        self._remember_redeemed_code(token, request)
+                    return saved
+        except _CodeAlreadyRedeemed as replay:
+            # This exchange's tokens were rolled back with the block.
+            revoke_redemption(replay.record)
+            log.warning("oauth_server: authorization code redeemed twice at once; first use revoked")
+            raise errors.InvalidGrantError(description="The authorization code was already used.", request=request)
         # Outside the block: the family revocation above is committed.
         raise errors.InvalidGrantError(description="The refresh token was already used.", request=request)
+
+    def _remember_redeemed_code(self, token, request) -> None:
+        """Record this exchange for the code lifetime; a concurrent exchange
+        of the same code that got here first raises ``_CodeAlreadyRedeemed``."""
+        now = timezone.now()
+        refresh_value = token.get("refresh_token")
+        family = None
+        if refresh_value:
+            family = (
+                get_refresh_token_model()
+                .objects.filter(token_checksum=_checksum(refresh_value), revoked__isnull=True)
+                .values_list("token_family", flat=True)
+                .first()
+            )
+        code_checksum = _checksum(request.code)
+        RedeemedAuthorizationCode.objects.filter(expires__lt=now).delete()
+        try:
+            with transaction.atomic(using=router.db_for_write(RedeemedAuthorizationCode)):
+                RedeemedAuthorizationCode.objects.create(
+                    code_checksum=code_checksum,
+                    token_family=family,
+                    access_token_checksum="" if family else _checksum(token["access_token"]),
+                    expires=now + timedelta(seconds=oauth2_settings.AUTHORIZATION_CODE_EXPIRE_SECONDS),
+                )
+        except IntegrityError:
+            raise _CodeAlreadyRedeemed(
+                RedeemedAuthorizationCode.objects.filter(code_checksum=code_checksum).first()
+            ) from None
+
+    def _replayed_code(self, code) -> bool:
+        """A code that no grant holds any more but that was redeemed within
+        its lifetime: revoke what that redemption minted."""
+        record = RedeemedAuthorizationCode.objects.filter(
+            code_checksum=_checksum(code), expires__gte=timezone.now()
+        ).first()
+        if record is None:
+            return False
+        revoke_redemption(record)
+        log.warning("oauth_server: authorization code replayed; tokens of its first use revoked")
+        return True
 
     def _presented_refresh_token_reused(self, request) -> bool:
         """Lock the presented refresh token's row; if another request rotated
@@ -249,6 +329,8 @@ class StapelOAuth2Validator(OAuth2Validator):
 
     def validate_code(self, client_id, code, client, request, *args, **kwargs):
         if not super().validate_code(client_id, code, client, request, *args, **kwargs):
+            if isinstance(code, str) and code:
+                self._replayed_code(code)
             return False
         return not self._principal_refused(request, step="code")
 
@@ -258,4 +340,3 @@ class StapelOAuth2Validator(OAuth2Validator):
         if self._principal_refused(request, step="refresh"):
             return False
         return self.connection_alive(request.refresh_token_instance, request)
-
