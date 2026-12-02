@@ -42,6 +42,7 @@ from urllib.parse import unquote_plus
 
 from django.contrib.auth.hashers import check_password, get_hasher, identify_hasher, make_password
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
+from django.core.signals import setting_changed
 from django.http import JsonResponse
 from django.utils.crypto import constant_time_compare, get_random_string
 from django.utils.decorators import method_decorator
@@ -57,15 +58,55 @@ from oauth2_provider.views import OAuthServerMetadataView as DotServerMetadataVi
 from oauth2_provider.views import RevokeTokenView as DotRevokeTokenView
 from oauth2_provider.views import TokenView as DotTokenView
 
+from .checks import mount_refusal
 from .config import SERVED_GRANT_TYPES
 from .validators import principal_refusal, server_config
+
+#: The serving verdict (:func:`serving_refusal`), computed once per process.
+_verdict: list[str] | None = None
+
+
+def serving_refusal() -> list[str]:
+    """Why these views must not serve; empty = serve.
+
+    The mount-time verdict (gate on, ``E009``-``E018``, ``E020``, ``E022``
+    clean), computed on the first request and kept for the process: settings
+    do not change under a running server. Tests that change settings reset it
+    through ``setting_changed``.
+    """
+    global _verdict
+    if _verdict is None:
+        _verdict = mount_refusal()
+    return _verdict
+
+
+def _forget_verdict(**kwargs):
+    global _verdict
+    _verdict = None
+
+
+setting_changed.connect(_forget_verdict, dispatch_uid="stapel_auth.oauth_server.views.verdict")
+
+
+class ServedByPosture:
+    """Refuses every request unless the server is on with the builder's
+    posture: a view mounted without the factory (stapel_auth.E021) would
+    otherwise run over django-oauth-toolkit's defaults."""
+
+    def dispatch(self, request, *args, **kwargs):
+        refusal = serving_refusal()
+        if refusal:
+            raise ImproperlyConfigured(
+                "The authorization server refuses to serve:\n  " + "\n  ".join(refusal)
+            )
+        return super().dispatch(request, *args, **kwargs)
 
 
 class _ConsentRequired(Exception):
     """Raised instead of issuing an authorization response on a GET."""
 
 
-class AuthorizationView(DotAuthorizationView):
+class AuthorizationView(ServedByPosture, DotAuthorizationView):
     def dispatch(self, request, *args, **kwargs):
         # stapel-core's CsrfExemptAPIMiddleware keys on this exact test.
         if "/api/" in request.path:
@@ -172,7 +213,7 @@ def client_id_from_assertion(request) -> JsonResponse | None:
     return None
 
 
-class TokenView(DotTokenView):
+class TokenView(ServedByPosture, DotTokenView):
     def post(self, request, *args, **kwargs):
         if request.POST.get("grant_type") not in SERVED_GRANT_TYPES:
             return _oauth_error("unsupported_grant_type", 400)
@@ -182,7 +223,7 @@ class TokenView(DotTokenView):
         return super().post(request, *args, **kwargs)
 
 
-class RevokeTokenView(DotRevokeTokenView):
+class RevokeTokenView(ServedByPosture, DotRevokeTokenView):
     def post(self, request, *args, **kwargs):
         refusal = client_id_from_assertion(request)
         if refusal is not None:
@@ -216,7 +257,7 @@ def _dummy_secret_hash() -> str:
 @method_decorator(csrf_exempt, name="dispatch")
 @method_decorator(login_not_required, name="dispatch")
 @method_decorator(never_cache, name="dispatch")
-class IntrospectionView(View):
+class IntrospectionView(ServedByPosture, View):
     """RFC 7662 introspection for the configured resource servers only.
 
     - POST only, token in the body.
@@ -314,7 +355,7 @@ class IntrospectionView(View):
         return JsonResponse(data)
 
 
-class ServerMetadataView(DotServerMetadataView):
+class ServerMetadataView(ServedByPosture, DotServerMetadataView):
     """RFC 8414 document; issuer and endpoint URLs come from ``ISSUER`` only.
 
     Stock DOT advertises the token endpoint's client authentication methods

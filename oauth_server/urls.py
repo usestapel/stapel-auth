@@ -10,7 +10,7 @@ from __future__ import annotations
 from django.core.exceptions import ImproperlyConfigured
 from django.urls import include, path
 
-from .checks import mount_refusal
+from .checks import FACTORY_MARK, mount_refusal
 from .views import AuthorizationView, IntrospectionView, RevokeTokenView, ServerMetadataView, TokenView
 
 #: DOT reverses its endpoint names inside this namespace when it builds the
@@ -18,18 +18,25 @@ from .views import AuthorizationView, IntrospectionView, RevokeTokenView, Server
 NAMESPACE = "oauth2_provider"
 
 
+def _mounted(view_class):
+    view = view_class.as_view()
+    # stapel_auth.E021 reports these views anywhere but here.
+    setattr(view, FACTORY_MARK, True)
+    return view
+
+
 def _patterns() -> list:
     return [
-        path("authorize/", AuthorizationView.as_view(), name="authorize"),
-        path("token/", TokenView.as_view(), name="token"),
-        path("revoke_token/", RevokeTokenView.as_view(), name="revoke-token"),
-        path("introspect/", IntrospectionView.as_view(), name="introspect"),
+        path("authorize/", _mounted(AuthorizationView), name="authorize"),
+        path("token/", _mounted(TokenView), name="token"),
+        path("revoke_token/", _mounted(RevokeTokenView), name="revoke-token"),
+        path("introspect/", _mounted(IntrospectionView), name="introspect"),
         # RFC 8414 §3: for an issuer with no path the document lives at the
         # origin root, so mount this factory at the root (or route
         # /.well-known/oauth-authorization-server to it at the edge).
         path(
             ".well-known/oauth-authorization-server",
-            ServerMetadataView.as_view(),
+            _mounted(ServerMetadataView),
             name="oauth-server-metadata",
         ),
     ]

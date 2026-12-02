@@ -496,6 +496,71 @@ def test_stock_dot_urls_are_an_error(settings):
 
 
 @needs_dot
+def test_hosted_dot_views_are_an_error(settings):
+    """E021 judges a view by its class hierarchy and what a wrapper wraps,
+    not by the module the callable was defined in: a host subclass, a
+    wrapper and this package's views mounted without the factory are all
+    reported."""
+    from django.core import checks
+
+    _configure(settings)
+    settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_hosted_views_urls"
+    errors = [e for e in checks.run_checks(tags=["stapel_auth"]) if e.id == "stapel_auth.E021"]
+    assert len(errors) == 1, errors
+    for route in (
+        "/subclass/authorize/",
+        "/closure/token/",
+        "/decorated/token/",
+        "/direct/token/",
+        "/direct/introspect/",
+    ):
+        assert repr(route) in errors[0].msg, (route, errors[0].msg)
+
+
+@needs_dot
+@pytest.mark.django_db
+@pytest.mark.parametrize("state", ["gate off", "posture refused"])
+def test_package_views_refuse_to_serve_outside_the_posture(settings, client, state):
+    """Mounted directly, the package's views would run over DOT's defaults
+    (stock validator, plaintext tokens): each refuses in dispatch unless the
+    gate is on and the posture is the builder's."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_hosted_views_urls"
+    if state == "gate off":
+        settings.STAPEL_AUTH = {**(getattr(settings, "STAPEL_AUTH", None) or {}), "AUTH_OAUTH_SERVER": False}
+        settings.OAUTH2_PROVIDER = {}
+    else:
+        _configure(settings, provider={**build_oauth2_provider_settings(CONFIG), "PKCE_REQUIRED": False})
+    for route in ("/direct/token/", "/direct/introspect/"):
+        with pytest.raises(ImproperlyConfigured, match="refuses to serve"):
+            client.post(route, {"grant_type": "authorization_code", "code": "x"})
+
+    _configure(settings)
+    response = client.post("/direct/token/", {"grant_type": "authorization_code", "code": "x"})
+    assert response.status_code in (400, 401), response.content
+
+
+@needs_dot
+def test_serving_verdict_is_cached_until_settings_change(settings, monkeypatch):
+    """The dispatch guard does not recompute the posture per request."""
+    from stapel_auth.oauth_server import checks as server_checks
+    from stapel_auth.oauth_server import views
+
+    _configure(settings)
+    calls = []
+    real = server_checks.mount_refusal
+    monkeypatch.setattr(views, "mount_refusal", lambda: calls.append(1) or real())
+    views.serving_refusal()
+    views.serving_refusal()
+    views.serving_refusal()
+    assert calls == [1]
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, "AUTH_OAUTH_SERVER": False}
+    assert views.serving_refusal()
+    assert calls == [1, 1]
+
+
+@needs_dot
 def test_gate_off_host_using_dot_itself_gets_no_finding(settings):
     """A host that runs django-oauth-toolkit for its own purposes and never
     turns this server on: no check of this package says anything about it."""

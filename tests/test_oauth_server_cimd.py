@@ -50,6 +50,7 @@ from stapel_auth.tests.oauth_server_support import (  # noqa: E402
 oauth_server = support.oauth_server
 signed_in = support.signed_in
 user = support.user
+drifted_posture_served = support.drifted_posture_served
 
 pytestmark = pytest.mark.django_db
 
@@ -251,7 +252,7 @@ def test_cimd_ssrf_oversize_body(oauth_server, signed_in, documents, caplog):
     assert any("maximum allowed size" in m for m in resolution_failures(caplog))
 
 
-def test_cimd_ssrf_slow_body(oauth_server, signed_in, documents, settings, caplog):
+def test_cimd_ssrf_slow_body(oauth_server, drifted_posture_served, signed_in, documents, settings, caplog):
     """A body dripped slower than the fetch deadline is abandoned near the deadline."""
     settings.OAUTH2_PROVIDER = provider_settings(CIMD_FETCH_TIMEOUT_SECONDS=1)
     client_id = documents.url("/slow.json")
@@ -282,7 +283,7 @@ def test_cimd_ssrf_slow_body(oauth_server, signed_in, documents, settings, caplo
     assert elapsed < 1.8, f"held the request {elapsed:.1f}s against a 1s deadline"
 
 
-def test_cimd_ssrf_slow_headers(oauth_server, signed_in, documents, settings, caplog):
+def test_cimd_ssrf_slow_headers(oauth_server, drifted_posture_served, signed_in, documents, settings, caplog):
     """Response headers dripped slower than the fetch deadline: abandoned
     near the deadline too (the body is not the only seam)."""
     settings.OAUTH2_PROVIDER = provider_settings(CIMD_FETCH_TIMEOUT_SECONDS=1)
@@ -311,7 +312,7 @@ def test_cimd_ssrf_slow_headers(oauth_server, signed_in, documents, settings, ca
     assert elapsed < 1.8, f"held the request {elapsed:.1f}s against a 1s deadline"
 
 
-def test_cimd_silent_server_after_connect(oauth_server, signed_in, documents, settings, caplog):
+def test_cimd_silent_server_after_connect(oauth_server, drifted_posture_served, signed_in, documents, settings, caplog):
     """A server that accepts and then says nothing: bounded by the deadline."""
     settings.OAUTH2_PROVIDER = provider_settings(CIMD_FETCH_TIMEOUT_SECONDS=1)
     client_id = documents.url("/silent.json")
@@ -544,7 +545,7 @@ def test_normalise_never_keeps_unknown_grant_types():
         our_cimd.normalise_cimd_document(public_document(url, grant_types=["implicit"]))
 
 
-def test_stock_dot_still_refuses(oauth_server, signed_in, documents, settings, caplog):
+def test_stock_dot_still_refuses(oauth_server, drifted_posture_served, signed_in, documents, settings, caplog):
     """The removal trigger: stock DOT 3.4.1 refuses both fixtures.
 
     When this fails, DOT accepts such documents itself: delete

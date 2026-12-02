@@ -27,9 +27,14 @@
 - ``stapel_auth.E019`` — the server is mounted under a path containing
   ``/api/``, where stapel-core's ``CsrfExemptAPIMiddleware`` strips the CSRF
   cookie the consent form needs.
-- ``stapel_auth.E021`` — a view of django-oauth-toolkit itself (its
-  ``oauth2_provider.urls``, or any of its views) is mounted in the URLconf:
-  it serves DOT's defaults, not the posture verified here. Like every check
+- ``stapel_auth.E021`` — a view of django-oauth-toolkit (its
+  ``oauth2_provider.urls``, any of its views, a subclass or a wrapper of one)
+  or one of this package's views is mounted in the URLconf other than through
+  ``get_oauth_server_urls()``: it serves DOT's defaults, not the posture
+  verified here. A view is judged by its class hierarchy and, for a function,
+  by what it wraps (``__wrapped__`` and closure cells); a wrapper that reaches
+  the view any other way (a module global, an attribute lookup at call time)
+  cannot be seen. Like every check
   here it runs only while the gate is on: a host that uses
   django-oauth-toolkit for its own purposes and never turns this server on
   gets no finding. It resolves the URLconf, as Django's own ``urls`` check
@@ -289,8 +294,58 @@ def check_oauth_server(app_configs=None, **kwargs):
     return errors
 
 
+#: Set on the view functions ``get_oauth_server_urls()`` mounts; E021 exempts
+#: only those.
+FACTORY_MARK = "stapel_auth_oauth_server_factory"
+
+#: Code whose views serve the OAuth endpoints: DOT's, and this package's own
+#: (which subclass DOT's and must be reached through the factory).
+_SERVING_MODULES = ("oauth2_provider", "stapel_auth.oauth_server")
+
+#: How many callables a wrapper chain is followed through.
+_WRAPPER_DEPTH = 8
+
+
+def _serving_code(obj) -> bool:
+    module = getattr(obj, "__module__", "") or ""
+    return any(module == root or module.startswith(root + ".") for root in _SERVING_MODULES)
+
+
+def serves_oauth(callback) -> bool:
+    """Whether *callback* is, subclasses or wraps a view of DOT or of this
+    package. Follows ``view_class`` (its whole MRO), ``__wrapped__`` and the
+    callables held in a function's closure cells."""
+    pending, seen = [callback], set()
+    while pending and len(seen) < _WRAPPER_DEPTH * 4:
+        obj = pending.pop()
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        view_class = getattr(obj, "view_class", None)
+        classes = view_class.__mro__ if isinstance(view_class, type) else ()
+        if isinstance(obj, type):
+            classes += obj.__mro__
+        if any(_serving_code(cls) for cls in classes):
+            return True
+        if view_class is None and not isinstance(obj, type) and _serving_code(obj):
+            return True
+        wrapped = getattr(obj, "__wrapped__", None)
+        if wrapped is not None:
+            pending.append(wrapped)
+        for cell in getattr(obj, "__closure__", None) or ():
+            try:
+                content = cell.cell_contents
+            except ValueError:  # an empty cell
+                continue
+            if callable(content):
+                pending.append(content)
+    return False
+
+
 def stock_dot_routes() -> list[str]:
-    """Routes in ROOT_URLCONF served by a django-oauth-toolkit view itself."""
+    """Routes in ROOT_URLCONF served by a DOT view (or a subclass or wrapper
+    of one, or this package's views) that ``get_oauth_server_urls()`` did not
+    mount."""
     from django.urls import URLPattern, URLResolver, get_resolver
 
     def walk(patterns, prefix):
@@ -299,8 +354,9 @@ def stock_dot_routes() -> list[str]:
             if isinstance(entry, URLResolver):
                 yield from walk(entry.url_patterns, route)
             elif isinstance(entry, URLPattern):
-                view = getattr(entry.callback, "view_class", None) or entry.callback
-                if (getattr(view, "__module__", "") or "").split(".")[0] == "oauth2_provider":
+                if getattr(entry.callback, FACTORY_MARK, False):
+                    continue
+                if serves_oauth(entry.callback):
                     yield route
 
     return list(walk(get_resolver().url_patterns, "/"))
@@ -318,12 +374,13 @@ def check_stock_dot_urls(app_configs=None, **kwargs):
         return []
     return [
         checks.Error(
-            "django-oauth-toolkit's own views are mounted at "
+            "OAuth views are mounted outside get_oauth_server_urls() at "
             + ", ".join(repr(route) for route in routes)
-            + ": they serve its defaults (plain PKCE, any resource, plaintext tokens), not the "
-            "posture stapel-auth verifies.",
-            hint="Remove include('oauth2_provider.urls') (and any DOT view) from the URLconf; mount "
-            "stapel_auth.urls.get_oauth_server_urls() instead.",
+            + ": django-oauth-toolkit's views (or subclasses or wrappers of them) serve its "
+            "defaults (plain PKCE, any resource, plaintext tokens), not the posture stapel-auth "
+            "verifies.",
+            hint="Remove include('oauth2_provider.urls') and any DOT or stapel_auth.oauth_server "
+            "view from the URLconf; mount stapel_auth.urls.get_oauth_server_urls() instead.",
             id="stapel_auth.E021",
         )
     ]
