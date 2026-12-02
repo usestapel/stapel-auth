@@ -119,6 +119,51 @@ SessionPath.ALL = frozenset(
     if k.isupper() and isinstance(v, str) and v != SessionPath.UNSPECIFIED
 )
 
+#: What each path proves about the person at the keyboard, for the session's
+#: ``authenticated_at`` (``_issue_session_tokens`` resolves it from here;
+#: ``tests/test_session_authenticated_at.py`` holds that the three sets
+#: partition ``ALL``).
+#:
+#: INTERACTIVE: the request verified a credential: ``authenticated_at`` = now.
+#: The two enrolment upgrades verify the factor just enrolled (a TOTP code, a
+#: passkey attestation) under an enroll-only token that only an interactive
+#: sign-in hands out; ``OAUTH_LOGIN`` exchanges a provider token, i.e. the
+#: provider's sign-in.
+SessionPath.INTERACTIVE = frozenset(
+    {
+        SessionPath.LEGACY_TOKEN,
+        SessionPath.PASSWORD,
+        SessionPath.PASSWORD_REGISTER,
+        SessionPath.FORCED_PASSWORD_CHANGE,
+        SessionPath.PASSWORD_RESET,
+        SessionPath.TOTP_CHALLENGE,
+        SessionPath.TOTP_ENROLL_UPGRADE,
+        SessionPath.PASSKEY_ENROLL_UPGRADE,
+        SessionPath.PASSKEY_LOGIN,
+        SessionPath.OTP_EMAIL,
+        SessionPath.OTP_PHONE,
+        SessionPath.OAUTH_LOGIN,
+        SessionPath.OAUTH_CALLBACK,
+        SessionPath.MAGIC_LINK,
+        SessionPath.SSO,
+    }
+)
+#: DERIVED: the session comes from another one (or from a peer service's
+#: grant): the caller passes ``authenticated_at=inherit(parent)``. A code to
+#: a NEW e-mail or phone proves that contact, not the account, so the
+#: instant changes inherit from the session that made the change.
+SessionPath.DERIVED = frozenset(
+    {
+        SessionPath.QR_SESSION_SHARE,
+        SessionPath.LOGIN_GRANT,
+        SessionPath.EMAIL_INSTANT,
+        SessionPath.PHONE_INSTANT,
+    }
+)
+#: NONE: no credential at all (a guest): ``authenticated_at`` is None, as for
+#: an undeclared caller (``UNSPECIFIED``).
+SessionPath.UNAUTHENTICATED = frozenset({SessionPath.ANONYMOUS})
+
 #: The browser-redirect paths. They must map a denial to a front-end
 #: redirect carrying the challenge, never to a JSON error body — a click in
 #: an email that dead-ends on raw JSON is not a recoverable flow.

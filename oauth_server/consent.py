@@ -24,8 +24,8 @@ No django-oauth-toolkit import; the authorize view (``views.py``) drives it.
 - **Texts**: English literals in :data:`TEXTS` are the canon; catalogs
   ``translations/oauth_consent.<lang>.json`` (stapel-core's i18n catalogs,
   merged over INSTALLED_APPS, later wins) translate or override them.
-- **Recent sign-in** (:func:`authenticated_at`): the creation time of the
-  stapel-auth session the request's first-party token belongs to.
+- **Recent sign-in** (:func:`authenticated_at`): ``UserSession.authenticated_at``
+  of the stapel-auth session the request's first-party token belongs to.
 """
 from __future__ import annotations
 
@@ -418,13 +418,15 @@ def authenticated_at(request) -> datetime | None:
     """When the request's user last signed in interactively, as far as this
     server can tell; None when it cannot.
 
-    The built-in signal is the creation time of the stapel-auth session
-    (``UserSession``) the request's first-party token belongs to
-    (``stapel_auth.sessions.services.current_session``): a session row is
-    created by an interactive sign-in and keeps its creation time through
-    every refresh. A request authenticated by a Django session alone (no
-    first-party token) gives None. ``OAUTH_SERVER["AUTHENTICATED_AT"]``
-    replaces this function.
+    The built-in signal is ``UserSession.authenticated_at`` of the session
+    the request's first-party token belongs to
+    (``stapel_auth.sessions.services.current_session``): when an interactive
+    credential was last verified for that session's lineage. A session
+    derived from another (QR share, QR login request) carries its parent's
+    value, so a session minted from a stolen token is no fresher than that
+    token's own; a guest session, a row older than the column and a request
+    authenticated by a Django session alone (no first-party token) give
+    None. ``OAUTH_SERVER["AUTHENTICATED_AT"]`` replaces this function.
     """
     hook = _hook("AUTHENTICATED_AT")
     if hook is not None:
@@ -434,7 +436,7 @@ def authenticated_at(request) -> datetime | None:
     session = current_session(request)
     if session is None or session.is_revoked or session.expires_at <= timezone.now():
         return None
-    return session.created_at
+    return session.authenticated_at
 
 
 def login_mark() -> str:

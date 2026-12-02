@@ -52,7 +52,8 @@ class AnnounceExpiredTests(TestCase):
 
     def _session(self, *, expires_in, revoked=False):
         session = SessionService.create(
-            self.user, uuid.uuid4().hex, self.now + datetime.timedelta(seconds=expires_in)
+            self.user, uuid.uuid4().hex, self.now + datetime.timedelta(seconds=expires_in),
+            authenticated_at=None,
         )
         if revoked:
             SessionService.revoke_session(session)

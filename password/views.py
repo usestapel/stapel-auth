@@ -408,7 +408,7 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         from stapel_auth.sessions.services import stamp_last_login
         from stapel_auth.staff_roles import create_tokens_for_user
 
-        from stapel_auth.sessions.services import SessionService, new_session_id
+        from stapel_auth.sessions.services import INTERACTIVE_NOW, SessionService, new_session_id
 
         access_token, refresh_token = create_tokens_for_user(
             user, session_id=new_session_id()
@@ -418,7 +418,10 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         # promoted account is authenticating as a registered user right here.
         # The pair gets its session row like any login, so it is listed, can
         # be refreshed, and a per-device revoke reaches its access token.
-        SessionService.create_for_pair(user, access_token, refresh_token, request=request)
+        # The OTP code verified in this request is the credential.
+        SessionService.create_for_pair(
+            user, access_token, refresh_token, request=request, authenticated_at=INTERACTIVE_NOW
+        )
         stamp_last_login(user)
         dto = AuthResponse(
             status=AuthStatus.REGISTERED,

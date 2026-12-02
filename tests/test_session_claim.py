@@ -127,7 +127,7 @@ class PairsCarryTheirSession(APITestCase):
 
         sid = new_session_id()
         access, refresh = create_tokens_for_user(self.user, session_id=sid)
-        session = SessionService.create_for_pair(self.user, access, refresh)
+        session = SessionService.create_for_pair(self.user, access, refresh, authenticated_at=None)
         self.assertEqual(session.pk, sid)
 
     def test_qr_login_request_pair_names_the_polling_devices_session(self):
@@ -154,7 +154,7 @@ class TokensFromBeforeTheClaim(APITestCase):
         self.session = SessionService.create(
             self.user, _claims(self.refresh)["jti"],
             jwt_provider.handler.get_token_expiration(self.refresh),
-            access_token=self.access,
+            access_token=self.access, authenticated_at=None,
         )
 
     def test_old_access_token_authenticates_and_finds_its_session(self):
@@ -206,7 +206,7 @@ class CurrentSessionReadsTheClaim(TestCase):
         session = SessionService.create(
             self.user, _claims(refresh)["jti"],
             jwt_provider.handler.get_token_expiration(refresh),
-            access_token=access, session_id=uuid.uuid4(),
+            access_token=access, session_id=uuid.uuid4(), authenticated_at=None,
         )
         self.assertEqual(current_session(_bearer_request(access, self.user)), session)
 

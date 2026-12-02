@@ -89,7 +89,10 @@ def sign_in(client, user, *, backend=None):
 
     client.force_login(user, **({"backend": backend} if backend else {}))
     session = UserSession.objects.create(
-        user=user, jti=secrets.token_hex(16), expires_at=timezone.now() + timedelta(days=1)
+        user=user,
+        jti=secrets.token_hex(16),
+        expires_at=timezone.now() + timedelta(days=1),
+        authenticated_at=timezone.now(),
     )
     access, _ = create_tokens_for_user(user, session_id=session.id)
     client.cookies[jwt_cookie_names()[0]] = access

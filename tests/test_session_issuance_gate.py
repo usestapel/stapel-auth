@@ -107,6 +107,13 @@ def _issuance_call_sites():
     return found
 
 
+
+def _lineage(path):
+    """A derived path names its parent session; here, none."""
+    from stapel_auth.sessions.services import inherit
+
+    return {"authenticated_at": inherit(None)} if path in SessionPath.DERIVED else {}
+
 class CallSiteEnumerationTests(TestCase):
     """Structural gate: no issuance path may slip in unlabeled."""
 
@@ -425,7 +432,7 @@ class UnflaggedUserRegressionTests(TestCase):
         for path in sorted(SessionPath.ALL):
             with self.subTest(path=path):
                 user = _user()
-                access, refresh = _issue_session_tokens(user, None, path=path)
+                access, refresh = _issue_session_tokens(user, None, path=path, **_lineage(path))
                 self.assertTrue(access)
                 self.assertTrue(refresh)
                 self.assertEqual(UserSession.objects.filter(user=user).count(), 1)

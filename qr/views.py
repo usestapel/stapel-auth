@@ -25,8 +25,11 @@ from stapel_auth.qr.services import QRAuthService
 from stapel_auth.sessions.serializers import SimpleStatusSerializer
 from stapel_auth.sessions.services import (
     AuditService,
+    Inherited,
     LoginNotificationService,
     SessionService,
+    current_session,
+    inherit,
 )
 from stapel_auth.sessions.guard import (
     SessionIssuanceDenied,
@@ -118,6 +121,12 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             redirect_url=redirect_url,
             nonce=nonce,
             allow_unauthenticated_scanner=allow_unauth,
+            # The shared session is as fresh as the session sharing it.
+            owner_authenticated_at=(
+                inherit(current_session(request)).as_record()
+                if request.user.is_authenticated
+                else None
+            ),
         )
 
         # reverse() follows whatever prefix this URLconf is mounted under
@@ -229,6 +238,9 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                             request=request,
                             access_token=access_token,
                             session_id=session_claim(_rt_pl),
+                            authenticated_at=Inherited.from_record(
+                                data.get("approver_authenticated_at")
+                            ),
                         )
                         AuditService.log(
                             "login_success",
@@ -335,7 +347,12 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 # next step, not on a JSON body (sessions/guard.py).
                 try:
                     access_token, refresh_token = _issue_session_tokens(
-                        owner, request, path=SessionPath.QR_SESSION_SHARE
+                        owner,
+                        request,
+                        path=SessionPath.QR_SESSION_SHARE,
+                        authenticated_at=Inherited.from_record(
+                            data.get("owner_authenticated_at")
+                        ),
                     )
                 except SessionIssuanceDenied as denied:
                     from stapel_auth.hosts import frontend_url_for
@@ -452,6 +469,8 @@ Issues tokens for the waiting device. The device polling `/status` will receive 
             approver_user_id=request.user.id,
             access_token=access_token,
             refresh_token=refresh_token,
+            # The waiting device's session is as fresh as the confirming one.
+            approver_authenticated_at=inherit(current_session(request)).as_record(),
         )
         from stapel_auth.dto import SimpleStatusResponse
 

@@ -4,6 +4,7 @@ Service classes for authentication operations
 """
 from django.utils import timezone
 from datetime import timedelta
+import datetime
 import logging
 import uuid
 
@@ -264,6 +265,78 @@ def new_session_id() -> uuid.UUID:
     return uuid.uuid4()
 
 
+class _InteractiveNow:
+    """The ``authenticated_at=`` value of a session created because the user
+    proved an interactive credential in this very request."""
+
+    __slots__ = ()
+
+    def __repr__(self):
+        return 'INTERACTIVE_NOW'
+
+
+#: ``SessionService.create(..., authenticated_at=INTERACTIVE_NOW)``: the
+#: request that creates the session verified a password, an OTP code, a
+#: magic link, a passkey, a TOTP code or an SSO/social callback.
+INTERACTIVE_NOW = _InteractiveNow()
+
+
+class Inherited:
+    """The ``authenticated_at=`` value of a session derived from another one
+    (QR session share, QR login request, an authenticator change): the
+    parent's ``authenticated_at``, never "now". Build it with :func:`inherit`
+    from the parent row, or from a value recorded when the parent handed the
+    session out (:meth:`from_record`)."""
+
+    __slots__ = ('value',)
+
+    def __init__(self, value):
+        if value is not None and (not isinstance(value, datetime.datetime) or timezone.is_naive(value)):
+            raise TypeError('Inherited() takes an aware datetime or None')
+        self.value = value
+
+    def __repr__(self):
+        return f'Inherited({self.value!r})'
+
+    def as_record(self) -> str | None:
+        """The value as a string a cache record can carry."""
+        return self.value.isoformat() if self.value is not None else None
+
+    @classmethod
+    def from_record(cls, raw) -> 'Inherited':
+        """The value :meth:`as_record` wrote; anything unreadable is None."""
+        if not isinstance(raw, str) or not raw:
+            return cls(None)
+        try:
+            value = datetime.datetime.fromisoformat(raw)
+        except ValueError:
+            return cls(None)
+        return cls(value if not timezone.is_naive(value) else None)
+
+
+def inherit(parent) -> Inherited:
+    """``authenticated_at=`` for a session derived from *parent* (a
+    ``UserSession`` or None): the parent's value; None without a parent."""
+    return Inherited(getattr(parent, 'authenticated_at', None) if parent is not None else None)
+
+
+def resolve_authenticated_at(value):
+    """The column value for ``authenticated_at=``: now for
+    :data:`INTERACTIVE_NOW`, the parent's for :class:`Inherited`, None for
+    None. Anything else (a bare datetime included) is a ``TypeError``: the
+    caller states which of the three it is."""
+    if value is INTERACTIVE_NOW:
+        return timezone.now()
+    if isinstance(value, Inherited):
+        return value.value
+    if value is None:
+        return None
+    raise TypeError(
+        'authenticated_at must be INTERACTIVE_NOW, inherit(parent) / Inherited(...) or None, '
+        f'not {value!r}'
+    )
+
+
 def session_claim(payload: dict):
     """The ``sid`` claim of a token payload THIS process just minted, as a
     UUID, or ``None`` (absent or not a UUID). Never applied to a token a
@@ -492,14 +565,20 @@ class SessionService:
 
     @staticmethod
     def create(user, jti: str, expires_at, request=None, access_jti: str = '',
-               access_token: str = '', session_id=None) -> 'UserSession':
+               access_token: str = '', session_id=None, *, authenticated_at) -> 'UserSession':
         """Register a session; the access token minted with it is recorded
         through :meth:`record_access` (pass ``access_token``; a bare
         ``access_jti`` is recorded with the access lifetime as its bound).
 
         ``session_id`` is the row's id when the pair was minted before the
         row existed and already carries it as its ``sid`` claim
-        (:func:`new_session_id`); otherwise a fresh one is generated."""
+        (:func:`new_session_id`); otherwise a fresh one is generated.
+
+        ``authenticated_at`` has no default: :data:`INTERACTIVE_NOW` when this
+        request verified an interactive credential, :func:`inherit` (parent)
+        for a session derived from another, None for a guest. THE only
+        writer of ``UserSession`` rows, so a new path cannot forget it."""
+        authenticated_at = resolve_authenticated_at(authenticated_at)
         from django.db import transaction
 
         from stapel_core.comm import emit
@@ -530,6 +609,7 @@ class SessionService:
                 user_agent=ua[:500],
                 ip_address=ip or None,
                 expires_at=expires_at,
+                authenticated_at=authenticated_at,
             )
             payload = {
                 'user_id': str(user.pk),
@@ -553,7 +633,7 @@ class SessionService:
         return session
 
     @staticmethod
-    def create_for_pair(user, access_token: str, refresh_token: str, request=None):
+    def create_for_pair(user, access_token: str, refresh_token: str, request=None, *, authenticated_at):
         """Register the session a freshly minted pair belongs to, or ``None``
         when the refresh token carries no jti. For mint paths that sit outside
         the admission gate but still hand out a full pair."""
@@ -573,7 +653,7 @@ class SessionService:
         )
         return SessionService.create(
             user, jti, expires_at, request=request, access_token=access_token,
-            session_id=session_claim(payload),
+            session_id=session_claim(payload), authenticated_at=authenticated_at,
         )
 
     @staticmethod

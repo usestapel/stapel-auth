@@ -100,6 +100,14 @@ class UserSession(models.Model):
     # (``SessionService.announce_expired``); NULL until then. The sweep's
     # idempotency key: a row is announced at most once.
     expiry_announced_at = models.DateTimeField(null=True, blank=True)
+    # When an interactive credential (password, OTP code, magic-link click,
+    # passkey, TOTP, SSO/social callback) was last verified for this
+    # session's lineage. A session derived from another one (QR share, QR
+    # login request) inherits its parent's value; a guest session and a row
+    # created before the column existed have none. Refresh keeps it.
+    # Written only by SessionService.create (``authenticated_at=`` is
+    # required there).
+    authenticated_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = 'user_sessions'

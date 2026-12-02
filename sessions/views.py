@@ -518,8 +518,31 @@ def _add_login_hints(response, *, critical: bool = False):
     return response
 
 
+#: ``_issue_session_tokens(authenticated_at=...)`` left out.
+_NOT_GIVEN = object()
+
+
+def _authenticated_at_for(path, given):
+    """The ``authenticated_at=`` value for a session minted on *path*."""
+    from .services import INTERACTIVE_NOW, Inherited
+
+    if path in SessionPath.DERIVED:
+        if not isinstance(given, Inherited):
+            raise TypeError(
+                f"session path {path!r} derives from another session: pass "
+                "authenticated_at=inherit(parent) (or Inherited(...))"
+            )
+        return given
+    if given is not _NOT_GIVEN:
+        raise TypeError(f"session path {path!r} decides authenticated_at itself; do not pass it")
+    if path in SessionPath.INTERACTIVE:
+        return INTERACTIVE_NOW
+    return None
+
+
 def _issue_session_tokens(
-    user, request, *, path=SessionPath.UNSPECIFIED, audit_event="login_success"
+    user, request, *, path=SessionPath.UNSPECIFIED, audit_event="login_success",
+    authenticated_at=_NOT_GIVEN,
 ):
     """Create a token pair, register a UserSession, return (access_str, refresh_str).
 
@@ -537,6 +560,11 @@ def _issue_session_tokens(
     the gate's test suite walks. An undeclared caller fails closed.
     *audit_event* lets a path keep its own audit verb (SSO logs
     ``sso_login``) while still sharing this one body.
+
+    The session's ``authenticated_at`` follows from *path*
+    (:data:`SessionPath.INTERACTIVE`: now; :data:`SessionPath.DERIVED`: the
+    caller MUST pass ``authenticated_at=inherit(parent)``, else
+    ``TypeError``; a guest or an undeclared path: None).
 
     Raises :class:`~stapel_auth.sessions.guard.SessionIssuanceDenied` — the
     stapel-core DRF handler renders it identically on every JSON path; the
@@ -568,6 +596,7 @@ def _issue_session_tokens(
         )
         raise denied
 
+    authenticated_at = _authenticated_at_for(path, authenticated_at)
     session_id = new_session_id()
     access_token, refresh_token = create_tokens_for_user(user, session_id=session_id)
     rt_payload = jwt_provider.handler.decode_token(refresh_token, verify=False) or {}
@@ -582,7 +611,7 @@ def _issue_session_tokens(
     if jti:
         session = SessionService.create(
             user, jti, expires_at, request=request, access_token=access_token,
-            session_id=session_id,
+            session_id=session_id, authenticated_at=authenticated_at,
         )
     # Django's own last_login stamp rides on the user_logged_in signal, which
     # no JWT path sends — so it happens here, at the choke point, and a login

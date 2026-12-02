@@ -445,14 +445,14 @@ class SessionServiceTests(TestCase):
             REMOTE_ADDR="203.0.113.5",
         )
         session = svc.SessionService.create(
-            self.user, "jti-a", timezone.now() + timedelta(days=1), request=req
+            self.user, "jti-a", timezone.now() + timedelta(days=1), request=req, authenticated_at=None
         )
         self.assertEqual(session.device_type, "desktop")
         self.assertEqual(session.ip_address, "203.0.113.5")
 
     def test_create_without_request(self):
         session = svc.SessionService.create(
-            self.user, "jti-b", timezone.now() + timedelta(days=1)
+            self.user, "jti-b", timezone.now() + timedelta(days=1), authenticated_at=None
         )
         self.assertEqual(session.device_name, "Unknown device")
 

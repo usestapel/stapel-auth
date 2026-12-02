@@ -74,6 +74,13 @@ def _bearer_client_for(user) -> APIClient:
 # =============================================================================
 
 
+
+def _lineage(path):
+    """A derived path names its parent session; here, none."""
+    from stapel_auth.sessions.services import inherit
+
+    return {"authenticated_at": inherit(None)} if path in SessionPath.DERIVED else {}
+
 class StampHelperTests(TestCase):
     def test_stamps_and_persists(self):
         user = _user()
@@ -131,7 +138,7 @@ class ChokePointStampTests(TestCase):
             with self.subTest(path=path):
                 user = _user()
                 self.assertIsNone(user.last_login)
-                _issue_session_tokens(user, None, path=path)
+                _issue_session_tokens(user, None, path=path, **_lineage(path))
                 user.refresh_from_db()
                 self.assertIsNotNone(
                     user.last_login, f"{path} issued a session without stamping"

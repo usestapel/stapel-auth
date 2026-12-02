@@ -56,7 +56,7 @@ def _expires():
 class SessionCreatedEventTests(TestCase):
     def test_create_emits_schema_valid_payload(self):
         user = _make_user()
-        session = SessionService.create(user, uuid.uuid4().hex, _expires())
+        session = SessionService.create(user, uuid.uuid4().hex, _expires(), authenticated_at=None)
         payloads = _event_payloads(EVENT_USER_SESSION_CREATED)
         self.assertEqual(len(payloads), 1)
         payload = payloads[0]
@@ -75,7 +75,7 @@ class SessionRevokedEventTests(TestCase):
     def _create_session(self, jti=None):
         # Sessions are created via the service (which emits created-events);
         # cut the noise so revoked-assertions start from a clean outbox.
-        session = SessionService.create(self.user, jti or uuid.uuid4().hex, _expires())
+        session = SessionService.create(self.user, jti or uuid.uuid4().hex, _expires(), authenticated_at=None)
         OutboxEvent.objects.all().delete()
         return session
 
@@ -109,8 +109,8 @@ class SessionRevokedEventTests(TestCase):
 
     def test_revoke_all_emits_per_session_and_honors_except_jti(self):
         keep = self._create_session(jti="keep-jti")
-        s1 = SessionService.create(self.user, "gone-1", _expires())
-        s2 = SessionService.create(self.user, "gone-2", _expires())
+        s1 = SessionService.create(self.user, "gone-1", _expires(), authenticated_at=None)
+        s2 = SessionService.create(self.user, "gone-2", _expires(), authenticated_at=None)
         OutboxEvent.objects.all().delete()
 
         SessionService.revoke_all(self.user, except_jti="keep-jti")

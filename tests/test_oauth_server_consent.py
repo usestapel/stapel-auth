@@ -665,7 +665,8 @@ def test_login_url_elsewhere_is_refused_at_request_time(oauth_server, client, se
 def _age_sessions(user, seconds):
     from stapel_auth.models import UserSession
 
-    UserSession.objects.filter(user=user).update(created_at=timezone.now() - timedelta(seconds=seconds))
+    then = timezone.now() - timedelta(seconds=seconds)
+    UserSession.objects.filter(user=user).update(created_at=then, authenticated_at=then)
 
 
 def test_first_consent_needs_a_recent_sign_in(oauth_server, browser, user, settings):

@@ -397,7 +397,7 @@ class InvalidateAllTokensTests(TestCase):
         from stapel_auth.sessions.services import SessionService
 
         return SessionService.create(
-            user, jti, timezone.now() + timedelta(days=7), access_jti=f"a-{jti}"
+            user, jti, timezone.now() + timedelta(days=7), access_jti=f"a-{jti}", authenticated_at=None
         )
 
     def test_every_live_session_is_revoked(self):

@@ -20,7 +20,7 @@ from stapel_auth.mfa.serializers import TOTPChallengeResponseSerializer
 from stapel_auth.mfa.services import TOTPService
 from stapel_auth.sessions.dto import AuthResponse, AuthStatus, TokenPairResponse
 from stapel_auth.sessions.serializers import AuthResponseSerializer
-from stapel_auth.sessions.services import AuditService
+from stapel_auth.sessions.services import AuditService, inherit
 from stapel_auth.sessions.guard import SessionPath
 from stapel_auth.sessions.views import _add_login_hints, _issue_session_tokens
 from stapel_auth.utils import SerializerSeamsMixin
@@ -97,7 +97,10 @@ class LoginGrantViewSet(SerializerSeamsMixin, ViewSet):
         user, created = result
 
         AuditService.log("login_grant_used", user=user, request=request)
-        access_token, refresh_token = _issue_session_tokens(user, request, path=SessionPath.LOGIN_GRANT)
+        # The grant comes from a peer service; this service saw no credential.
+        access_token, refresh_token = _issue_session_tokens(
+            user, request, path=SessionPath.LOGIN_GRANT, authenticated_at=inherit(None)
+        )
         tokens_dto = TokenPairResponse(refresh=refresh_token, access=access_token)
         auth_dto = AuthResponse(
             status=AuthStatus.REGISTERED if created else AuthStatus.LOGGED_IN,

@@ -348,6 +348,7 @@ from stapel_auth.sessions.guard import (
     SessionPath,
     denial_redirect_url,
 )
+from stapel_auth.sessions.services import current_session, inherit
 from stapel_auth.sessions.views import (
     _CH_HINTS,
     _add_login_hints,
@@ -2309,6 +2310,9 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         if not new_value:
             return StapelErrorResponse(400, ERR_400_PHONE_REQUIRED)
         svc = AuthenticatorChangeService()
+        # A code to the NEW phone proves that phone, not the account: the
+        # new session is as fresh as the one making the change.
+        parent = inherit(current_session(request))
         result = svc.verify_new_and_apply(
             request.user,
             "phone",
@@ -2318,7 +2322,9 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         )
         if result.get("success"):
             request.user.refresh_from_db()
-            access_token, refresh_token = _issue_session_tokens(request.user, request, path=SessionPath.PHONE_INSTANT)
+            access_token, refresh_token = _issue_session_tokens(
+                request.user, request, path=SessionPath.PHONE_INSTANT, authenticated_at=parent
+            )
             tokens_dto = TokenPairResponse(refresh=refresh_token, access=access_token)
             auth_dto = AuthResponse(
                 status=AuthStatus.MODIFIED, user=request.user, tokens=tokens_dto
@@ -2429,6 +2435,9 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         if not new_value:
             return StapelErrorResponse(400, ERR_400_EMAIL_REQUIRED)
         svc = AuthenticatorChangeService()
+        # A code to the NEW email proves that email, not the account: the
+        # new session is as fresh as the one making the change.
+        parent = inherit(current_session(request))
         result = svc.verify_new_and_apply(
             request.user,
             "email",
@@ -2438,7 +2447,9 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         )
         if result.get("success"):
             request.user.refresh_from_db()
-            access_token, refresh_token = _issue_session_tokens(request.user, request, path=SessionPath.EMAIL_INSTANT)
+            access_token, refresh_token = _issue_session_tokens(
+                request.user, request, path=SessionPath.EMAIL_INSTANT, authenticated_at=parent
+            )
             tokens_dto = TokenPairResponse(refresh=refresh_token, access=access_token)
             auth_dto = AuthResponse(
                 status=AuthStatus.MODIFIED, user=request.user, tokens=tokens_dto

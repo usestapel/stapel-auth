@@ -2,7 +2,9 @@
 
 ## [Unreleased]
 
-Minor. No migration of the `stapel_auth` app. The `oauth-server` extra brings
+Minor. One additive migration of the `stapel_auth` app (`0031`, label
+`authentication`): a nullable `user_sessions.authenticated_at` column, no
+data rewrite; it applies whether or not the authorization server is on. The `oauth-server` extra brings
 django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
 `stapel_auth.oauth_server` (label `stapel_auth_oauth_server`, `0001` and
 `0002`, two new tables), installed only by hosts that turn the server on. Inert unless
@@ -155,6 +157,22 @@ django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
 - The token and revocation views are CSRF-exempt again (overriding
   `dispatch` dropped django-oauth-toolkit's exemption: a client POST with no
   Referer over https was refused 403).
+
+### Fourth review fixes (same unreleased slice)
+
+- `UserSession.authenticated_at` (migration `0031`, nullable, additive): when
+  an interactive credential was last verified for the session's lineage. The
+  consent step's fresh sign-in reads it instead of the row's creation time,
+  which a session minted without a credential also had: a QR session share
+  generated with a stolen first-party token and scanned anonymously, a QR
+  login request confirmed by such a token, or a guest re-mint passed the
+  requirement. Interactive paths write now; QR share, QR login request, login
+  grant and the instant e-mail/phone change inherit their parent's value; a
+  guest writes None. Refresh keeps it. Existing rows are None: those sessions
+  are asked to sign in once before a first consent.
+  `SessionService.create` / `create_for_pair` take a required
+  `authenticated_at=` keyword (`INTERACTIVE_NOW`, `inherit(parent)`, None) —
+  a caller outside this package must now pass it.
 
 ## [0.54.1] — 2026-11-20
 

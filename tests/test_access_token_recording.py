@@ -143,7 +143,7 @@ class EveryMintPathIsRecordedAndRevocable(_Assertions, APITestCase):
         from stapel_auth.staff_roles import create_tokens_for_user
 
         access, refresh = create_tokens_for_user(self.user)
-        session = SessionService.create_for_pair(self.user, access, refresh)
+        session = SessionService.create_for_pair(self.user, access, refresh, authenticated_at=None)
         self.assertRecordedOn(access, session)
         SessionService.revoke_session(session)
         self.assertDead(access)
