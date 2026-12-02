@@ -58,13 +58,14 @@ from urllib.parse import unquote_plus, urlsplit
 from django.contrib.auth.hashers import check_password, get_hasher, identify_hasher, make_password
 from django.core.exceptions import ImproperlyConfigured
 from django.core.signals import setting_changed
-from django.http import HttpResponseRedirect, JsonResponse
+from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, get_random_string
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.debug import sensitive_post_parameters
 from oauth2_provider.compat import login_not_required
 from oauth2_provider.exceptions import OAuthToolkitError
 from oauth2_provider.models import get_access_token_model, get_application_model
@@ -809,6 +810,31 @@ class TokenView(ServedByPosture, DotTokenView):
         if refusal is not None:
             return refusal
         return super().post(request, *args, **kwargs)
+
+    @method_decorator(sensitive_post_parameters("password", "client_secret"))
+    def authorization_flow_token_response(self, request, *args, **kwargs):
+        """django-oauth-toolkit's, except when the tokens just issued are
+        already gone: a concurrent replay of the same code (or an end of the
+        connection) revoked them between the commit and this lookup. The
+        client gets ``invalid_grant`` instead of a 500 or dead tokens."""
+        from oauth2_provider.signals import app_authorized
+
+        url, headers, body, status = self.create_token_response(request)
+        if status == 200:
+            issued = json.loads(body).get("access_token")
+            if issued is not None:
+                token = (
+                    get_access_token_model()
+                    .objects.filter(token_checksum=hashlib.sha256(issued.encode("utf-8")).hexdigest())
+                    .first()
+                )
+                if token is None:
+                    return _oauth_error("invalid_grant", 400)
+                app_authorized.send(sender=self, request=request, token=token)
+        response = HttpResponse(content=body, status=status)
+        for key, value in headers.items():
+            response[key] = value
+        return response
 
 
 @method_decorator(csrf_exempt, name="dispatch")

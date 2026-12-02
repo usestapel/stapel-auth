@@ -268,6 +268,8 @@ Patch. No migration. Requires stapel-core 0.99.5.
   for a stapel-core delegated token (`DELEGATION_SCOPES` mapping, at most
   `DELEGATION_LIFETIME_SECONDS` and never past the absolute end; `sid` = the
   connection). 404 while `DELEGATION_SCOPES` is empty; not advertised.
+- A code exchange whose tokens a concurrent replay revoked before the
+  response was built answers `invalid_grant` instead of a 500.
 - Events `user.connection_created` / `user.connection_ended`
   (`schemas/emits/`).
 - Settings `CONNECTION_ABSOLUTE_SECONDS`, `CONNECTION_MAX_PER_USER`,

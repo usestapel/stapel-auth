@@ -149,11 +149,14 @@ def test_concurrent_double_refresh(oauth_server, owner, held_after_validation):
         assert finished, f"round {round_}: a refresh never returned (deadlock?)"
         assert errors == [], (round_, errors)
         statuses = sorted(r.status_code for r in results)
-        assert statuses == [200, 400], (round_, [(r.status_code, r.content) for r in results])
-        loser = next(r for r in results if r.status_code == 400)
-        assert json.loads(loser.content)["error"] == "invalid_grant", round_
-        winner = next(r for r in results if r.status_code == 200).json()
-        assert _family_alive(winner["refresh_token"]) == (0, 0), round_
+        # [400, 400]: the replay revoked the winner's tokens before its
+        # response was built; the winner then answers invalid_grant too.
+        assert statuses in ([200, 400], [400, 400]), (round_, [(r.status_code, r.content) for r in results])
+        for loser in (r for r in results if r.status_code == 400):
+            assert json.loads(loser.content)["error"] == "invalid_grant", round_
+        winners = [r.json() for r in results if r.status_code == 200]
+        for winner in winners:
+            assert _family_alive(winner["refresh_token"]) == (0, 0), round_
 
 
 def test_refresh_racing_revocation(oauth_server, owner, held_after_validation):
@@ -233,11 +236,14 @@ def test_concurrent_double_code_exchange(oauth_server, owner, monkeypatch):
         assert finished, f"round {round_}: an exchange never returned (deadlock?)"
         assert errors == [], (round_, errors)
         statuses = sorted(r.status_code for r in results)
-        assert statuses == [200, 400], (round_, [(r.status_code, r.content) for r in results])
-        loser = next(r for r in results if r.status_code == 400)
-        assert json.loads(loser.content)["error"] == "invalid_grant", round_
-        winner = next(r for r in results if r.status_code == 200).json()
-        assert _family_alive(winner["refresh_token"]) == (0, 0), round_
+        # [400, 400]: the replay revoked the winner's tokens before its
+        # response was built; the winner then answers invalid_grant too.
+        assert statuses in ([200, 400], [400, 400]), (round_, [(r.status_code, r.content) for r in results])
+        for loser in (r for r in results if r.status_code == 400):
+            assert json.loads(loser.content)["error"] == "invalid_grant", round_
+        winners = [r.json() for r in results if r.status_code == 200]
+        for winner in winners:
+            assert _family_alive(winner["refresh_token"]) == (0, 0), round_
         assert not get_access_token_model().objects.filter(token_checksum=checksum(winner["access_token"])).exists()
 
 

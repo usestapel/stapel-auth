@@ -294,6 +294,26 @@ def test_token_write_alone_refuses_a_code_without_connection(server, browser, ap
     assert get_access_token_model().objects.count() == 0
 
 
+def test_tokens_revoked_before_the_answer_are_not_answered(server, browser, app, monkeypatch):
+    """A replay that revokes the tokens between their commit and the
+    response (the PostgreSQL race) yields invalid_grant, not a 500."""
+    from oauth2_provider.models import get_access_token_model
+
+    from stapel_auth.oauth_server.views import TokenView
+
+    code, verifier = obtain_code(browser, app)
+    original = TokenView.create_token_response
+
+    def issued_then_revoked(self, request):
+        answer_ = original(self, request)
+        get_access_token_model().objects.all().delete()
+        return answer_
+
+    monkeypatch.setattr(TokenView, "create_token_response", issued_then_revoked)
+    response = exchange(Client(), app, code, verifier)
+    assert response.status_code == 400 and _error(response) == "invalid_grant"
+
+
 def test_pending_connection_expires_with_code(server, browser, app, clock):
     code, verifier = obtain_code(browser, app)
     clock.advance(timedelta(seconds=61))
