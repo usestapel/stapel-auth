@@ -278,13 +278,27 @@ Patch. No migration. Requires stapel-core 0.99.5.
   connection). 404 while `DELEGATION_SCOPES` is empty; not advertised.
 - A code exchange whose tokens a concurrent replay revoked before the
   response was built answers `invalid_grant` instead of a 500.
+- The consent answer re-reads its approving first-party session under the
+  user's row lock and is refused when it is missing, revoked or expired;
+  the session-side triggers take the same lock before listing, so an answer
+  racing sign out everywhere never leaves a live connection.
+- A delegated-jti blacklist write that fails raises
+  (`connections.BlacklistWriteFailed`) and rolls the end back; the caller
+  retries.
+- A metadata-document client that is no longer admitted (host off the
+  allowlist, CIMD off) introspects inactive and cannot exchange; a
+  `PRINCIPAL_POLICY` that raises refuses. Neither revokes anything.
+- Setting `CONNECTIONS_URL` (check `E030`): the page at the cap links to the
+  host's connections page, or tells the user to sign out everywhere.
+- Introspection `exp` is never past the connection's absolute end; client
+  secrets and presented tokens are marked sensitive for error reports.
 - Events `user.connection_created` / `user.connection_ended`
   (`schemas/emits/`).
 - Settings `CONNECTION_ABSOLUTE_SECONDS`, `CONNECTION_MAX_PER_USER`,
   `DELEGATION_SCOPES`, `DELEGATION_LIFETIME_SECONDS` (bounds in `E017`);
   checks `E026` (delegation mapping), `E027` (idle longer than absolute),
   `E028` (this service accepts delegated tokens), `E029` (`DEFAULT_SCOPES`
-  None while a scope is not read-only). A host with the old defaults
+  None while a scope is not read-only), `E030` (`CONNECTIONS_URL`). A host with the old defaults
   (`SCOPES` with no `READ_ONLY_SCOPES` and no `DEFAULT_SCOPES`) now fails
   `E029` and must list one of them.
 
