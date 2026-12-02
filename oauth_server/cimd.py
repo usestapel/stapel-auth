@@ -30,9 +30,15 @@ Document rewriting:
   ``grant_types`` means ``["authorization_code"]``). Anything else is
   dropped, ``implicit`` included. No ``authorization_code``: refused.
 - ``token_endpoint_auth_method`` becomes ``"none"`` only when the document
-  itself offers ``"none"`` (a string, or a list containing it). Absent or any
-  other value: refused, because an absent value means ``client_secret_basic``
-  (RFC 7591 §2) and a metadata-document client has no secret.
+  itself offers ``"none"``: as the singular value, inside a list under that
+  key, or inside ``token_endpoint_auth_methods_supported``. A document whose
+  singular value is a method this server does not implement (such as
+  ``private_key_jwt``) but whose list offers ``none`` is registered as a
+  public client with PKCE: an explicit downgrade, since no other method is
+  implemented. ``jwks_uri`` and ``token_endpoint_auth_signing_alg`` are not
+  read; DOT's upsert stores only the name, redirect URIs and grant type.
+  Neither field offering ``none``, or a malformed list field: refused (an
+  absent method means ``client_secret_basic``, RFC 7591 §2).
 - Every redirect URI must be acceptable here: ``http`` only on a loopback
   host, a valid port. One bad URI refuses the whole document.
 """
@@ -54,6 +60,30 @@ NORMALISED_GRANT_TYPES = ["authorization_code", "refresh_token"]
 _fetch_deadline = threading.local()
 
 
+SUPPORTED_METHODS_FIELD = "token_endpoint_auth_methods_supported"
+
+
+def offered_auth_methods(document: dict) -> list[str]:
+    """Every client authentication method the document offers.
+
+    The singular ``token_endpoint_auth_method`` (a string, or a list under
+    that key), plus the list ``token_endpoint_auth_methods_supported``. A
+    malformed list field refuses the document.
+    """
+    offered = []
+    singular = document.get("token_endpoint_auth_method")
+    if isinstance(singular, str):
+        offered.append(singular)
+    elif isinstance(singular, list) and all(isinstance(m, str) for m in singular):
+        offered.extend(singular)
+    if SUPPORTED_METHODS_FIELD in document:
+        supported = document[SUPPORTED_METHODS_FIELD]
+        if not isinstance(supported, list) or not all(isinstance(m, str) for m in supported):
+            raise CIMDError(f"{SUPPORTED_METHODS_FIELD} must be an array of strings")
+        offered.extend(supported)
+    return offered
+
+
 def normalise_cimd_document(metadata: dict) -> dict:
     """Rewrite a fetched document for stock validation, or raise ``CIMDError``."""
     document = dict(metadata)
@@ -65,10 +95,7 @@ def normalise_cimd_document(metadata: dict) -> dict:
         raise CIMDError("client metadata does not allow the authorization_code grant")
     document["grant_types"] = list(NORMALISED_GRANT_TYPES)
 
-    offered = document.get("token_endpoint_auth_method")
-    if isinstance(offered, str):
-        offered = [offered]
-    if not isinstance(offered, list) or "none" not in offered:
+    if "none" not in offered_auth_methods(document):
         raise CIMDError("client metadata does not offer token_endpoint_auth_method 'none'")
     document["token_endpoint_auth_method"] = "none"
 

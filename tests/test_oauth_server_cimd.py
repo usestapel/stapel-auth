@@ -369,22 +369,59 @@ def test_cimd_url_shape_refused_before_socket(oauth_server, signed_in, monkeypat
 #: Neutral fixtures shaped like public-client documents seen in the wild:
 #: more grant types than this server implements, or several auth methods.
 MULTI_GRANT = {"grant_types": ["authorization_code", "refresh_token", "client_credentials"]}
-MULTI_AUTH_METHOD = {"token_endpoint_auth_method": ["none", "client_secret_basic"]}
+#: A list of methods under the SINGULAR key (not a shape seen in the wild,
+#: kept as its own case).
+LIST_UNDER_SINGULAR = {"token_endpoint_auth_method": ["none", "client_secret_basic"]}
+
+
+def list_offering_document(url):
+    """Field names and structure of a real public-client document: a singular
+    method this server does not implement next to the RFC-style list of
+    supported methods, which offers ``none``. Values are neutral."""
+    return {
+        "client_id": url,
+        "client_uri": "https://assistant.example.org/",
+        "redirect_uris": [REDIRECT],
+        "token_endpoint_auth_method": "private_key_jwt",
+        "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+        "grant_types": ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"],
+        "response_types": ["code"],
+        "client_name": "Example Assistant",
+        "logo_uri": "https://assistant.example.org/logo.png",
+        "token_endpoint_auth_signing_alg": "RS256",
+        "jwks_uri": "https://assistant.example.org/jwks.json",
+    }
 
 
 def test_cimd_normalise(oauth_server, signed_in, documents):
     from oauth2_provider.models import get_application_model
 
     Application = get_application_model()
-    for path, fields in (("/multi-grant.json", MULTI_GRANT), ("/multi-auth.json", MULTI_AUTH_METHOD)):
+    accepted = {
+        "/multi-grant.json": lambda url: public_document(url, **MULTI_GRANT),
+        "/list-under-singular.json": lambda url: public_document(url, **LIST_UNDER_SINGULAR),
+        "/list-offering.json": list_offering_document,
+        "/plural-only.json": lambda url: {
+            **{k: v for k, v in public_document(url).items() if k != "token_endpoint_auth_method"},
+            "token_endpoint_auth_methods_supported": ["none"],
+        },
+    }
+    for path, build in accepted.items():
         client_id = documents.url(path)
-        documents.json(path, public_document(client_id, **fields))
+        documents.json(path, build(client_id))
         response = authorize(signed_in, client_id)
         assert response.status_code == 200, (path, response.content[:300])
         app = registered(client_id)
         assert app.client_type == Application.CLIENT_PUBLIC
         assert app.authorization_grant_type == Application.GRANT_AUTHORIZATION_CODE
         assert app.registration_source == Application.RegistrationSource.CIMD
+
+    # The downgrade to public + PKCE stores nothing of the key material the
+    # document names: the row carries no trace of jwks_uri or the signing alg.
+    app = registered(documents.url("/list-offering.json"))
+    stored = " ".join(str(getattr(app, f.attname)) for f in app._meta.concrete_fields)
+    assert "jwks" not in stored and "RS256" not in stored, stored
+    assert app.client_secret in ("", None) or "private_key_jwt" not in stored
 
     # authorization_code next to implicit: registered for the code grant only.
     client_id = documents.url("/with-implicit.json")
@@ -397,6 +434,12 @@ def test_cimd_normalise(oauth_server, signed_in, documents):
         "/no-code-grant.json": {"grant_types": ["client_credentials", "refresh_token"]},
         "/secret-method.json": {"token_endpoint_auth_method": "client_secret_basic"},
         "/methods-without-none.json": {"token_endpoint_auth_method": ["client_secret_basic", "private_key_jwt"]},
+        "/list-without-none.json": {
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["private_key_jwt"],
+        },
+        "/plural-not-a-list.json": {"token_endpoint_auth_methods_supported": "none"},
+        "/plural-non-string.json": {"token_endpoint_auth_methods_supported": ["none", 5]},
     }
     for path, fields in refused.items():
         client_id = documents.url(path)
@@ -412,6 +455,54 @@ def test_cimd_normalise(oauth_server, signed_in, documents):
     documents.json("/no-method.json", document)
     assert authorize(signed_in, client_id).status_code == 400
     assert registered(client_id) is None
+
+
+#: label -> (document fields over a minimal document, registers?)
+AUTH_METHOD_TABLE = {
+    "A hosted: code+refresh+jwt-bearer, none": (
+        {
+            "grant_types": ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"],
+            "token_endpoint_auth_method": "none",
+        },
+        True,
+    ),
+    "A CLI: loopback redirects, none": (
+        {
+            "redirect_uris": ["http://localhost/callback", "http://127.0.0.1/callback"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none",
+        },
+        True,
+    ),
+    "B stable: private_key_jwt + supported list with none": ("list-offering", True),
+    "list under the singular key": (LIST_UNDER_SINGULAR, True),
+    "method omitted": ({}, False),
+    "list without none": (
+        {"token_endpoint_auth_method": "private_key_jwt", "token_endpoint_auth_methods_supported": ["private_key_jwt"]},
+        False,
+    ),
+    "supported list not a list": ({"token_endpoint_auth_methods_supported": "none"}, False),
+    "supported list with a non-string": ({"token_endpoint_auth_methods_supported": ["none", 5]}, False),
+}
+
+
+@pytest.mark.parametrize("label", list(AUTH_METHOD_TABLE))
+def test_auth_method_table(label):
+    url = "https://clients.example.com/app.json"
+    fields, registers = AUTH_METHOD_TABLE[label]
+    if fields == "list-offering":
+        document = list_offering_document(url)
+    else:
+        document = {"client_id": url, "redirect_uris": [REDIRECT], **fields}
+    if registers:
+        normalised = our_cimd.normalise_cimd_document(document)
+        assert normalised["token_endpoint_auth_method"] == "none"
+        assert normalised["grant_types"] == ["authorization_code", "refresh_token"]
+        # What DOT turns into the row: name, redirect URIs, grant type only.
+        assert set(dot_cimd._build_application_kwargs(normalised)) == {"name", "redirect_uris", "authorization_grant_type"}
+    else:
+        with pytest.raises(dot_cimd.CIMDError):
+            our_cimd.normalise_cimd_document(document)
 
 
 def test_normalise_never_keeps_unknown_grant_types():
@@ -431,11 +522,13 @@ def test_stock_dot_still_refuses(oauth_server, signed_in, documents, settings, c
     settings.OAUTH2_PROVIDER = provider_settings(CIMD_METADATA_FETCHER="oauth2_provider.cimd.SafeMetadataFetcher")
     expected = {
         "/stock-multi-grant.json": (MULTI_GRANT, "exactly one non-refresh grant type"),
-        "/stock-multi-auth.json": (MULTI_AUTH_METHOD, "CIMD clients must be public"),
+        "/stock-list-under-singular.json": (LIST_UNDER_SINGULAR, "CIMD clients must be public"),
+        "/stock-list-offering.json": (None, "CIMD clients must be public"),
     }
     for path, (fields, reason) in expected.items():
         client_id = documents.url(path)
-        documents.json(path, public_document(client_id, **fields))
+        document = list_offering_document(client_id) if fields is None else public_document(client_id, **fields)
+        documents.json(path, document)
         caplog.clear()
         with caplog.at_level(logging.INFO, logger="oauth2_provider.cimd"):
             response = authorize(signed_in, client_id)

@@ -64,6 +64,11 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
 - The authorize view never answers a GET with a code (`skip_authorization`
   rows, `approval_prompt=auto`); it refuses a path containing `/api/`.
 - Redirect URIs with an invalid port are refused at authorize.
+- Metadata documents: `none` is also read from
+  `token_endpoint_auth_methods_supported`, so a document whose singular
+  method is one this server does not implement (`private_key_jwt`) but whose
+  list offers `none` registers as a public client with PKCE; nothing of its
+  key material is stored. A malformed list refuses the document.
 
 ## [0.54.1] — 2026-11-20
 
