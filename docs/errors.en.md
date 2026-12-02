@@ -1,6 +1,6 @@
 # Errors — English
 
-`146` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
+`147` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
 
 | Code | Status | Params | Remediation | Text |
 |---|---|---|---|---|
@@ -85,6 +85,7 @@
 | `error.401.user_not_found` | 401 | — | `reauthenticate` | User not found |
 | `error.402.payment_required` | 402 | — | `retry` | Payment required |
 | `error.403.change_requires_current` | 403 | — | `verify` | Changing a verified email or phone needs a code sent to the current one. Start the change flow instead. |
+| `error.403.delegation_scope` | 403 | — | `bug` | This delegated access does not cover this request |
 | `error.403.forbidden` | 403 | — | `retry` | You do not have permission to perform this action |
 | `error.403.gdpr.account_closed` | 403 | — | `retry` | This account is being erased and can no longer be used. |
 | `error.403.gdpr.closure_token_scope` | 403 | — | `reauthenticate` | This closure link belongs to an earlier closure of this account. |

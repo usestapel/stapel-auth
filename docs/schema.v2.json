@@ -14937,7 +14937,7 @@
           "username": {
             "type": "string",
             "description": "Required. 150 characters or fewer. Letters, digits and @/./+/-/_ characters, with at most one '/' as an organization separator.",
-            "pattern": "^[\\w.@+-]+(?:/[\\w.@+-]+)?$",
+            "pattern": "^(?![sS][hH][aA][dD][oO][wW]_[0-9a-fA-F]{32}$)[\\w.@+-]+(?:/[\\w.@+-]+)?$",
             "maxLength": 150
           },
           "email": {

@@ -6,8 +6,9 @@ Minor. One additive migration of the `stapel_auth` app (`0031`, label
 `authentication`): a nullable `user_sessions.authenticated_at` column, no
 data rewrite; it applies whether or not the authorization server is on. The `oauth-server` extra brings
 django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
-`stapel_auth.oauth_server` (label `stapel_auth_oauth_server`, `0001` and
-`0002`, two new tables), installed only by hosts that turn the server on. Inert unless
+`stapel_auth.oauth_server` (label `stapel_auth_oauth_server`, `0001`,
+`0002` and `0003`, four new tables), installed only by hosts that turn the server on.
+Requires stapel-core 0.100.0 (delegated tokens). Inert unless
 `AUTH_OAUTH_SERVER` is on.
 
 ### Added — OAuth 2.1 authorization server (`stapel_auth.oauth_server`)
@@ -229,6 +230,53 @@ django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
 ## [0.54.1] — 2026-11-20
 
 Patch. No migration. Requires stapel-core 0.99.5.
+
+### Added — connections, lifetimes, the floor, token exchange (same unreleased slice)
+
+- `Connection` (migration `0003`): one consent, created `pending` with its
+  code (in the grant's transaction), `active` at the code exchange, `ended`
+  once through `connections.end_connection(connection, reason, actor)`,
+  which revokes its token family and access token, clears the approving
+  address and user agent, emits `user.connection_ended` and blacklists every
+  delegated token minted for it. Several per user and client; at most
+  `CONNECTION_MAX_PER_USER` (20) live per user (a page names the cap). The
+  approving first-party session, its sign-in time, address, user agent,
+  language and exactly what the page showed are recorded. Denials record
+  nothing.
+- Lifetimes: idle (`REFRESH_TOKEN_IDLE_SECONDS`, from the last refresh or
+  exchange) and absolute (`CONNECTION_ABSOLUTE_SECONDS`, 90 days from the
+  consent); refresh and exchange end a connection past either; pending
+  connections whose code expired end `not_redeemed`; ended rows are deleted
+  after 30 days (on use, no cron).
+- Choke points: the code exchange needs the pending connection; refresh,
+  introspection (`active: false`, answer carries `connection_id`) and the
+  exchange need it alive; code replay, refresh reuse and RFC 7009 revocation
+  end only that connection. Lock order: the connection row, then the family.
+- Session side (`sessions.services.register_account_listener`): sign out
+  everywhere and every other `revoke_all` caller (password change and reset
+  included), refresh reuse on the approving session, deactivation and
+  erasure end connections; a single sign-out does not.
+- The principal floor now also refuses staff, superusers and guest
+  (`is_anonymous`) accounts, at consent, code, refresh, introspection and
+  exchange; at refresh and exchange such a connection ends. A host
+  `PRINCIPAL_POLICY` refusal suspends (nothing revoked). Replaces the
+  accepted behaviour "deactivation suspends".
+- The fresh-sign-in exemption ("approved before") is now a live connection
+  to that client; `validators.honoured_refresh_tokens` is removed.
+- `POST token_exchange/` (RFC 8693): a confidential client listed in
+  `RESOURCE_SERVERS` trades a connector access token bound to its resource
+  for a stapel-core delegated token (`DELEGATION_SCOPES` mapping, at most
+  `DELEGATION_LIFETIME_SECONDS` and never past the absolute end; `sid` = the
+  connection). 404 while `DELEGATION_SCOPES` is empty; not advertised.
+- Events `user.connection_created` / `user.connection_ended`
+  (`schemas/emits/`).
+- Settings `CONNECTION_ABSOLUTE_SECONDS`, `CONNECTION_MAX_PER_USER`,
+  `DELEGATION_SCOPES`, `DELEGATION_LIFETIME_SECONDS` (bounds in `E017`);
+  checks `E026` (delegation mapping), `E027` (idle longer than absolute),
+  `E028` (this service accepts delegated tokens), `E029` (`DEFAULT_SCOPES`
+  None while a scope is not read-only). A host with the old defaults
+  (`SCOPES` with no `READ_ONLY_SCOPES` and no `DEFAULT_SCOPES`) now fails
+  `E029` and must list one of them.
 
 ### Fixed — the schema names the credential each open-at-DRF operation checks
 
