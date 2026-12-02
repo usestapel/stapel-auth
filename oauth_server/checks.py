@@ -20,6 +20,12 @@
 - ``stapel_auth.E019`` — the server is mounted under a path containing
   ``/api/``, where stapel-core's ``CsrfExemptAPIMiddleware`` strips the CSRF
   cookie the consent form needs.
+- ``stapel_auth.E021`` — a view of django-oauth-toolkit itself (its
+  ``oauth2_provider.urls``, or any of its views) is mounted in the URLconf:
+  it serves DOT's defaults, not the posture verified here. Runs whether the
+  gate is on or off; it resolves the URLconf, as Django's own ``urls`` check
+  and ``E019`` do, and cannot see URLconfs other than ``ROOT_URLCONF``
+  (per-request ``request.urlconf``, other sites).
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 
@@ -242,3 +248,43 @@ def check_oauth_server(app_configs=None, **kwargs):
                 )
             )
     return errors
+
+
+def stock_dot_routes() -> list[str]:
+    """Routes in ROOT_URLCONF served by a django-oauth-toolkit view itself."""
+    from django.urls import URLPattern, URLResolver, get_resolver
+
+    def walk(patterns, prefix):
+        for entry in patterns:
+            route = prefix + str(entry.pattern)
+            if isinstance(entry, URLResolver):
+                yield from walk(entry.url_patterns, route)
+            elif isinstance(entry, URLPattern):
+                view = getattr(entry.callback, "view_class", None) or entry.callback
+                if (getattr(view, "__module__", "") or "").split(".")[0] == "oauth2_provider":
+                    yield route
+
+    return list(walk(get_resolver().url_patterns, "/"))
+
+
+@checks.register("stapel_auth")
+def check_stock_dot_urls(app_configs=None, **kwargs):
+    if find_spec("oauth2_provider") is None:
+        return []
+    try:
+        routes = stock_dot_routes()
+    except Exception:  # noqa: BLE001 - Django's own urls check reports a broken URLconf
+        return []
+    if not routes:
+        return []
+    return [
+        checks.Error(
+            "django-oauth-toolkit's own views are mounted at "
+            + ", ".join(repr(route) for route in routes)
+            + ": they serve its defaults (plain PKCE, any resource, plaintext tokens), not the "
+            "posture stapel-auth verifies.",
+            hint="Remove include('oauth2_provider.urls') (and any DOT view) from the URLconf; mount "
+            "stapel_auth.urls.get_oauth_server_urls() instead.",
+            id="stapel_auth.E021",
+        )
+    ]

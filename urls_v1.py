@@ -326,8 +326,9 @@ def get_oauth_server_urls(enabled=None):
 
     Building the patterns verifies the posture (Django runs no system checks
     at WSGI/ASGI boot): ``ImproperlyConfigured`` unless AUTH_OAUTH_SERVER is
-    on and boot checks E009-E018 are clean, ``enabled=True`` included. Mount
-    it under a path without ``/api/`` (stapel_auth.E019).
+    on and boot checks E009-E018 and E020 are clean, ``enabled=True``
+    included. Mount it under a path without ``/api/`` (stapel_auth.E019), and
+    never django-oauth-toolkit's own ``oauth2_provider.urls`` (E021).
     """
     GATE_REGISTRY['oauth_server'] = GateEntry('oauth_server', ('AUTH_OAUTH_SERVER',), ())
     if not _gate(enabled, 'AUTH_OAUTH_SERVER'):
@@ -340,14 +341,6 @@ def get_oauth_server_urls(enabled=None):
         raise ImproperlyConfigured(
             "AUTH_OAUTH_SERVER is on but django-oauth-toolkit is not installed: "
             "pip install 'stapel-auth[oauth-server]'"
-        )
-    from .oauth_server.checks import mount_refusal
-
-    refusal = mount_refusal()
-    if refusal:
-        raise ImproperlyConfigured(
-            "get_oauth_server_urls() refuses to mount the authorization server:\n  "
-            + "\n  ".join(refusal)
         )
     from .oauth_server.urls import urlpatterns_for_mount
 

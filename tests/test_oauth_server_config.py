@@ -421,6 +421,48 @@ def test_missing_app_is_an_error(settings, monkeypatch):
 # --------------------------------------------------------------- gate / extra
 
 
+@needs_dot
+def test_every_public_way_to_the_patterns_is_guarded(settings):
+    """oauth_server.urls hands out patterns only through the posture check,
+    whoever calls it: gate off, nothing is returned but a refusal."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    from stapel_auth.oauth_server import urls as server_urls
+
+    public = sorted(n for n in vars(server_urls) if not n.startswith("_") and callable(getattr(server_urls, n)))
+    assert [n for n in public if "pattern" in n.lower()] == ["urlpatterns_for_mount"], public
+
+    settings.STAPEL_AUTH = {**(getattr(settings, "STAPEL_AUTH", None) or {}), "AUTH_OAUTH_SERVER": False}
+    settings.OAUTH2_PROVIDER = {}
+    with pytest.raises(ImproperlyConfigured, match="AUTH_OAUTH_SERVER is off"):
+        server_urls.urlpatterns_for_mount()
+    _configure(settings, provider={})
+    with pytest.raises(ImproperlyConfigured, match="stapel_auth.E010"):
+        server_urls.urlpatterns_for_mount()
+    _configure(settings)
+    assert server_urls.urlpatterns_for_mount()
+
+
+@needs_dot
+@pytest.mark.parametrize("gate", [False, True])
+def test_stock_dot_urls_are_an_error(settings, gate):
+    """django-oauth-toolkit's own urls (or views) mounted outside the factory
+    serve DOT's defaults: an Error, gate on or off."""
+    from django.core import checks
+
+    if gate:
+        _configure(settings)
+    else:
+        settings.STAPEL_AUTH = {**(getattr(settings, "STAPEL_AUTH", None) or {}), "AUTH_OAUTH_SERVER": False}
+    settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_stock_dot_urls"
+    errors = [e for e in checks.run_checks(tags=["stapel_auth"]) if e.id == "stapel_auth.E021"]
+    assert len(errors) == 1, errors
+    assert "dot/authorize/" in errors[0].msg
+
+    settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_urls"
+    assert [e for e in checks.run_checks(tags=["stapel_auth"]) if e.id == "stapel_auth.E021"] == []
+
+
 def test_gate_off_mounts_nothing(settings):
     from stapel_auth.urls import GATE_REGISTRY, get_oauth_server_urls
 

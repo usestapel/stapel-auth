@@ -93,6 +93,11 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
 - `E016` matches a CIMD host against the whole value (`fullmatch`):
   `"clients.example.com\n"` passed the `$`-anchored pattern. Punycode
   (`xn--`) hosts are accepted, pinned.
+- `oauth_server.urls` hands out patterns only through
+  `urlpatterns_for_mount()`, which runs the mount-time posture check itself
+  (the unguarded pattern builders are private). New `E021`: a
+  django-oauth-toolkit view (`include("oauth2_provider.urls")`) mounted in
+  `ROOT_URLCONF`, gate on or off.
 
 ## [0.54.1] — 2026-11-20
 
