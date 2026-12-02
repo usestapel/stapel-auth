@@ -78,6 +78,15 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
   `PRINCIPAL_POLICY` add host policy on top and cannot lift it.
 - The authorize endpoint takes the resource owner from the session only: a
   bearer `Authorization` header (a first-party JWT) is refused with 403.
+- `OAUTH_SERVER["CLIENT_ID_FROM_ASSERTION"]` (on): a public metadata-document
+  client that sends a jwt-bearer `client_assertion` and no `client_id` is
+  identified by the assertion's `iss` (= `sub`) at the token and revocation
+  endpoints. The assertion is not verified and is never authentication;
+  confidential and manually registered clients are never reached this way.
+  A `client_id` and an assertion naming different clients: 400
+  `invalid_request`.
+- `E020`: `STAPEL_AUTH["OAUTH_SERVER"]` is a closed dict; an unknown key is
+  an error (also at mount time).
 
 ## [0.54.1] — 2026-11-20
 

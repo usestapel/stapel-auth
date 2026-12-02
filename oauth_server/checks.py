@@ -15,13 +15,15 @@
 - ``stapel_auth.E016`` — a CIMD_ALLOWED_HOSTS entry is not one exact hostname.
 - ``stapel_auth.E017`` — an access or refresh lifetime is outside its bounds.
 - ``stapel_auth.E018`` — RESOURCE_SERVERS names a resource outside RESOURCES.
+- ``stapel_auth.E020`` — ``STAPEL_AUTH["OAUTH_SERVER"]`` holds a key this
+  server does not read (a misspelt key would leave its default in force).
 - ``stapel_auth.E019`` — the server is mounted under a path containing
   ``/api/``, where stapel-core's ``CsrfExemptAPIMiddleware`` strips the CSRF
   cookie the consent form needs.
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 
-E009–E018 are also verified when ``get_oauth_server_urls()`` builds the URL
+E009–E018 and E020 are also verified when ``get_oauth_server_urls()`` builds the URL
 patterns (:func:`mount_refusal`): Django runs no system checks at WSGI/ASGI
 boot, so the factory refuses to mount a server whose posture is not the
 builder's.
@@ -45,6 +47,7 @@ from .config import (
     resource_problems,
     resource_server_problems,
     scope_problems,
+    unknown_key_problems,
 )
 
 #: Loggers that log the authorization response (code included) at DEBUG.
@@ -104,7 +107,7 @@ def settings_drift() -> list[str]:
 
 
 def posture_errors() -> list:
-    """E009–E018 for a server whose gate is on. Settings only: no URLconf."""
+    """E009–E018 and E020 for a server whose gate is on. Settings only: no URLconf."""
     if not _installed():
         return [
             checks.Error(
@@ -177,6 +180,10 @@ def posture_errors() -> list:
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E017"))
     for message in resource_server_problems(config):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E018"))
+    from stapel_auth.conf import auth_settings
+
+    for message in unknown_key_problems(auth_settings.OAUTH_SERVER):
+        errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E020"))
     return errors
 
 

@@ -69,8 +69,15 @@ CONFIG_DEFAULTS: dict = {
     # introspection answers 401 to everyone.
     "RESOURCE_SERVERS": {},
     # Dotted path to ``policy(user) -> reason | None``; a reason refuses the
-    # user at the token endpoint. None = nobody is refused here.
+    # user at the token endpoint, on top of the built-in floor (inactive and
+    # deleted users are always refused). None = no host policy.
     "PRINCIPAL_POLICY": None,
+    # Token and revocation endpoints: a request with no client_id whose
+    # jwt-bearer client_assertion names (iss == sub) a PUBLIC client registered
+    # from a metadata document is read as carrying that client_id. The
+    # assertion is NOT verified and is never authentication; anything else
+    # about the request is judged as for any public client.
+    "CLIENT_ID_FROM_ASSERTION": True,
 }
 
 VALIDATOR_CLASS = "stapel_auth.oauth_server.validators.StapelOAuth2Validator"
@@ -214,6 +221,19 @@ def build_oauth2_provider_settings(config: dict | None) -> dict:
         "REFRESH_TOKEN_EXPIRE_SECONDS": int(resolved["REFRESH_TOKEN_IDLE_SECONDS"]),
     }
     return built
+
+
+def unknown_key_problems(config) -> list[str]:
+    """Keys of ``OAUTH_SERVER`` this server does not read: a misspelt key
+    would leave its default in force without a word."""
+    if config is None:
+        return []
+    if not isinstance(config, dict):
+        return ["OAUTH_SERVER must be a dict"]
+    return [
+        f"unknown OAUTH_SERVER key {key!r} (known: {', '.join(CONFIG_DEFAULTS)})"
+        for key in sorted(set(config) - set(CONFIG_DEFAULTS), key=str)
+    ]
 
 
 def issuer_problems(config: dict) -> list[str]:

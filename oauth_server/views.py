@@ -22,6 +22,12 @@ The token view answers ``unsupported_grant_type`` for any grant other than
 (stock DOT serves every grant a row allows, and its device-code branch reads
 a missing parameter into a 500).
 
+Token and revocation views: with ``CLIENT_ID_FROM_ASSERTION`` on, a request
+without ``client_id`` whose jwt-bearer ``client_assertion`` names a public
+metadata-document client is handled as if it carried that ``client_id``
+(:func:`client_id_from_assertion`); a ``client_id`` and an assertion naming
+different clients is ``invalid_request``.
+
 Introspection is this module's own view (RFC 7662), not DOT's.
 """
 from __future__ import annotations
@@ -31,6 +37,7 @@ import binascii
 import calendar
 import hashlib
 import json
+import re
 from urllib.parse import unquote_plus
 
 from django.contrib.auth.hashers import check_password, identify_hasher
@@ -47,6 +54,7 @@ from oauth2_provider.oauth2_backends import _add_iss_to_redirect
 from oauth2_provider.settings import oauth2_settings
 from oauth2_provider.views import AuthorizationView as DotAuthorizationView
 from oauth2_provider.views import OAuthServerMetadataView as DotServerMetadataView
+from oauth2_provider.views import RevokeTokenView as DotRevokeTokenView
 from oauth2_provider.views import TokenView as DotTokenView
 
 from .config import SERVED_GRANT_TYPES
@@ -100,10 +108,85 @@ def _oauth_error(error: str, status: int, **headers) -> JsonResponse:
     return response
 
 
+JWT_BEARER_ASSERTION = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+#: Longest client_assertion this server will look into, in characters.
+MAX_ASSERTION_LENGTH = 8192
+_BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def assertion_names(assertion) -> str | None:
+    """The client a JWT assertion names (``iss`` equal to ``sub``), read from
+    the payload WITHOUT verifying anything; None for any other input."""
+    if not isinstance(assertion, str) or not assertion or len(assertion) > MAX_ASSERTION_LENGTH:
+        return None
+    segments = assertion.split(".")
+    if len(segments) != 3 or not _BASE64URL.fullmatch(segments[1]):
+        return None
+    payload = segments[1]
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (binascii.Error, ValueError, RecursionError):
+        return None
+    if not isinstance(claims, dict):
+        return None
+    issuer, subject = claims.get("iss"), claims.get("sub")
+    if not isinstance(issuer, str) or not issuer or issuer != subject:
+        return None
+    return issuer
+
+
+def client_id_from_assertion(request) -> JsonResponse | None:
+    """Fill in ``client_id`` from a ``client_assertion`` that names a public
+    metadata-document client, or answer the refusal; None = carry on.
+
+    Identifying a public client is not authenticating it, so this is the same
+    as the client sending ``client_id``: the assertion is never verified,
+    never makes a confidential client usable, never triggers a fetch, and the
+    tokens are not bound to any client key.
+    """
+    if not server_config()["CLIENT_ID_FROM_ASSERTION"]:
+        return None
+    post = request.POST
+    if post.get("client_assertion_type") != JWT_BEARER_ASSERTION or not post.get("client_assertion"):
+        return None
+    named = assertion_names(post.get("client_assertion"))
+    if named is None:
+        return None
+    sent = post.get("client_id")
+    if sent:
+        # RFC 6749 §5.2: the request identifies the client two ways at once.
+        return None if sent == named else _oauth_error("invalid_request", 400)
+    if request.META.get("HTTP_AUTHORIZATION"):
+        return None
+    Application = get_application_model()
+    # A plain lookup, never DOT's CIMD-resolving one: nothing is fetched.
+    application = Application.objects.filter(client_id=named).first()
+    if (
+        application is None
+        or application.client_type != Application.CLIENT_PUBLIC
+        or application.registration_source != Application.RegistrationSource.CIMD
+    ):
+        return None
+    request.POST = post.copy()
+    request.POST["client_id"] = named
+    return None
+
+
 class TokenView(DotTokenView):
     def post(self, request, *args, **kwargs):
         if request.POST.get("grant_type") not in SERVED_GRANT_TYPES:
             return _oauth_error("unsupported_grant_type", 400)
+        refusal = client_id_from_assertion(request)
+        if refusal is not None:
+            return refusal
+        return super().post(request, *args, **kwargs)
+
+
+class RevokeTokenView(DotRevokeTokenView):
+    def post(self, request, *args, **kwargs):
+        refusal = client_id_from_assertion(request)
+        if refusal is not None:
+            return refusal
         return super().post(request, *args, **kwargs)
 
 

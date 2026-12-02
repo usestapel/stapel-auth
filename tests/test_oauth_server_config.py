@@ -368,6 +368,18 @@ def test_principal_policy_must_import(settings):
     assert _ids(_run_check()) == ["stapel_auth.E015"]
 
 
+@needs_dot
+def test_oauth_server_settings_are_a_closed_dict(settings):
+    """A misspelt OAUTH_SERVER key would leave its default in force silently
+    (CLIENT_ID_FROM_ASSERTION defaults to on)."""
+    _configure(settings, {**CONFIG, "CLIENT_ID_FROM_ASSERTON": False})
+    errors = _run_check()
+    assert _ids(errors) == ["stapel_auth.E020"]
+    assert "CLIENT_ID_FROM_ASSERTON" in errors[0].msg
+    _configure(settings, {**CONFIG, "CLIENT_ID_FROM_ASSERTION": False})
+    assert _run_check() == []
+
+
 def test_missing_app_is_an_error(settings, monkeypatch):
     from stapel_auth.oauth_server import checks
 
