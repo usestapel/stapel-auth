@@ -569,6 +569,80 @@ def test_introspection_caller_allowlist(oauth_server, signed_in, client, setting
     assert inactive(response) and response.status_code in (401, 403)
 
 
+def test_introspection_spends_one_secret_hash_on_every_refusal(oauth_server, signed_in, settings, monkeypatch):
+    """An unknown or unlisted client_id costs the same hash verification as a
+    listed client with a wrong secret, so the answer time does not tell
+    which client ids exist or are listed. Counted, not timed."""
+    from django.contrib.auth.hashers import get_hasher
+    from django.test import Client
+
+    rs_secret = "resource-server-secret-0123456789"
+    make_application(client_id=RESOURCE_SERVER_ID, confidential=True, secret=rs_secret, redirect_uris=())
+    make_application(client_id="other-confidential", confidential=True, secret="other-secret-0123456789")
+    make_application(client_id="listed-public", secret="public-secret-0123456789")
+    settings.STAPEL_AUTH = {
+        **settings.STAPEL_AUTH,
+        "OAUTH_SERVER": {
+            **settings.STAPEL_AUTH["OAUTH_SERVER"],
+            "RESOURCE_SERVERS": {
+                RESOURCE_SERVER_ID: RESOURCE,
+                "listed-public": RESOURCE,
+                "listed-but-missing": RESOURCE,
+            },
+        },
+    }
+    hasher = type(get_hasher())
+    calls = []
+    real_verify = hasher.verify
+    monkeypatch.setattr(hasher, "verify", lambda self, *a, **k: calls.append(1) or real_verify(self, *a, **k))
+
+    cases = {
+        "unknown client id": (basic("nobody-at-all", "guess-0123456789"), 401),
+        "existing but unlisted": (basic("other-confidential", "guess-0123456789"), 401),
+        "listed, no such row": (basic("listed-but-missing", "guess-0123456789"), 401),
+        "listed public client": (basic("listed-public", "guess-0123456789"), 401),
+        "listed, wrong secret": (basic(RESOURCE_SERVER_ID, "guess-0123456789"), 401),
+        "listed, right secret": (basic(RESOURCE_SERVER_ID, rs_secret), 200),
+    }
+    spent = {}
+    for label, (authorization, status) in cases.items():
+        calls.clear()
+        response = Client().post("/introspect/", {"token": "t"}, HTTP_AUTHORIZATION=authorization)
+        assert response.status_code == status, (label, response.status_code)
+        spent[label] = len(calls)
+    assert spent == {label: 1 for label in cases}, spent
+
+
+def test_introspection_shows_only_the_callers_audience(oauth_server, signed_in, settings):
+    """A token bound to two resources: each resource server sees the token
+    active with its own resource as the only audience."""
+    from django.test import Client
+    from oauth2_provider.models import get_access_token_model
+
+    make_application(client_id=RESOURCE_SERVER_ID, confidential=True, secret="rs-one-secret-0123456789", redirect_uris=())
+    make_application(client_id="resource-server-two", confidential=True, secret="rs-two-secret-0123456789", redirect_uris=())
+    settings.STAPEL_AUTH = {
+        **settings.STAPEL_AUTH,
+        "OAUTH_SERVER": {
+            **settings.STAPEL_AUTH["OAUTH_SERVER"],
+            "RESOURCE_SERVERS": {RESOURCE_SERVER_ID: RESOURCE, "resource-server-two": SECOND_RESOURCE},
+        },
+    }
+    tokens = full_flow(signed_in, make_application())
+    get_access_token_model().objects.filter(token_checksum=checksum(tokens["access_token"])).update(
+        resource=[RESOURCE, SECOND_RESOURCE]
+    )
+    for caller, secret, own in (
+        (RESOURCE_SERVER_ID, "rs-one-secret-0123456789", RESOURCE),
+        ("resource-server-two", "rs-two-secret-0123456789", SECOND_RESOURCE),
+    ):
+        data = Client().post(
+            "/introspect/", {"token": tokens["access_token"]}, HTTP_AUTHORIZATION=basic(caller, secret)
+        ).json()
+        assert data["active"] is True
+        assert data["aud"] == [own], (caller, data["aud"])
+
+
 # --------------------------------------------------------------- grants
 
 

@@ -87,6 +87,9 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
   `invalid_request`.
 - `E020`: `STAPEL_AUTH["OAUTH_SERVER"]` is a closed dict; an unknown key is
   an error (also at mount time).
+- Introspection: an unknown or unlisted client id spends the same one
+  secret-hash verification as a wrong secret (timing no longer tells which
+  ids exist); `aud` lists only the caller's own resource.
 
 ## [0.54.1] — 2026-11-20
 

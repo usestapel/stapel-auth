@@ -40,10 +40,10 @@ import json
 import re
 from urllib.parse import unquote_plus
 
-from django.contrib.auth.hashers import check_password, identify_hasher
+from django.contrib.auth.hashers import check_password, get_hasher, identify_hasher, make_password
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.http import JsonResponse
-from django.utils.crypto import constant_time_compare
+from django.utils.crypto import constant_time_compare, get_random_string
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.cache import never_cache
@@ -200,6 +200,19 @@ def _check_secret(provided: str, stored: str) -> bool:
     return check_password(provided, stored)
 
 
+_dummy_hashes: dict[str, str] = {}
+
+
+def _dummy_secret_hash() -> str:
+    """A hash of a random secret under the current default hasher: checked
+    against when there is no real client secret to check, so a refusal costs
+    the same either way."""
+    algorithm = get_hasher().algorithm
+    if algorithm not in _dummy_hashes:
+        _dummy_hashes[algorithm] = make_password(get_random_string(32))
+    return _dummy_hashes[algorithm]
+
+
 @method_decorator(csrf_exempt, name="dispatch")
 @method_decorator(login_not_required, name="dispatch")
 @method_decorator(never_cache, name="dispatch")
@@ -213,7 +226,11 @@ class IntrospectionView(View):
       public client, never an empty secret. Anything else: 401.
     - ``active: true`` only for a live access token whose audience holds the
       caller's resource and whose user is active; everything else is
-      ``{"active": false}``.
+      ``{"active": false}``. ``aud`` lists the caller's resource only.
+    - HTTP Basic credentials are form-urlencoded (RFC 6749 §2.3.1): a secret
+      holding ``+`` or ``%`` must be sent encoded.
+    - Every refusal after the credentials are read costs one secret-hash
+      verification, a dummy one when the client id is unknown or unlisted.
     """
 
     http_method_names = ["post", "options"]
@@ -244,15 +261,21 @@ class IntrospectionView(View):
             return None
         client_id, secret = credentials
         servers = server_config()["RESOURCE_SERVERS"]
-        if not isinstance(servers, dict) or client_id not in servers:
-            return None
+        listed = isinstance(servers, dict) and client_id in servers
         Application = get_application_model()
         # A plain lookup, never DOT's CIMD-resolving one: a URL client_id
         # must not make this endpoint fetch anything.
-        application = Application.objects.filter(client_id=client_id).first()
-        if application is None or application.client_type != Application.CLIENT_CONFIDENTIAL:
-            return None
-        if not _check_secret(secret, application.client_secret or ""):
+        application = Application.objects.filter(client_id=client_id).first() if listed else None
+        eligible = (
+            application is not None
+            and application.client_type == Application.CLIENT_CONFIDENTIAL
+            and bool(application.client_secret)
+        )
+        # Exactly one secret check on every path, against a dummy hash when
+        # there is no real secret: the time to refuse does not tell whether a
+        # client id exists or is listed.
+        matched = _check_secret(secret, application.client_secret if eligible else _dummy_secret_hash())
+        if not (eligible and matched):
             return None
         return servers[client_id]
 
@@ -280,7 +303,9 @@ class IntrospectionView(View):
             "active": True,
             "scope": token.scope,
             "exp": int(calendar.timegm(token.expires.timetuple())),
-            "aud": list(token.resource),
+            # Only the caller's own resource: a resource server does not learn
+            # which other resources the token is also valid for.
+            "aud": [resource],
         }
         if token.application:
             data["client_id"] = token.application.client_id
