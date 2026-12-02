@@ -139,11 +139,16 @@ class ServedByPosture:
         return view
 
     def dispatch(self, request, *args, **kwargs):
+        """The serving refusal, before anything the view does: a view's own
+        handling lives in :meth:`serve`, never in an override of this."""
         refusal = serving_refusal()
         if refusal:
             raise ImproperlyConfigured(
                 "The authorization server refuses to serve:\n  " + "\n  ".join(refusal)
             )
+        return self.serve(request, *args, **kwargs)
+
+    def serve(self, request, *args, **kwargs):
         return super().dispatch(request, *args, **kwargs)
 
 
@@ -267,7 +272,7 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
 
     # ------------------------------------------------------------ dispatch
 
-    def dispatch(self, request, *args, **kwargs):
+    def serve(self, request, *args, **kwargs):
         # stapel-core's CsrfExemptAPIMiddleware keys on this exact test.
         if "/api/" in request.path:
             raise ImproperlyConfigured(
@@ -280,7 +285,7 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             return self.error_page("error.refused", 403)
         if request.user.is_authenticated and self.principal_refused(request.user):
             return self.error_page("error.principal", 403)
-        return super().dispatch(request, *args, **kwargs)
+        return super().serve(request, *args, **kwargs)
 
     def principal_refused(self, user) -> bool:
         """The built-in floor, then the host policy (``refuse_principal``,

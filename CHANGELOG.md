@@ -193,6 +193,11 @@ django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
   (`login_not_required`, `csrf_exempt`), copied from every `dispatch` in the
   MRO: overriding `dispatch` had dropped them, and behind Django's
   `LoginRequiredMiddleware` the token endpoint redirected to the login page.
+- The serving refusal runs first in every view of the package. Mounted
+  directly with the gate off, authorize answered a bearer request with its
+  403 page (logging the request's session out) and an `/api/` mount with the
+  E019 error before refusing to serve; a view's own handling now lives in
+  `serve`, and `dispatch` refuses before calling it.
 - "Approved before" (the exemption from the fresh sign-in) counts only a
   credential the server would still honour: an unexpired access token or a
   refresh token the refresh grant would accept (unrevoked, still paired with
