@@ -101,6 +101,11 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
 - New `E022` (also at mount time): a swapped django-oauth-toolkit model
   (`OAUTH2_PROVIDER_{APPLICATION,ACCESS_TOKEN,REFRESH_TOKEN,GRANT,ID_TOKEN,DEVICE_GRANT}_MODEL`)
   is refused.
+- Metadata-document fetch: one wall-clock deadline now bounds connect, TLS
+  handshake, response headers and body (headers dripped one byte per read
+  held a worker for 9.9 s against a 1 s deadline). The fetcher owns the
+  connection; URL validation, resolution and the public-address check stay
+  DOT's. DNS resolution is bounded by the system resolver (documented).
 
 ## [0.54.1] — 2026-11-20
 

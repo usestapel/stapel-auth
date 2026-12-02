@@ -3,7 +3,7 @@
 Documents are served by a real TLS server on 127.0.0.1 with a throwaway CA.
 To reach it, the transport tests replace the resolution step
 (``oauth2_provider.cimd._resolve_and_validate`` answers 127.0.0.1), the port
-the connection pool dials (client ids carry no port, as the fetcher requires,
+the connection pool (``DeadlineConnectionPool``) dials (client ids carry no port, as the fetcher requires,
 so 443 is mapped to the server's ephemeral port), and the fetcher's TLS
 context trusts the throwaway CA. Everything after that —
 the connection, redirects, size cap, deadline, document validation — is the
@@ -161,6 +161,13 @@ def documents(tmp_path, monkeypatch):
         return real_pool(*args, **{**kwargs, "port": server.port})
 
     monkeypatch.setattr(urllib3, "HTTPSConnectionPool", pool)
+    real_deadline_pool = our_cimd.DeadlineConnectionPool
+
+    def deadline_pool(*args, **kwargs):
+        assert kwargs.get("port") == 443, kwargs.get("port")
+        return real_deadline_pool(*args, **{**kwargs, "port": server.port})
+
+    monkeypatch.setattr(our_cimd, "DeadlineConnectionPool", deadline_pool)
     yield server
     server.close()
 
@@ -201,6 +208,7 @@ def test_cimd_ssrf_private_address(oauth_server, signed_in, caplog, monkeypatch)
     """An allowlisted host that resolves to a private address is never contacted."""
     pools = []
     monkeypatch.setattr(urllib3, "HTTPSConnectionPool", lambda *a, **k: pools.append(a) or pytest.fail("connected"))
+    monkeypatch.setattr(our_cimd, "DeadlineConnectionPool", lambda *a, **k: pools.append(a) or pytest.fail("connected"))
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -274,6 +282,49 @@ def test_cimd_ssrf_slow_body(oauth_server, signed_in, documents, settings, caplo
     assert elapsed < 1.8, f"held the request {elapsed:.1f}s against a 1s deadline"
 
 
+def test_cimd_ssrf_slow_headers(oauth_server, signed_in, documents, settings, caplog):
+    """Response headers dripped slower than the fetch deadline: abandoned
+    near the deadline too (the body is not the only seam)."""
+    settings.OAUTH2_PROVIDER = provider_settings(CIMD_FETCH_TIMEOUT_SECONDS=1)
+    client_id = documents.url("/slow-headers.json")
+
+    def slow_headers(handler):
+        try:
+            handler.wfile.write(b"HTTP/1.1 200 OK\r\n")
+            handler.wfile.flush()
+            for byte in b"X-Drip: " + b"d" * 40:
+                handler.wfile.write(bytes([byte]))
+                handler.wfile.flush()
+                time.sleep(0.2)  # < the 1 s read timeout, so every read succeeds
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError, OSError):
+            pass
+
+    documents.routes["/slow-headers.json"] = slow_headers
+    started = time.monotonic()
+    with caplog.at_level(logging.INFO, logger="oauth2_provider.cimd"):
+        response = authorize(signed_in, client_id)
+    elapsed = time.monotonic() - started
+    assert response.status_code == 400
+    assert registered(client_id) is None
+    assert resolution_failures(caplog), "the fetch must fail, not complete"
+    # 48 header bytes at 0.2 s each would take ~10 s; the deadline is 1 s.
+    assert elapsed < 1.8, f"held the request {elapsed:.1f}s against a 1s deadline"
+
+
+def test_cimd_silent_server_after_connect(oauth_server, signed_in, documents, settings, caplog):
+    """A server that accepts and then says nothing: bounded by the deadline."""
+    settings.OAUTH2_PROVIDER = provider_settings(CIMD_FETCH_TIMEOUT_SECONDS=1)
+    client_id = documents.url("/silent.json")
+    documents.routes["/silent.json"] = lambda handler: time.sleep(3)
+    started = time.monotonic()
+    with caplog.at_level(logging.INFO, logger="oauth2_provider.cimd"):
+        response = authorize(signed_in, client_id)
+    elapsed = time.monotonic() - started
+    assert response.status_code == 400
+    assert registered(client_id) is None
+    assert elapsed < 1.8, f"held the request {elapsed:.1f}s against a 1s deadline"
+
+
 def test_cimd_ssrf_host_not_allowlisted(oauth_server, signed_in, monkeypatch):
     """A host outside the allowlist: no resolution, no socket, no row."""
     touched = []
@@ -284,6 +335,7 @@ def test_cimd_ssrf_host_not_allowlisted(oauth_server, signed_in, monkeypatch):
         socket.socket, "connect", lambda self, *a: touched.append(("connect", a)) or real_connect(self, *a)
     )
     monkeypatch.setattr(urllib3, "HTTPSConnectionPool", lambda *a, **k: touched.append(("pool", a)))
+    monkeypatch.setattr(our_cimd, "DeadlineConnectionPool", lambda *a, **k: touched.append(("pool", a)))
     client_id = "https://clients.evil.example.net/app.json"
     response = authorize(signed_in, client_id)
     assert response.status_code == 400
@@ -291,53 +343,32 @@ def test_cimd_ssrf_host_not_allowlisted(oauth_server, signed_in, monkeypatch):
     assert touched == []
 
 
-def test_fetcher_keeps_super():
-    """The subclass delegates the transport to DOT: AST of the module."""
+def test_fetcher_transport_invariants():
+    """The fetcher owns the connection (for the deadline) but not the SSRF
+    decisions: AST of the module."""
     tree = ast.parse(inspect.getsource(our_cimd))
-    imported = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            imported.add((node.module or "").split(".")[0])
-    assert imported.isdisjoint({"socket", "ssl", "urllib3", "requests", "http", "httpx", "urllib"}), imported
-
     (fetcher,) = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "NormalisingMetadataFetcher"]
     assert [ast.unparse(b) for b in fetcher.bases] == ["SafeMetadataFetcher"]
     methods = {n.name: n for n in fetcher.body if isinstance(n, ast.FunctionDef)}
-    assert set(methods) == {"fetch", "_read_document"}, "only fetch() and _read_document() may be overridden"
-    for name, method in methods.items():
-        calls_super = [
-            n
-            for n in ast.walk(method)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and n.func.attr == name
-            and isinstance(n.func.value, ast.Call)
-            and getattr(n.func.value.func, "id", None) == "super"
-        ]
-        assert len(calls_super) == 1, name
-    # Nothing in the module builds a connection, a socket or a TLS context.
-    forbidden = {
-        "HTTPSConnectionPool",
-        "HTTPConnectionPool",
-        "PoolManager",
-        "connection_from_url",
-        "create_connection",
-        "socket",
-        "create_default_context",
-        "SSLContext",
-        "urlopen",
-        "request",
-        "getaddrinfo",
-    }
+    assert set(methods) == {"fetch"}, "_read_document stays DOT's"
+    fetch = ast.unparse(methods["fetch"])
+    # URL checks and resolution are DOT's; the connection goes to a resolved address only.
+    assert "cimd_client_id_problem(client_id)" in fetch
+    assert "dot_cimd._validate_client_id_url(client_id)" in fetch
+    assert "dot_cimd._resolve_and_validate(parsed.hostname, port)" in fetch
+    assert "for address in addresses" in fetch and "host=address" in fetch
+    assert "server_hostname=parsed.hostname" in fetch
+    assert "redirect=False" in fetch and "retries=False" in fetch
+    assert "self._read_document(response)" in fetch
+    # Nothing in the module resolves names or opens sockets on its own.
     called = {
         (n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None))
         for n in ast.walk(tree)
         if isinstance(n, ast.Call)
     }
-    assert called.isdisjoint(forbidden), called & forbidden
+    assert called.isdisjoint({"getaddrinfo", "gethostbyname", "create_connection", "socket", "PoolManager"}), called
     assert issubclass(our_cimd.NormalisingMetadataFetcher, dot_cimd.SafeMetadataFetcher)
+    assert issubclass(our_cimd.DeadlineConnectionPool.ConnectionCls, our_cimd.DeadlineHTTPSConnection)
 
 
 @pytest.mark.parametrize(

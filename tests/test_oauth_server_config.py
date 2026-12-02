@@ -304,6 +304,8 @@ def test_private_dot_names_still_exist():
     assert callable(OAuth2Validator._save_bearer_token)
     assert callable(OAuth2Validator._load_application)
     assert callable(cimd.SafeMetadataFetcher._read_document)
+    assert callable(cimd._validate_client_id_url)
+    assert callable(cimd._resolve_and_validate)
     assert callable(get_refresh_token_model().revoke_family)
     assert version("django-oauth-toolkit") == "3.4.1"
     extra = [r for r in (requires("stapel-auth") or []) if r.startswith("django-oauth-toolkit")]

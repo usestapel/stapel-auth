@@ -1,27 +1,35 @@
 """Client ID Metadata Document fetcher (``CIMD_METADATA_FETCHER``).
 
 Delete this module when stock django-oauth-toolkit accepts the documents real
-public clients publish: ``tests/test_oauth_server_cimd.py::
-test_stock_dot_still_refuses`` fails on that day.
+public clients publish (``tests/test_oauth_server_cimd.py::
+test_stock_dot_still_refuses`` fails on that day) and bounds the whole fetch
+by one deadline (``test_cimd_ssrf_slow_headers``).
 
 Stock DOT 3.4.1 refuses a document that lists more than one non-refresh grant
-type and one whose ``token_endpoint_auth_method`` is not exactly ``"none"``.
-This fetcher reuses the stock transport (``super().fetch()``: https only, one
-resolution with every address public, connect to that address, no redirects,
-size cap) with two additions, and then rewrites the document so stock
+type and one whose ``token_endpoint_auth_method`` is not exactly ``"none"``,
+and bounds its fetch per socket read only. This fetcher keeps DOT's URL
+validation and address checks and its document reading, owns the connection
+so one deadline bounds all of it, and then rewrites the document so stock
 validation sees only what this server implements.
 
-Transport additions:
+Transport:
 
 - Before any DNS or socket work, the client_id URL must use the default https
-  port (no explicit other port), no userinfo, no fragment.
-- ``CIMD_FETCH_TIMEOUT_SECONDS`` is a wall-clock deadline on the whole fetch,
-  body included. DOT passes it to urllib3, which applies it per socket read,
-  so a body dripped one byte per read held a worker for hours. The deadline is
-  set in ``fetch()`` and enforced in ``_read_document()``; it is kept per
-  thread, so it holds even if a fetcher instance were shared (DOT builds one
-  per fetch). Headers are read before that seam and are still bounded per
-  read only.
+  port (no explicit other port), no userinfo, no fragment; then DOT's own
+  ``_validate_client_id_url``.
+- DNS through DOT's ``_resolve_and_validate``: one resolution, every address
+  public or the host is refused. Resolution itself is bounded by the system
+  resolver, not by the deadline (bounding it would take a thread per fetch);
+  a resolution that ends past the deadline refuses the fetch before any
+  connection.
+- Connect to the validated address (SNI, certificate and ``Host`` use the
+  hostname), no redirects, no retries, DOT's ``_read_document`` (status,
+  content type, size cap, JSON object).
+- ``CIMD_FETCH_TIMEOUT_SECONDS`` is ONE wall-clock deadline over connect, TLS
+  handshake, response headers and body: every socket wait gets only what is
+  left of it (:class:`DeadlineHTTPSConnection`). urllib3's own timeouts apply
+  per read, so headers or a body dripped one byte per read held a worker for
+  as long as the sender liked.
 
 Document rewriting:
 
@@ -44,21 +52,22 @@ Document rewriting:
 """
 from __future__ import annotations
 
-import threading
+import io
+import ssl
 import time
+from http.client import HTTPResponse
 
+import urllib3
+from oauth2_provider import cimd as dot_cimd
 from oauth2_provider.cimd import CIMDError, SafeMetadataFetcher
 from oauth2_provider.settings import oauth2_settings
+from urllib3.connection import HTTPSConnection
 
 from .config import cimd_client_id_problem
 from .validators import redirect_uri_problem
 
 AUTHORIZATION_CODE = "authorization_code"
 NORMALISED_GRANT_TYPES = ["authorization_code", "refresh_token"]
-
-#: The wall-clock deadline of the fetch running on this thread.
-_fetch_deadline = threading.local()
-
 
 SUPPORTED_METHODS_FIELD = "token_endpoint_auth_methods_supported"
 
@@ -109,51 +118,113 @@ def normalise_cimd_document(metadata: dict) -> dict:
     return document
 
 
-def _deadline_reader(response, deadline: float):
-    """``response.read`` that gives every socket read only what is left of
-    *deadline* and gives up when it has passed."""
-    read1 = response.read1
+class _DeadlineSocketReader(io.RawIOBase):
+    """Raw reader over a connected socket: each read waits at most what is
+    left of the deadline, and none starts after it."""
 
-    def read(amt=None, *args, **kwargs):
-        chunks, size = [], 0
-        while amt is None or size < amt:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise CIMDError("client_id document was not received within the fetch deadline")
-            sock = getattr(getattr(response, "connection", None), "sock", None)
-            if sock is not None:
-                sock.settimeout(remaining)
-            try:
-                chunk = read1(None if amt is None else amt - size)
-            except OSError as exc:
-                raise CIMDError(f"client_id document read failed: {exc}") from exc
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size += len(chunk)
-        return b"".join(chunks)
+    def __init__(self, sock, deadline: float, stock_file):
+        self._sock = sock
+        self._deadline = deadline
+        # The file http.client opened holds the socket's io reference: the
+        # descriptor stays open until this reader is closed, as with it.
+        self._stock_file = stock_file
 
-    return read
+    def readable(self):
+        return True
+
+    def close(self):
+        if not self.closed:
+            self._stock_file.close()
+        super().close()
+
+    def readinto(self, buffer):
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("client_id document fetch deadline passed")
+        self._sock.settimeout(remaining)
+        return self._sock.recv_into(buffer)
+
+
+class _DeadlineHTTPResponse(HTTPResponse):
+    """``http.client`` response that reads status, headers and body through
+    :class:`_DeadlineSocketReader`."""
+
+    deadline: float = 0.0
+
+    def __init__(self, sock, *args, **kwargs):
+        super().__init__(sock, *args, **kwargs)
+        self.fp = io.BufferedReader(_DeadlineSocketReader(sock, self.deadline, self.fp))
+
+
+class DeadlineHTTPSConnection(HTTPSConnection):
+    """urllib3 connection under one wall-clock deadline (``deadline=``,
+    ``time.monotonic()`` based): connect and the TLS handshake get what is
+    left of it, and so does every read of the response."""
+
+    def __init__(self, *args, deadline: float, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._deadline = deadline
+        self.response_class = type("BoundResponse", (_DeadlineHTTPResponse,), {"deadline": deadline})
+
+    def _remaining(self) -> float:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise urllib3.exceptions.ConnectTimeoutError(self, "client_id document fetch deadline passed")
+        return remaining
+
+    def _new_conn(self):
+        self.timeout = self._remaining()
+        sock = super()._new_conn()
+        # The TLS handshake that follows is bounded by this socket timeout.
+        sock.settimeout(self._remaining())
+        return sock
+
+
+class DeadlineConnectionPool(urllib3.HTTPSConnectionPool):
+    ConnectionCls = DeadlineHTTPSConnection
 
 
 class NormalisingMetadataFetcher(SafeMetadataFetcher):
-    """Stock SSRF-hardened fetch under a wall-clock deadline, then
-    :func:`normalise_cimd_document`."""
+    """DOT's URL and address checks and document reading over a connection
+    under one wall-clock deadline, then :func:`normalise_cimd_document`."""
 
     def fetch(self, client_id):
         problem = cimd_client_id_problem(client_id)
         if problem:
             raise CIMDError(problem)
-        previous = getattr(_fetch_deadline, "value", None)
-        _fetch_deadline.value = time.monotonic() + oauth2_settings.CIMD_FETCH_TIMEOUT_SECONDS
-        try:
-            metadata, max_age = super().fetch(client_id)
-        finally:
-            _fetch_deadline.value = previous
-        return normalise_cimd_document(metadata), max_age
-
-    def _read_document(self, response):
-        deadline = getattr(_fetch_deadline, "value", None)
-        if deadline is not None:
-            response.read = _deadline_reader(response, deadline)
-        return super()._read_document(response)
+        deadline = time.monotonic() + oauth2_settings.CIMD_FETCH_TIMEOUT_SECONDS
+        parsed = dot_cimd._validate_client_id_url(client_id)
+        port = parsed.port or 443
+        addresses = dot_cimd._resolve_and_validate(parsed.hostname, port)
+        path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+        headers = {"Host": parsed.netloc, "Accept": "application/json, application/*+json"}
+        ssl_context = ssl.create_default_context()
+        last_error = None
+        for address in addresses:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                last_error = last_error or "fetch deadline passed"
+                break
+            pool = DeadlineConnectionPool(
+                host=address,
+                port=port,
+                timeout=urllib3.Timeout(connect=remaining, read=remaining),
+                retries=False,
+                maxsize=1,
+                ssl_context=ssl_context,
+                server_hostname=parsed.hostname,
+                deadline=deadline,
+            )
+            try:
+                response = pool.urlopen("GET", path, headers=headers, redirect=False, preload_content=False)
+                try:
+                    metadata, max_age = self._read_document(response)
+                finally:
+                    response.release_conn()
+            except (urllib3.exceptions.HTTPError, OSError) as exc:
+                last_error = exc
+                continue
+            finally:
+                pool.close()
+            return normalise_cimd_document(metadata), max_age
+        raise CIMDError(f"could not fetch client_id document: {last_error}")

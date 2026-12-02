@@ -95,9 +95,10 @@ celery = [
 # OAuth 2.1 authorization server for third-party clients
 # (stapel_auth.oauth_server, gate AUTH_OAUTH_SERVER). Pinned exactly: the
 # server overrides DOT's private _check_and_set_request_resource,
-# _save_bearer_token, _load_application and SafeMetadataFetcher._read_document
-# and imports the private _add_iss_to_redirect, so any DOT release is a
-# reviewed bump (tests/test_oauth_server_config.py::
+# _save_bearer_token and _load_application, calls the private
+# SafeMetadataFetcher._read_document, cimd._validate_client_id_url and
+# cimd._resolve_and_validate, and imports the private _add_iss_to_redirect,
+# so any DOT release is a reviewed bump (tests/test_oauth_server_config.py::
 # test_private_dot_names_still_exist). oauthlib and urllib3 floors are the
 # versions tested; DOT itself only asks oauthlib>=3.3.0, urllib3>=1.26.
 oauth-server = [
