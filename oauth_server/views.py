@@ -566,8 +566,11 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
 
     def cap_page(self):
         texts = consent.texts_for(self.request)
-        cap = str(server_config()["CONNECTION_MAX_PER_USER"])
-        context = {"message": texts.html("error.connection_cap", cap=cap), "signin_url": ""}
+        config = server_config()
+        cap = str(config["CONNECTION_MAX_PER_USER"])
+        manage_url = config["CONNECTIONS_URL"] or ""
+        key = "error.connection_cap" if manage_url else "error.connection_cap_sign_out"
+        context = {"message": texts.html(key, cap=cap), "signin_url": "", "manage_url": manage_url}
         return consent.render_page(self.request, consent.ERROR_TEMPLATE, context, texts, status=409)
 
     def current_client(self, client_id: str, redirect_uri: str):

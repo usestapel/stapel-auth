@@ -126,6 +126,8 @@ TEXTS: dict[str, str] = {
     "error.principal": "This account cannot connect applications.",
     "error.busy": "Too many requests are waiting for your answer. Answer one of them, or try again in a moment.",
     "error.connection_cap": "This account already has the most connected applications it may have ({cap}). Disconnect one before connecting another.",
+    "error.connection_cap_sign_out": "This account already has the most connected applications it may have ({cap}). To disconnect them, sign out on every device from your account's security settings, then connect again.",
+    "error.connections_link": "Manage connected applications",
     "error.client_gone": "This application is no longer allowed to connect.",
     "error.resource": "The application asked for access this service does not provide.",
     "error.reauth": "To connect this application, sign in again.",

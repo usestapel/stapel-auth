@@ -40,5 +40,7 @@
   "unit.hour.one": "{n} hour",
   "unit.hour.other": "{n} hours",
   "unit.minute.one": "{n} minute",
-  "unit.minute.other": "{n} minutes"
+  "unit.minute.other": "{n} minutes",
+  "error.connection_cap_sign_out": "This account already has the most connected applications it may have ({cap}). To disconnect them, sign out on every device from your account's security settings, then connect again.",
+  "error.connections_link": "Manage connected applications"
 }

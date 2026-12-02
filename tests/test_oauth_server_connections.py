@@ -341,6 +341,52 @@ def test_cap_per_user(server, browser, app, settings):
     assert browser.get("/authorize/", authorize_params(app, challenge=challenge)).status_code == 200
 
 
+def test_cap_page_names_a_way_out(server, browser, app, settings):
+    """At the cap the page links to the host's connections page when
+    CONNECTIONS_URL is set, and otherwise tells the user to sign out
+    everywhere (which ends every connection)."""
+    from stapel_auth.oauth_server.consent import TEXTS
+
+    _configure(settings, {**EXCHANGE_CONFIG, "CONNECTION_MAX_PER_USER": 1})
+    _connect(browser, app)
+    _, challenge = pkce_pair()
+    page = browser.get("/authorize/", authorize_params(app, challenge=challenge))
+    assert page.status_code == 409
+    body = page.content.decode()
+    assert TEXTS["error.connection_cap_sign_out"].split("(")[0] in body
+    assert "href=\"/account/connections/\"" not in body
+
+    _configure(settings, {**EXCHANGE_CONFIG, "CONNECTION_MAX_PER_USER": 1, "CONNECTIONS_URL": "/account/connections/"})
+    page = browser.get("/authorize/", authorize_params(app, challenge=challenge))
+    body = page.content.decode()
+    assert page.status_code == 409
+    assert 'href="/account/connections/"' in body
+    assert TEXTS["error.connections_link"] in body
+
+
+@pytest.mark.parametrize(
+    "value, refused",
+    [
+        (None, False),
+        ("/account/connections/", False),
+        ("https://accounts.example.com/connections", False),
+        ("http://accounts.example.com/connections", True),
+        ("//evil.example.com/x", True),
+        ("javascript:alert(1)", True),
+        ("account/connections", True),
+        ("/a\\b", True),
+        ("/a b", True),
+        (42, True),
+    ],
+)
+def test_connections_url_is_checked(settings, value, refused):
+    from stapel_auth.oauth_server.checks import mount_refusal
+
+    _configure(settings, {**EXCHANGE_CONFIG, "CONNECTIONS_URL": value})
+    found = [line for line in mount_refusal() if "CONNECTIONS_URL" in line]
+    assert bool(found) is refused, found
+
+
 def test_cap_is_checked_again_when_the_user_answers(server, browser, app, settings):
     config = {**EXCHANGE_CONFIG, "CONNECTION_MAX_PER_USER": 1}
     _configure(settings, config)

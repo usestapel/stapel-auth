@@ -119,6 +119,10 @@ CONFIG_DEFAULTS: dict = {
     # Lifetime of a delegated token minted by the exchange (stapel-core
     # clamps it again to its own ceiling). Bounds DELEGATION_LIFETIME_BOUNDS.
     "DELEGATION_LIFETIME_SECONDS": 300,
+    # Where a user lists and disconnects their connections (the page at the
+    # cap links to it): an absolute path on this site or an absolute https
+    # URL. None: the cap page tells the user to sign out everywhere.
+    "CONNECTIONS_URL": None,
 }
 
 VALIDATOR_CLASS = "stapel_auth.oauth_server.validators.StapelOAuth2Validator"
@@ -277,6 +281,7 @@ CONFIG_TYPES: dict = {
     "CONNECTION_MAX_PER_USER": ("an int (not a bool)", _is_int),
     "DELEGATION_SCOPES": ("a dict of str to str", _is_str_mapping),
     "DELEGATION_LIFETIME_SECONDS": ("an int (not a bool)", _is_int),
+    "CONNECTIONS_URL": ("None or a str", lambda v: v is None or isinstance(v, str)),
 }
 
 #: Keys holding a dotted path (or a callable) that must import (E015).
@@ -480,6 +485,27 @@ def resource_server_problems(config: dict) -> list[str]:
         for client_id, resource in servers.items()
         if not isinstance(client_id, str) or not client_id or resource not in resources
     ]
+
+
+def connections_url_problems(config: dict) -> list[str]:
+    """``CONNECTIONS_URL`` that is neither an absolute path on this site nor
+    an absolute https URL (E030); a link the cap page renders must not be a
+    script, another scheme or a scheme-relative ``//host``."""
+    from urllib.parse import urlsplit
+
+    url = resolve_config(config)["CONNECTIONS_URL"]
+    if url is None or not isinstance(url, str):
+        return []
+    if not url or any(ord(char) < 0x21 or char == "\\" for char in url):
+        return [f"CONNECTIONS_URL {url!r} is empty or holds a control character, a space or a backslash"]
+    parts = urlsplit(url)
+    if not parts.scheme and not parts.netloc:
+        if url.startswith("/") and not url.startswith("//"):
+            return []
+        return [f"CONNECTIONS_URL {url!r} is not an absolute path"]
+    if parts.scheme == "https" and parts.hostname:
+        return []
+    return [f"CONNECTIONS_URL {url!r} is not an https URL"]
 
 
 def default_scope_problems(config: dict) -> list[str]:

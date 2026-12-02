@@ -66,10 +66,12 @@
 - ``stapel_auth.E029`` — ``DEFAULT_SCOPES`` is None (every scope for a
   client that asks for none) while a configured scope is outside
   ``READ_ONLY_SCOPES``.
+- ``stapel_auth.E030`` — ``CONNECTIONS_URL`` is neither an absolute path
+  nor an absolute https URL.
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 
-E009–E018, E020, E022–E024 and E026–E029 are also verified when ``get_oauth_server_urls()`` builds the URL
+E009–E018, E020, E022–E024 and E026–E030 are also verified when ``get_oauth_server_urls()`` builds the URL
 patterns (:func:`mount_refusal`): Django runs no system checks at WSGI/ASGI
 boot, so the factory refuses to mount a server whose posture is not the
 builder's.
@@ -88,6 +90,7 @@ from .config import (
     UNBUILT_KEYS_ALLOWED,
     build_oauth2_provider_settings,
     connection_lifetime_problems,
+    connections_url_problems,
     default_scope_problems,
     delegation_problems,
     host_problems,
@@ -185,7 +188,7 @@ def settings_drift() -> list[str]:
 
 
 def posture_errors() -> list:
-    """E009–E018, E020, E022–E024 and E026–E029 for a server whose gate is on. Settings only: no URLconf."""
+    """E009–E018, E020, E022–E024 and E026–E030 for a server whose gate is on. Settings only: no URLconf."""
     if not _installed():
         return [
             checks.Error(
@@ -273,6 +276,8 @@ def posture_errors() -> list:
                 id="stapel_auth.E029",
             )
         )
+    for message in connections_url_problems(config):
+        errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E030"))
     for message in connection_lifetime_problems(config):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E027"))
     if _accepts_delegated():
