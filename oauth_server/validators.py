@@ -9,7 +9,18 @@ On top of django-oauth-toolkit's validator:
 - **Default resource**: a client that names none gets
   ``OAUTH_SERVER["DEFAULT_RESOURCE"]`` written onto the grant, once, before
   the row exists. Every later step inherits it.
-- **``http`` redirects only on loopback** (127.0.0.1, ::1, localhost).
+- **``http`` redirects only on loopback** (127.0.0.1, ::1, localhost), and
+  no redirect with an invalid port.
+- **Only the advertised grants**: ``authorization_code`` and
+  ``refresh_token``, for every client, whatever its row says; a token never
+  gets the default resource without a user.
+- **A metadata-document client dies with its allowlist entry**: a row
+  registered through CIMD is refused at every endpoint once CIMD is off or its
+  host no longer passes the registration permission classes.
+- **Interleaved refreshes are reuse**: after the presented refresh token's
+  row is locked for rotation, a token another request already rotated
+  revokes the family and answers ``invalid_grant`` (stock DOT takes it for a
+  grace-period retry and fails on the hashed token).
 - **Hook points** for later slices, called today and doing nothing by default:
   ``refuse_principal`` (token endpoint, code and refresh) and
   ``connection_alive`` (refresh).
@@ -19,11 +30,14 @@ from __future__ import annotations
 import logging
 from urllib.parse import urlsplit
 
+from django.db import router, transaction
 from django.utils.module_loading import import_string
+from oauth2_provider.models import get_access_token_model, get_refresh_token_model
 from oauth2_provider.oauth2_validators import OAuth2Validator
+from oauth2_provider.settings import oauth2_settings
 from oauthlib.oauth2.rfc6749 import errors
 
-from .config import default_resource, resolve_config
+from .config import SERVED_GRANT_TYPES, default_resource, resolve_config
 
 log = logging.getLogger(__name__)
 
@@ -36,14 +50,25 @@ def server_config() -> dict:
     return resolve_config(auth_settings.OAUTH_SERVER)
 
 
+def redirect_uri_problem(uri) -> str | None:
+    """Why *uri* may not be a redirect URI here: ``http`` only on a loopback
+    host (RFC 8252 §7.3), and a port, when present, in 1..65535."""
+    if not isinstance(uri, str) or not uri:
+        return "redirect URI is empty"
+    try:
+        parts = urlsplit(uri)
+        port = parts.port
+    except ValueError:
+        return f"redirect URI {uri!r} has an invalid port"
+    if port == 0:
+        return f"redirect URI {uri!r} has an invalid port"
+    if parts.scheme == "http" and parts.hostname not in LOOPBACK_HOSTS:
+        return f"redirect URI {uri!r} uses http on a non-loopback host"
+    return None
+
+
 def redirect_scheme_allowed(uri: str | None) -> bool:
-    """``https`` anywhere, ``http`` only on a loopback host (RFC 8252 §7.3)."""
-    if not uri:
-        return False
-    parts = urlsplit(uri)
-    if parts.scheme == "http":
-        return parts.hostname in LOOPBACK_HOSTS
-    return True
+    return redirect_uri_problem(uri) is None
 
 
 class StapelOAuth2Validator(OAuth2Validator):
@@ -59,6 +84,37 @@ class StapelOAuth2Validator(OAuth2Validator):
         # here, so the scheme rule is applied to it as well.
         uri = super().get_default_redirect_uri(client_id, request, *args, **kwargs)
         return uri if redirect_scheme_allowed(uri) else None
+
+    # ----------------------------------------------------------- clients
+
+    def cimd_client_admitted(self, client, request) -> bool:
+        """A CIMD-registered row is usable only while CIMD is on and its
+        client_id still passes the registration permission classes (the
+        host allowlist). Other rows are not affected."""
+        if client.registration_source != client.RegistrationSource.CIMD:
+            return True
+        if not oauth2_settings.CIMD_ENABLED:
+            return False
+        permissions = oauth2_settings.CIMD_REGISTRATION_PERMISSION_CLASSES or ()
+        return bool(permissions) and all(
+            permission().has_permission(request, client.client_id) for permission in permissions
+        )
+
+    def _load_application(self, client_id, request):
+        # Every client lookup (authorize, token, revoke) goes through here.
+        client = super()._load_application(client_id, request)
+        if client is not None and not self.cimd_client_admitted(client, request):
+            log.info("oauth_server: CIMD client %r refused: CIMD off or host no longer allowed", client_id)
+            request.client = None
+            return None
+        return client
+
+    # ----------------------------------------------------------- grants
+
+    def validate_grant_type(self, client_id, grant_type, client, request, *args, **kwargs):
+        if grant_type not in SERVED_GRANT_TYPES:
+            return False
+        return super().validate_grant_type(client_id, grant_type, client, request, *args, **kwargs)
 
     # ----------------------------------------------------------- resources
 
@@ -111,10 +167,38 @@ class StapelOAuth2Validator(OAuth2Validator):
         # and validates the URI shape. A grant or refresh token that carries no
         # resource leaves the client's value unchecked; the allowlist closes it.
         super()._check_and_set_request_resource(request)
-        if not request.resource:
+        if not request.resource and getattr(request, "user", None) is not None:
+            # Never for a token without a user (a machine grant): it would
+            # carry an audience no person consented to.
             fallback = self.default_resource()
             request.resource = [fallback] if fallback else []
         self.enforce_resource_allowlist(request, request.resource)
+
+    # ----------------------------------------------------------- refresh reuse
+
+    def save_bearer_token(self, token, request, *args, **kwargs):
+        AccessToken = get_access_token_model()
+        with transaction.atomic(using=router.db_for_write(AccessToken)):
+            if not self._presented_refresh_token_reused(request):
+                return self._save_bearer_token(token, request, *args, **kwargs)
+        # Outside the block: the family revocation above is committed.
+        raise errors.InvalidGrantError(description="The refresh token was already used.", request=request)
+
+    def _presented_refresh_token_reused(self, request) -> bool:
+        """Lock the presented refresh token's row; if another request rotated
+        or revoked it after this one validated it, revoke its family."""
+        RefreshToken = get_refresh_token_model()
+        presented = getattr(request, "refresh_token_instance", None)
+        if request.grant_type != "refresh_token" or not isinstance(presented, RefreshToken):
+            return False
+        locked = RefreshToken.objects.select_for_update().filter(pk=presented.pk).first()
+        if locked is not None and locked.revoked is None:
+            return False
+        family = (locked or presented).token_family
+        if family:
+            RefreshToken.revoke_family(family)
+        log.warning("oauth_server: refresh token %s used twice; family revoked", presented.pk)
+        return True
 
     # ----------------------------------------------------- hooks (later slices)
 

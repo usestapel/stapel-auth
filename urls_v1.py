@@ -323,18 +323,31 @@ def get_oauth_server_urls(enabled=None):
     django-oauth-toolkit is optional, and nothing here imports it while the
     gate is off. Its views are plain Django views, so the gate entry owns no
     ``docs/schema.json`` operation.
+
+    Building the patterns verifies the posture (Django runs no system checks
+    at WSGI/ASGI boot): ``ImproperlyConfigured`` unless AUTH_OAUTH_SERVER is
+    on and boot checks E009-E018 are clean, ``enabled=True`` included. Mount
+    it under a path without ``/api/`` (stapel_auth.E019).
     """
     GATE_REGISTRY['oauth_server'] = GateEntry('oauth_server', ('AUTH_OAUTH_SERVER',), ())
     if not _gate(enabled, 'AUTH_OAUTH_SERVER'):
         return []
     from importlib.util import find_spec
 
-    if find_spec('oauth2_provider') is None:
-        from django.core.exceptions import ImproperlyConfigured
+    from django.core.exceptions import ImproperlyConfigured
 
+    if find_spec('oauth2_provider') is None:
         raise ImproperlyConfigured(
             "AUTH_OAUTH_SERVER is on but django-oauth-toolkit is not installed: "
             "pip install 'stapel-auth[oauth-server]'"
+        )
+    from .oauth_server.checks import mount_refusal
+
+    refusal = mount_refusal()
+    if refusal:
+        raise ImproperlyConfigured(
+            "get_oauth_server_urls() refuses to mount the authorization server:\n  "
+            + "\n  ".join(refusal)
         )
     from .oauth_server.urls import urlpatterns_for_mount
 

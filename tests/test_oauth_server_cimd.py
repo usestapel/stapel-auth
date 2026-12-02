@@ -1,9 +1,11 @@
 """Client ID Metadata Documents: SSRF controls, normalisation, removal trigger.
 
 Documents are served by a real TLS server on 127.0.0.1 with a throwaway CA.
-To reach it, the transport tests replace exactly one thing: the resolution
-step (``oauth2_provider.cimd._resolve_and_validate``) answers 127.0.0.1, and
-the fetcher's TLS context trusts the throwaway CA. Everything after that —
+To reach it, the transport tests replace the resolution step
+(``oauth2_provider.cimd._resolve_and_validate`` answers 127.0.0.1), the port
+the connection pool dials (client ids carry no port, as the fetcher requires,
+so 443 is mapped to the server's ephemeral port), and the fetcher's TLS
+context trusts the throwaway CA. Everything after that —
 the connection, redirects, size cap, deadline, document validation — is the
 code under test. The private-address case keeps the real resolution step and
 fakes the DNS answer instead.
@@ -32,9 +34,16 @@ from stapel_auth.oauth_server import cimd as our_cimd  # noqa: E402
 from stapel_auth.tests import oauth_server_support as support  # noqa: E402
 from stapel_auth.tests.oauth_server_support import (  # noqa: E402
     CIMD_HOST,
+    CONFIG,
+    RESOURCE,
+    approve,
     authorize_params,
+    checksum,
+    exchange,
     pkce_pair,
     provider_settings,
+    query,
+    refresh,
 )
 
 # Fixtures shared with the other authorization server tests.
@@ -115,7 +124,8 @@ class DocumentServer:
         self.thread.start()
 
     def url(self, path):
-        return f"https://{CIMD_HOST}:{self.port}{path}"
+        # No port: the fetcher only fetches from the default https port.
+        return f"https://{CIMD_HOST}{path}"
 
     def json(self, path, document):
         body = json.dumps(document).encode()
@@ -144,6 +154,13 @@ def documents(tmp_path, monkeypatch):
     # Trust the throwaway CA, and resolve the allowlisted host to the server.
     monkeypatch.setattr(dot_cimd.ssl, "create_default_context", lambda *a, **k: real_context(cafile=str(cert_path)))
     monkeypatch.setattr(dot_cimd, "_resolve_and_validate", lambda hostname, port: ["127.0.0.1"])
+    real_pool = urllib3.HTTPSConnectionPool
+
+    def pool(*args, **kwargs):
+        assert kwargs.get("port") == 443, kwargs.get("port")
+        return real_pool(*args, **{**kwargs, "port": server.port})
+
+    monkeypatch.setattr(urllib3, "HTTPSConnectionPool", pool)
     yield server
     server.close()
 
@@ -226,16 +243,6 @@ def test_cimd_ssrf_oversize_body(oauth_server, signed_in, documents, caplog):
     assert any("maximum allowed size" in m for m in resolution_failures(caplog))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "django-oauth-toolkit 3.4.1 + urllib3 2.x: SafeMetadataFetcher passes "
-        "Timeout(total=remaining), which urllib3 applies to each socket read, not to "
-        "the whole body, so a body dripped one byte per read interval holds the "
-        "request far past CIMD_FETCH_TIMEOUT_SECONDS. When this starts passing, the "
-        "deadline holds: drop the marker."
-    ),
-)
 def test_cimd_ssrf_slow_body(oauth_server, signed_in, documents, settings, caplog):
     """A body dripped slower than the fetch deadline is abandoned near the deadline."""
     settings.OAUTH2_PROVIDER = provider_settings(CIMD_FETCH_TIMEOUT_SECONDS=1)
@@ -263,7 +270,8 @@ def test_cimd_ssrf_slow_body(oauth_server, signed_in, documents, settings, caplo
     assert response.status_code == 400
     assert registered(client_id) is None
     assert resolution_failures(caplog), "the fetch must fail, not complete"
-    assert elapsed < 3.0, f"held the request {elapsed:.1f}s against a 1s deadline"
+    # 18 bytes at 0.4 s each would take ~7 s; the wall-clock deadline is 1 s.
+    assert elapsed < 1.8, f"held the request {elapsed:.1f}s against a 1s deadline"
 
 
 def test_cimd_ssrf_host_not_allowlisted(oauth_server, signed_in, monkeypatch):
@@ -297,18 +305,63 @@ def test_fetcher_keeps_super():
     (fetcher,) = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "NormalisingMetadataFetcher"]
     assert [ast.unparse(b) for b in fetcher.bases] == ["SafeMetadataFetcher"]
     methods = {n.name: n for n in fetcher.body if isinstance(n, ast.FunctionDef)}
-    assert set(methods) == {"fetch"}, "only fetch() may be overridden"
-    calls_super = [
-        n
-        for n in ast.walk(methods["fetch"])
+    assert set(methods) == {"fetch", "_read_document"}, "only fetch() and _read_document() may be overridden"
+    for name, method in methods.items():
+        calls_super = [
+            n
+            for n in ast.walk(method)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == name
+            and isinstance(n.func.value, ast.Call)
+            and getattr(n.func.value.func, "id", None) == "super"
+        ]
+        assert len(calls_super) == 1, name
+    # Nothing in the module builds a connection, a socket or a TLS context.
+    forbidden = {
+        "HTTPSConnectionPool",
+        "HTTPConnectionPool",
+        "PoolManager",
+        "connection_from_url",
+        "create_connection",
+        "socket",
+        "create_default_context",
+        "SSLContext",
+        "urlopen",
+        "request",
+        "getaddrinfo",
+    }
+    called = {
+        (n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None))
+        for n in ast.walk(tree)
         if isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and n.func.attr == "fetch"
-        and isinstance(n.func.value, ast.Call)
-        and getattr(n.func.value.func, "id", None) == "super"
-    ]
-    assert len(calls_super) == 1
+    }
+    assert called.isdisjoint(forbidden), called & forbidden
     assert issubclass(our_cimd.NormalisingMetadataFetcher, dot_cimd.SafeMetadataFetcher)
+
+
+@pytest.mark.parametrize(
+    "client_id",
+    [
+        f"https://{CIMD_HOST}:8443/app.json",
+        f"https://{CIMD_HOST}:22/app.json",
+        f"https://{CIMD_HOST}:0/app.json",
+        f"https://user@{CIMD_HOST}/app.json",
+        f"https://{CIMD_HOST}/app.json#fragment",
+        f"https://{CIMD_HOST}",
+    ],
+)
+def test_cimd_url_shape_refused_before_socket(oauth_server, signed_in, monkeypatch, client_id):
+    """Only https on the default port, no userinfo, no fragment: refused
+    before any resolution or socket."""
+    touched = []
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: touched.append(("getaddrinfo", a)) or [])
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: touched.append(("create_connection", a)))
+    monkeypatch.setattr(urllib3, "HTTPSConnectionPool", lambda *a, **k: touched.append(("pool", a, k)))
+    response = authorize(signed_in, client_id)
+    assert response.status_code == 400
+    assert registered(client_id) is None
+    assert touched == []
 
 
 # ------------------------------------------------------------ normalisation
@@ -389,3 +442,132 @@ def test_stock_dot_still_refuses(oauth_server, signed_in, documents, settings, c
         assert response.status_code == 400, path
         assert registered(client_id) is None, path
         assert any(reason in m for m in resolution_failures(caplog)), resolution_failures(caplog)
+
+
+# ------------------------------------------------------------ redirect URIs in documents
+
+
+def test_cimd_redirect_uris_refused(oauth_server, signed_in, documents):
+    """A document with any non-loopback http redirect, or a loopback redirect
+    with an invalid port, is refused as a whole."""
+    refused = {
+        "/http-elsewhere.json": ["http://evil.example.net/cb"],
+        "/mixed.json": ["https://assistant.example.org/callback", "http://assistant.example.org/callback"],
+        "/bad-port.json": ["http://127.0.0.1:99999/callback"],
+        "/bad-port-https.json": ["https://assistant.example.org:70000/callback"],
+    }
+    for path, redirect_uris in refused.items():
+        client_id = documents.url(path)
+        documents.json(path, public_document(client_id, redirect_uris=redirect_uris))
+        _, challenge = pkce_pair()
+        response = signed_in.get(
+            "/authorize/", authorize_params(client_id, redirect_uri=redirect_uris[0], challenge=challenge)
+        )
+        assert response.status_code == 400, path
+        assert registered(client_id) is None, path
+
+    client_id = documents.url("/loopback.json")
+    documents.json(
+        "/loopback.json",
+        public_document(client_id, redirect_uris=["http://localhost/callback", "http://127.0.0.1/callback"]),
+    )
+    _, challenge = pkce_pair()
+    response = signed_in.get(
+        "/authorize/", authorize_params(client_id, redirect_uri="http://127.0.0.1:51234/callback", challenge=challenge)
+    )
+    assert response.status_code == 200
+    assert registered(client_id) is not None
+
+
+# ------------------------------------------------------------ lifecycle
+
+
+def _issue(signed_in, client, client_id):
+    verifier, challenge = pkce_pair()
+    params = authorize_params(client_id, redirect_uri=REDIRECT, challenge=challenge)
+    assert signed_in.get("/authorize/", params).status_code == 200  # registers on first sight
+    response = approve(signed_in, params)
+    code = query(response["Location"])["code"]
+    return code, verifier
+
+
+def _reconfigure(settings, **overrides):
+    config = {**CONFIG, **overrides}
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, "OAUTH_SERVER": config}
+    settings.OAUTH2_PROVIDER = provider_settings(config)
+
+
+def test_deallowlisted_host_is_dead(oauth_server, signed_in, client, documents, settings):
+    """A registered metadata-document client is refused everywhere once its
+    host leaves the allowlist, or once CIMD is off, without waiting for the
+    row's cache to expire."""
+    from django.test import Client
+
+    client_id = documents.url("/life.json")
+    documents.json("/life.json", public_document(client_id))
+    code, verifier = _issue(signed_in, client, client_id)
+    app = registered(client_id)
+    tokens = exchange(client, app, code, verifier, redirect_uri=REDIRECT).json()
+    pending, pending_verifier = _issue(signed_in, client, client_id)
+
+    def all_refused(label):
+        fetched = len(documents.requested)
+        _, challenge = pkce_pair()
+        response = signed_in.get("/authorize/", authorize_params(client_id, redirect_uri=REDIRECT, challenge=challenge))
+        assert response.status_code == 400, (label, "authorize", response.status_code)
+        response = approve(signed_in, authorize_params(client_id, redirect_uri=REDIRECT, challenge=challenge))
+        assert "code" not in query(response.get("Location", "")), (label, "consent POST")
+        response = refresh(Client(), app, tokens["refresh_token"])
+        assert response.status_code in (400, 401), (label, "refresh", response.status_code)
+        assert b"access_token" not in response.content
+        response = exchange(Client(), app, pending, pending_verifier, redirect_uri=REDIRECT)
+        assert response.status_code in (400, 401), (label, "code exchange", response.status_code)
+        response = Client().post("/revoke_token/", {"token": tokens["access_token"], "client_id": client_id})
+        assert response.status_code == 401, (label, "revoke", response.status_code)
+        assert len(documents.requested) == fetched, (label, "a refused client must not trigger a fetch")
+
+    _reconfigure(settings, CIMD_ALLOWED_HOSTS=["other.example.org"])
+    all_refused("host removed")
+    _reconfigure(settings, CIMD_ENABLED=False)
+    all_refused("CIMD off")
+
+    # The refusal is policy, not data loss: re-allowed, the family works again.
+    _reconfigure(settings)
+    response = refresh(Client(), app, tokens["refresh_token"])
+    assert response.status_code == 200, response.content
+
+
+def test_refetch_keeps_issued_bindings(oauth_server, signed_in, client, documents):
+    """A refetched document may change redirect URIs and name (DOT behaviour,
+    kept). Codes and refresh tokens issued before stay bound to what they were
+    issued for: the old redirect URI, the same application row, the resource."""
+    from django.utils import timezone
+    from oauth2_provider.models import get_access_token_model, get_application_model
+
+    Application = get_application_model()
+    moved = "https://moved.example.net/cb"
+    client_id = documents.url("/rebind.json")
+    documents.json("/rebind.json", public_document(client_id))
+    code, verifier = _issue(signed_in, client, client_id)
+    app = registered(client_id)
+    tokens = exchange(client, app, code, verifier, redirect_uri=REDIRECT).json()
+    pending, pending_verifier = _issue(signed_in, client, client_id)
+
+    documents.json("/rebind.json", public_document(client_id, redirect_uris=[moved], client_name="Renamed"))
+    Application.objects.filter(pk=app.pk).update(cimd_expires_at=timezone.now() - timezone.timedelta(seconds=1))
+    _, challenge = pkce_pair()
+    assert signed_in.get("/authorize/", authorize_params(client_id, redirect_uri=moved, challenge=challenge)).status_code == 200
+    refetched = registered(client_id)
+    assert (refetched.pk, refetched.redirect_uris, refetched.name) == (app.pk, moved, "Renamed")
+
+    # The pending code answers only to the redirect URI it was issued for.
+    response = exchange(client, refetched, pending, pending_verifier, redirect_uri=moved)
+    assert response.status_code == 400, response.content
+    response = exchange(client, refetched, pending, pending_verifier, redirect_uri=REDIRECT)
+    assert response.status_code == 200, response.content
+
+    # The refresh token stays with its row and its resource.
+    response = refresh(client, refetched, tokens["refresh_token"])
+    assert response.status_code == 200, response.content
+    row = get_access_token_model().objects.get(token_checksum=checksum(response.json()["access_token"]))
+    assert (row.application_id, row.resource) == (app.pk, [RESOURCE])

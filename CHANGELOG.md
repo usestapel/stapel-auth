@@ -8,7 +8,9 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
 
 ### Added — OAuth 2.1 authorization server (`stapel_auth.oauth_server`)
 
-- New extra `oauth-server` (`django-oauth-toolkit>=3.4.1,<3.5`, also in `all`)
+- New extra `oauth-server` (`django-oauth-toolkit==3.4.1`, `oauthlib>=4.0.1`,
+  `urllib3>=2.8.0`, also in `all`; DOT is pinned exactly because private DOT
+  names are overridden)
   and gate `AUTH_OAUTH_SERVER` (off). `get_oauth_server_urls()` mounts
   `authorize/`, `token/`, `revoke_token/`, `introspect/` and
   `/.well-known/oauth-authorization-server` in the `oauth2_provider`
@@ -34,12 +36,34 @@ django-oauth-toolkit's own migrations (app `oauth2_provider`). Inert unless
   settings drift from the builder, issuer, empty CIMD allowlist, resources,
   scopes, principal policy).
 
-### Known gap
+### Security review fixes (same unreleased slice)
 
-- django-oauth-toolkit 3.4.1's CIMD fetch deadline does not bound a body
-  that arrives slowly (urllib3 applies it per read).
-  `tests/test_oauth_server_cimd.py::test_cimd_ssrf_slow_body` is a strict
-  xfail that flips when it holds.
+- The URL factory verifies the posture when it builds the patterns:
+  `ImproperlyConfigured` unless `AUTH_OAUTH_SERVER` is on and `E009`–`E018`
+  are clean, `enabled=True` included (Django runs no checks at WSGI boot).
+- The builder emits the whole `OAUTH2_PROVIDER` it wants (code lifetime 60 s,
+  scopes backend, oauthlib server and backend classes, `EXTRA_SERVER_KWARGS`,
+  CIMD caps); `E010` also reports every `OAUTH2_PROVIDER` key the builder did
+  not emit. New `E016` (CIMD hosts are exact hostnames), `E017` (access token
+  60 s..24 h, refresh idle 1 h..90 d), `E018` (`RESOURCE_SERVERS` within
+  `RESOURCES`), `E019` (mounted under `/api/`), `W016` (`oauth2_provider`
+  logger at DEBUG).
+- Two interleaved refreshes of one token: the loser gets `invalid_grant` and
+  the family is revoked (was a 500 and a silent double use).
+- Introspection is our own view: POST only, callers limited to the new
+  `OAUTH_SERVER["RESOURCE_SERVERS"]` confidential clients, `active` only for
+  the caller's own resource.
+- The token endpoint serves only `authorization_code` and `refresh_token`;
+  anything else is 400 `unsupported_grant_type` (a `client_credentials` row
+  got a resource-bound token; the device-code branch was a 500).
+- CIMD: the fetch deadline is wall-clock over the body (a dripped body held a
+  worker for hours); client_id URLs with an explicit non-443 port, userinfo or
+  a fragment are refused before DNS; documents with an `http` redirect off
+  loopback or an invalid port are refused; a registered client is refused
+  once CIMD is off or its host leaves the allowlist.
+- The authorize view never answers a GET with a code (`skip_authorization`
+  rows, `approval_prompt=auto`); it refuses a path containing `/api/`.
+- Redirect URIs with an invalid port are refused at authorize.
 
 ## [0.54.1] — 2026-11-20
 

@@ -30,6 +30,7 @@ compares the effective ``oauth2_settings`` with this builder's output at boot.
 """
 from __future__ import annotations
 
+import re
 from urllib.parse import urlsplit
 
 #: Keys of ``STAPEL_AUTH["OAUTH_SERVER"]`` and their defaults.
@@ -48,17 +49,25 @@ CONFIG_DEFAULTS: dict = {
     "DEFAULT_RESOURCE": None,
     # Client ID Metadata Documents (clients identified by an https URL).
     "CIMD_ENABLED": True,
-    # Hosts whose documents may be fetched, Django ALLOWED_HOSTS syntax.
-    # Empty with CIMD on is a boot error (stapel_auth.E012).
+    # Hosts whose documents may be fetched: exact hostnames only, no "*",
+    # no ".suffix" pattern, no port (stapel_auth.E016). Empty with CIMD on is
+    # a boot error (stapel_auth.E012).
     "CIMD_ALLOWED_HOSTS": [],
     # Scope name -> description shown on the consent page.
     "SCOPES": {"read": "Read your data"},
     # Scopes granted when the client asks for none. None = all of SCOPES.
     "DEFAULT_SCOPES": None,
+    # Bounded to ACCESS_TOKEN_LIFETIME_BOUNDS (stapel_auth.E017).
     "ACCESS_TOKEN_LIFETIME_SECONDS": 3600,
     # Idle lifetime: DOT counts it from the expiry of the access token the
-    # refresh token belongs to, so every refresh moves it.
+    # refresh token belongs to, so every refresh moves it. Bounded to
+    # REFRESH_TOKEN_IDLE_BOUNDS (stapel_auth.E017).
     "REFRESH_TOKEN_IDLE_SECONDS": 30 * 24 * 3600,
+    # Confidential client_id -> the resource URI (one of RESOURCES) it serves.
+    # Only these clients may call the introspection endpoint, and they see a
+    # token as active only when its audience holds their resource. Empty:
+    # introspection answers 401 to everyone.
+    "RESOURCE_SERVERS": {},
     # Dotted path to ``policy(user) -> reason | None``; a reason refuses the
     # user at the token endpoint. None = nobody is refused here.
     "PRINCIPAL_POLICY": None,
@@ -73,6 +82,18 @@ CIMD_PERMISSION = "oauth2_provider.cimd.HostAllowlistCIMDPermission"
 #: (``oauth2_provider/views/introspect.py``: ``required_scopes``), so a public
 #: client must never be able to ask for it.
 RESERVED_SCOPES = frozenset({"introspection"})
+
+#: Inclusive bounds in seconds (stapel_auth.E017).
+ACCESS_TOKEN_LIFETIME_BOUNDS = (60, 24 * 3600)
+REFRESH_TOKEN_IDLE_BOUNDS = (3600, 90 * 24 * 3600)
+
+#: The only grants the token endpoint serves, for every client.
+SERVED_GRANT_TYPES = frozenset({"authorization_code", "refresh_token"})
+
+#: OAUTH2_PROVIDER keys E010 accepts although the builder does not emit them.
+#: ALWAYS_RELOAD_OAUTHLIB_CORE only rebuilds DOT's oauthlib server per request
+#: (test isolation); it changes no behaviour.
+UNBUILT_KEYS_ALLOWED = frozenset({"ALWAYS_RELOAD_OAUTHLIB_CORE"})
 
 #: Builder-fixed ``OAUTH2_PROVIDER`` keys. Not configurable on purpose.
 FIXED: dict = {
@@ -117,6 +138,24 @@ FIXED: dict = {
         "client_secret_basic",
         "client_secret_post",
     ],
+    # Pinned rather than left to DOT's defaults, so E010 sees any change.
+    "AUTHORIZATION_CODE_EXPIRE_SECONDS": 60,
+    "SCOPES_BACKEND_CLASS": "oauth2_provider.scopes.SettingsScopes",
+    "OAUTH2_SERVER_CLASS": "oauthlib.oauth2.Server",
+    "OAUTH2_BACKEND_CLASS": "oauth2_provider.oauth2_backends.OAuthLibCore",
+    "EXTRA_SERVER_KWARGS": {},
+    "ACCESS_TOKEN_GENERATOR": None,
+    "REFRESH_TOKEN_GENERATOR": None,
+    "ERROR_RESPONSE_WITH_SCOPES": False,
+    "ALLOWED_SCHEMES": ["https"],
+    # Metadata-document fetches run pre-auth: hard caps. The fetcher turns
+    # the timeout into a wall-clock deadline on the whole fetch.
+    "CIMD_FETCH_TIMEOUT_SECONDS": 5,
+    "CIMD_MAX_DOCUMENT_SIZE": 16 * 1024,
+    "CIMD_MAX_CONCURRENT_FETCHES": 10,
+    "CIMD_FAILURE_BACKOFF_SECONDS": 60,
+    "CIMD_METADATA_MIN_AGE_SECONDS": 300,
+    "CIMD_METADATA_MAX_AGE_SECONDS": 86400,
 }
 
 #: Keys the builder derives from the host's config.
@@ -129,6 +168,14 @@ DERIVED_KEYS = (
     "ACCESS_TOKEN_EXPIRE_SECONDS",
     "REFRESH_TOKEN_EXPIRE_SECONDS",
 )
+
+
+def _copy(value):
+    if isinstance(value, list):
+        return list(value)
+    if isinstance(value, dict):
+        return dict(value)
+    return value
 
 
 def resolve_config(config: dict | None) -> dict:
@@ -157,7 +204,7 @@ def build_oauth2_provider_settings(config: dict | None) -> dict:
     scopes = dict(resolved["SCOPES"] or {})
     default_scopes = resolved["DEFAULT_SCOPES"]
     built = {
-        **{key: (list(value) if isinstance(value, list) else value) for key, value in FIXED.items()},
+        **{key: _copy(value) for key, value in FIXED.items()},
         "OIDC_ISS_ENDPOINT": resolved["ISSUER"],
         "CIMD_ENABLED": bool(resolved["CIMD_ENABLED"]),
         "CIMD_ALLOWED_HOSTS": list(resolved["CIMD_ALLOWED_HOSTS"] or []),
@@ -231,3 +278,73 @@ def scope_problems(config: dict) -> list[str]:
         if unknown:
             problems.append(f"DEFAULT_SCOPES names scopes not in SCOPES: {unknown}")
     return problems
+
+
+_HOSTNAME = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def host_problems(config: dict) -> list[str]:
+    """CIMD_ALLOWED_HOSTS entries that are not one exact hostname.
+
+    DOT reads the list with Django's ALLOWED_HOSTS matcher, where ``"*"``
+    matches everything and ``".com"`` every host under a public suffix.
+    """
+    hosts = resolve_config(config)["CIMD_ALLOWED_HOSTS"]
+    if not isinstance(hosts, (list, tuple)):
+        return ["CIMD_ALLOWED_HOSTS must be a list of hostnames"]
+    return [
+        f"CIMD_ALLOWED_HOSTS entry {host!r} is not one exact hostname "
+        "(no '*', no leading '.', no port, at least two labels)"
+        for host in hosts
+        if not isinstance(host, str) or not _HOSTNAME.match(host)
+    ]
+
+
+def lifetime_problems(config: dict) -> list[str]:
+    resolved = resolve_config(config)
+    problems = []
+    for key, (low, high) in (
+        ("ACCESS_TOKEN_LIFETIME_SECONDS", ACCESS_TOKEN_LIFETIME_BOUNDS),
+        ("REFRESH_TOKEN_IDLE_SECONDS", REFRESH_TOKEN_IDLE_BOUNDS),
+    ):
+        value = resolved[key]
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            problems.append(f"{key}={value!r} is outside {low}..{high} seconds")
+    return problems
+
+
+def resource_server_problems(config: dict) -> list[str]:
+    resolved = resolve_config(config)
+    servers = resolved["RESOURCE_SERVERS"]
+    if not isinstance(servers, dict):
+        return ["RESOURCE_SERVERS must map a confidential client_id to one of RESOURCES"]
+    resources = resolved["RESOURCES"] if isinstance(resolved["RESOURCES"], (list, tuple)) else []
+    return [
+        f"RESOURCE_SERVERS[{client_id!r}] = {resource!r} is not one of RESOURCES"
+        for client_id, resource in servers.items()
+        if not isinstance(client_id, str) or not client_id or resource not in resources
+    ]
+
+
+def cimd_client_id_problem(client_id: str) -> str | None:
+    """Why this server will not fetch *client_id*, before any DNS or socket.
+
+    On top of DOT's own URL checks: the default https port only (an explicit
+    other port would let any allowlisted host's other services be probed).
+    """
+    try:
+        parts = urlsplit(client_id)
+        port = parts.port
+    except ValueError:
+        return "client_id URL has an invalid port"
+    if parts.scheme != "https":
+        return "client_id URL must use https"
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return "client_id URL must not carry userinfo"
+    if parts.fragment or "#" in client_id:
+        return "client_id URL must not carry a fragment"
+    if port is not None and port != 443:
+        return "client_id URL must use the default https port"
+    if ":" in parts.netloc.rsplit("]", 1)[-1] and port is None:
+        return "client_id URL has an empty port"
+    return None

@@ -8,7 +8,7 @@ from __future__ import annotations
 from django.urls import include, path
 from oauth2_provider import views as dot_views
 
-from .views import AuthorizationView, ServerMetadataView
+from .views import AuthorizationView, IntrospectionView, ServerMetadataView, TokenView
 
 #: DOT reverses its endpoint names inside this namespace when it builds the
 #: metadata document, so the namespace is fixed.
@@ -18,9 +18,9 @@ NAMESPACE = "oauth2_provider"
 def oauth_server_patterns() -> list:
     return [
         path("authorize/", AuthorizationView.as_view(), name="authorize"),
-        path("token/", dot_views.TokenView.as_view(), name="token"),
+        path("token/", TokenView.as_view(), name="token"),
         path("revoke_token/", dot_views.RevokeTokenView.as_view(), name="revoke-token"),
-        path("introspect/", dot_views.IntrospectTokenView.as_view(), name="introspect"),
+        path("introspect/", IntrospectionView.as_view(), name="introspect"),
         # RFC 8414 §3: for an issuer with no path the document lives at the
         # origin root, so mount this factory at the root (or route
         # /.well-known/oauth-authorization-server to it at the edge).

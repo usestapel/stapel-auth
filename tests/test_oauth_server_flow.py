@@ -30,6 +30,9 @@ from stapel_auth.tests.oauth_server_support import (  # noqa: E402
     make_application,
     obtain_code,
     pkce_pair,
+    RESOURCE_SERVER_ID,
+    basic,
+    checksum,
     query,
     refresh,
 )
@@ -296,26 +299,41 @@ def test_tokens_not_in_plaintext(oauth_server, signed_in, client):
     issued = [first["access_token"], first["refresh_token"], second["access_token"], second["refresh_token"]]
     assert all(issued)
 
-    tables = ["oauth2_provider_accesstoken", "oauth2_provider_refreshtoken", "oauth2_provider_grant", "oauth2_provider_idtoken"]
-    rows_seen = 0
+    # Authorization codes are NOT in this proof: DOT stores a pending code in
+    # plaintext for its <= 60 s life (MODULE.md). Pinned below, so a DOT
+    # release that hashes codes shows up here.
+    tables = ["oauth2_provider_accesstoken", "oauth2_provider_refreshtoken", "oauth2_provider_idtoken"]
+    rows_seen = {}
     with connection.cursor() as cursor:
         for table in tables:
             cursor.execute(f"SELECT * FROM {table}")  # noqa: S608 - fixed table names
-            for row in cursor.fetchall():
-                rows_seen += 1
+            rows = cursor.fetchall()
+            rows_seen[table] = len(rows)
+            for row in rows:
                 for cell in row:
                     text = str(cell)
                     for token in issued:
                         assert token not in text, f"{table} stores an issued token in plaintext"
-    # The tables were not empty: the live access token, both refresh tokens
-    # (the first one revoked by the rotation) and nothing else.
-    assert rows_seen == 3
+    # The scanned tables were not empty: the live access token, both refresh
+    # tokens (the first one revoked by the rotation).
+    assert rows_seen == {
+        "oauth2_provider_accesstoken": 1,
+        "oauth2_provider_refreshtoken": 2,
+        "oauth2_provider_idtoken": 0,
+    }
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT COUNT(*) FROM oauth2_provider_accesstoken WHERE token_checksum = %s",
             [hashlib.sha256(second["access_token"].encode()).hexdigest()],
         )
         assert cursor.fetchone()[0] == 1
+
+    # The documented limitation: a pending code is the plaintext row, and it
+    # is gone once exchanged.
+    code, verifier = obtain_code(signed_in, app)
+    assert _grant_model().objects.filter(code=code).count() == 1
+    assert exchange(client, app, code, verifier).status_code == 200
+    assert _grant_model().objects.count() == 0
 
 
 # --------------------------------------------------------------- authorize view
@@ -333,13 +351,30 @@ def test_unauthenticated_authorize_redirects_to_login_url(oauth_server, client, 
     assert "code_challenge=" in query(location)["next"]
 
 
-def test_client_cannot_skip_consent_with_approval_prompt(oauth_server, signed_in):
+def test_no_silent_approval(oauth_server, signed_in, client):
+    """GET /authorize/ never answers with a code: consent is an explicit POST."""
     app = make_application()
     full_flow(signed_in, app)  # the user now holds a live token for this client
     _, challenge = pkce_pair()
+
+    # A client asking for approval_prompt=auto.
     params = {**authorize_params(app, challenge=challenge), "approval_prompt": "auto"}
     response = signed_in.get("/authorize/", params)
     assert response.status_code == 200, "consent must render, not redirect with a code"
+
+    # A row flagged skip_authorization (stock DOT: GET -> 302 with a code).
+    trusted = make_application(client_id="skip-authorization-client", skip_authorization=True)
+    params = authorize_params(trusted, challenge=challenge)
+    response = signed_in.get("/authorize/", params)
+    assert response.status_code == 200, (response.status_code, response.get("Location"))
+    assert "code" not in query(response.get("Location", ""))
+    # ... and with a live token for that client, and approval_prompt=auto.
+    full_flow(signed_in, trusted)
+    response = signed_in.get("/authorize/", {**params, "approval_prompt": "auto"})
+    assert response.status_code == 200, (response.status_code, response.get("Location"))
+    # Consent still works by POST.
+    response = approve(signed_in, params)
+    assert "code" in query(response["Location"])
 
 
 # --------------------------------------------------------------- hook points
@@ -401,3 +436,388 @@ def test_connection_hook_refuses_refresh(oauth_server, signed_in, client, monkey
     response = refresh(client, app, tokens["refresh_token"])
     assert response.status_code == 400
     assert body(response)["error"] == "invalid_grant"
+
+
+# --------------------------------------------------------------- refresh race
+
+
+def test_interleaved_double_refresh_is_reuse(oauth_server, signed_in, client, monkeypatch):
+    """Two refreshes with one token, interleaved the way two workers interleave
+    under READ COMMITTED: B passes validation, A rotates and commits, then B
+    reaches the token-saving step. B is a reuse: 400 invalid_grant, and the
+    whole family (A's fresh pair included) dies."""
+    from django.test import Client
+    from oauth2_provider.models import get_access_token_model
+
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    app = make_application()
+    first = full_flow(signed_in, app)
+    original = StapelOAuth2Validator.validate_refresh_token
+    state = {"nested": False, "a": None}
+
+    def interleaved(self, refresh_token, client_, request, *args, **kwargs):
+        ok = original(self, refresh_token, client_, request, *args, **kwargs)
+        if not state["nested"]:
+            state["nested"] = True
+            state["a"] = refresh(Client(), app, first["refresh_token"])  # request A, start to finish
+        return ok
+
+    monkeypatch.setattr(StapelOAuth2Validator, "validate_refresh_token", interleaved)
+    b = refresh(client, app, first["refresh_token"])
+    monkeypatch.setattr(StapelOAuth2Validator, "validate_refresh_token", original)
+
+    a = state["a"]
+    assert a.status_code == 200, a.content
+    assert b.status_code == 400, (b.status_code, b.content)
+    assert body(b)["error"] == "invalid_grant"
+    winner = a.json()
+    assert refresh(Client(), app, winner["refresh_token"]).status_code == 400
+    assert not get_access_token_model().objects.filter(token_checksum=checksum(winner["access_token"])).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_double_refresh_on_postgres(oauth_server, user, monkeypatch):
+    """The same race with two real threads and real row locks (PostgreSQL only;
+    SQLite in memory gives every connection its own database)."""
+    import threading
+
+    from django.db import connection as default_connection
+    from django.test import Client
+
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    if default_connection.vendor != "postgresql":
+        pytest.skip("needs STAPEL_TEST_DATABASE_URL pointing at PostgreSQL")
+
+    owner = Client()
+    owner.force_login(user)
+    app = make_application()
+    first = full_flow(owner, app)
+
+    barrier = threading.Barrier(2, timeout=20)
+    original = StapelOAuth2Validator.validate_refresh_token
+
+    def both_validated(self, *args, **kwargs):
+        ok = original(self, *args, **kwargs)
+        barrier.wait()  # both requests validated before either saves
+        return ok
+
+    monkeypatch.setattr(StapelOAuth2Validator, "validate_refresh_token", both_validated)
+    results, errors = [], []
+
+    def worker():
+        from django.db import connection as thread_connection
+
+        try:
+            results.append(refresh(Client(), app, first["refresh_token"]))
+        except Exception as exc:  # noqa: BLE001 - a 500 in production
+            errors.append(repr(exc))
+        finally:
+            thread_connection.close()
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    monkeypatch.setattr(StapelOAuth2Validator, "validate_refresh_token", original)
+
+    assert errors == []
+    statuses = sorted(r.status_code for r in results)
+    assert statuses == [200, 400], [(r.status_code, r.content) for r in results]
+    loser = next(r for r in results if r.status_code == 400)
+    assert body(loser)["error"] == "invalid_grant"
+    winner = next(r for r in results if r.status_code == 200).json()
+    assert refresh(Client(), app, winner["refresh_token"]).status_code == 400
+
+
+# --------------------------------------------------------------- introspection
+
+
+def test_introspection_caller_allowlist(oauth_server, signed_in, client, settings):
+    from datetime import timedelta
+
+    from django.test import Client
+    from django.utils import timezone
+    from oauth2_provider.models import get_access_token_model
+
+    AccessToken = get_access_token_model()
+    rs_secret = "resource-server-secret-0123456789"
+    make_application(client_id=RESOURCE_SERVER_ID, confidential=True, secret=rs_secret, redirect_uris=())
+    make_application(client_id="other-confidential", confidential=True, secret="other-secret-0123456789")
+    make_application(client_id="public-empty-secret", secret="")
+    app = make_application()
+
+    tokens = full_flow(signed_in, app)  # bound to RESOURCE (the default)
+    elsewhere = full_flow(signed_in, app, resource=SECOND_RESOURCE)
+    rs = basic(RESOURCE_SERVER_ID, rs_secret)
+
+    def introspect(token, **extra):
+        return Client().post("/introspect/", {"token": token, **extra.pop("data", {})}, **extra)
+
+    def inactive(response):
+        return response.status_code in (401, 403) or response.json() == {"active": False}
+
+    # Right caller, right audience.
+    response = introspect(tokens["access_token"], HTTP_AUTHORIZATION=rs)
+    assert response.status_code == 200, response.content
+    data = response.json()
+    assert data["active"] is True
+    assert RESOURCE in data["aud"]
+    assert data["client_id"] == app.client_id
+    # The same credentials in the body.
+    response = introspect(
+        tokens["access_token"], data={"client_id": RESOURCE_SERVER_ID, "client_secret": rs_secret}
+    )
+    assert response.json()["active"] is True
+
+    # Right caller, token bound to another resource.
+    response = introspect(elsewhere["access_token"], HTTP_AUTHORIZATION=rs)
+    assert response.status_code == 200
+    assert response.json() == {"active": False}
+
+    # Callers that are not the listed resource server.
+    refused = {
+        "other confidential app": introspect(
+            tokens["access_token"], HTTP_AUTHORIZATION=basic("other-confidential", "other-secret-0123456789")
+        ),
+        "empty-secret public app, client_id only": introspect(
+            tokens["access_token"], data={"client_id": "public-empty-secret"}
+        ),
+        "empty-secret public app, empty secret": introspect(
+            tokens["access_token"], HTTP_AUTHORIZATION=basic("public-empty-secret", "")
+        ),
+        "bearer caller": introspect(tokens["access_token"], HTTP_AUTHORIZATION="Bearer " + tokens["access_token"]),
+        "wrong secret": introspect(tokens["access_token"], HTTP_AUTHORIZATION=basic(RESOURCE_SERVER_ID, "nope")),
+        "no credentials": introspect(tokens["access_token"]),
+    }
+    for label, response in refused.items():
+        assert response.status_code in (401, 403), (label, response.status_code, response.content)
+        assert b'"active": true' not in response.content, label
+
+    # GET is not served, credentials or not.
+    response = Client().get("/introspect/", {"token": tokens["access_token"]}, HTTP_AUTHORIZATION=rs)
+    assert response.status_code == 405
+    assert b"active" not in response.content
+
+    # Refresh tokens, garbage, expired and revoked tokens are inactive.
+    assert introspect(tokens["refresh_token"], HTTP_AUTHORIZATION=rs).json() == {"active": False}
+    assert introspect("not-a-token", HTTP_AUTHORIZATION=rs).json() == {"active": False}
+    AccessToken.objects.filter(token_checksum=checksum(tokens["access_token"])).update(
+        expires=timezone.now() - timedelta(seconds=1)
+    )
+    assert introspect(tokens["access_token"], HTTP_AUTHORIZATION=rs).json() == {"active": False}
+    fresh = full_flow(signed_in, app)
+    assert Client().post("/revoke_token/", {"token": fresh["access_token"], "client_id": app.client_id}).status_code == 200
+    assert introspect(fresh["access_token"], HTTP_AUTHORIZATION=rs).json() == {"active": False}
+
+    # No resource servers configured: nobody may introspect.
+    live = full_flow(signed_in, app)
+    settings.STAPEL_AUTH = {
+        **settings.STAPEL_AUTH,
+        "OAUTH_SERVER": {**settings.STAPEL_AUTH["OAUTH_SERVER"], "RESOURCE_SERVERS": {}},
+    }
+    response = introspect(live["access_token"], HTTP_AUTHORIZATION=rs)
+    assert inactive(response) and response.status_code in (401, 403)
+
+
+# --------------------------------------------------------------- grants
+
+
+def test_token_endpoint_only_serves_advertised_grants(oauth_server, signed_in, client, user):
+    from django.test import Client
+    from oauth2_provider.models import get_access_token_model, get_application_model
+
+    Application = get_application_model()
+    make_application(
+        client_id="machine",
+        confidential=True,
+        secret="machine-secret-0123456789",
+        grant_type=Application.GRANT_CLIENT_CREDENTIALS,
+        redirect_uris=(),
+    )
+    make_application(
+        client_id="password-app",
+        confidential=True,
+        secret="password-secret-0123456789",
+        grant_type=Application.GRANT_PASSWORD,
+        redirect_uris=(),
+    )
+    make_application(client_id="device-app", grant_type=Application.GRANT_DEVICE_CODE, redirect_uris=())
+    machine = basic("machine", "machine-secret-0123456789")
+    before = get_access_token_model().objects.count()
+
+    cases = {
+        "client_credentials": ({"grant_type": "client_credentials"}, machine),
+        "password": (
+            {"grant_type": "password", "username": user.get_username(), "password": "whatever"},
+            basic("password-app", "password-secret-0123456789"),
+        ),
+        "device_code without device_code": (
+            {"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "client_id": "device-app"},
+            None,
+        ),
+        "device_code with device_code": (
+            {
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "client_id": "device-app",
+                "device_code": "bogus",
+            },
+            None,
+        ),
+        "jwt-bearer": (
+            {"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": "a.b.c"},
+            machine,
+        ),
+        "garbage": ({"grant_type": "garbage"}, machine),
+        "missing grant_type": ({"client_id": "machine"}, machine),
+    }
+    for label, (data, authorization) in cases.items():
+        extra = {"HTTP_AUTHORIZATION": authorization} if authorization else {}
+        response = Client().post("/token/", data, **extra)
+        assert response.status_code == 400, (label, response.status_code, response.content)
+        assert body(response)["error"] == "unsupported_grant_type", (label, response.content)
+    assert get_access_token_model().objects.count() == before
+
+
+# --------------------------------------------------------------- coverage
+
+
+def test_code_bound_to_client_and_redirect(oauth_server, signed_in, client):
+    app = make_application()
+    other = make_application(client_id="other-public-client")
+    code, verifier = obtain_code(signed_in, app)
+
+    response = exchange(client, other, code, verifier)
+    assert response.status_code == 400
+    assert body(response)["error"] == "invalid_grant"
+    response = exchange(client, app, code, verifier, redirect_uri="https://app.example.org/other")
+    assert response.status_code == 400
+    assert _grant_model().objects.count() == 1
+    assert exchange(client, app, code, verifier).status_code == 200
+
+
+def test_revocation_scoped_to_client(oauth_server, signed_in, client):
+    from django.test import Client
+    from oauth2_provider.models import get_access_token_model, get_refresh_token_model
+
+    app = make_application()
+    other = make_application(client_id="other-public-client")
+    tokens = full_flow(signed_in, app)
+    for token in (tokens["access_token"], tokens["refresh_token"]):
+        Client().post("/revoke_token/", {"token": token, "client_id": other.client_id})
+    assert get_access_token_model().objects.filter(token_checksum=checksum(tokens["access_token"])).exists()
+    assert get_refresh_token_model().objects.get(token_checksum=checksum(tokens["refresh_token"])).revoked is None
+    assert refresh(client, app, tokens["refresh_token"]).status_code == 200
+
+
+def test_consent_post_requires_csrf(oauth_server, user):
+    from django.test import Client
+
+    app = make_application()
+    browser = Client(enforce_csrf_checks=True)
+    browser.force_login(user)
+    _, challenge = pkce_pair()
+    params = authorize_params(app, challenge=challenge)
+    assert browser.get("/authorize/", params).status_code == 200
+    response = browser.post("/authorize/", {**params, "allow": "Authorize"})
+    assert response.status_code == 403
+    assert _grant_model().objects.count() == 0
+
+
+def test_iss_on_prompt_none_redirect(oauth_server, client):
+    app = make_application()
+    _, challenge = pkce_pair()
+    response = client.get("/authorize/", {**authorize_params(app, challenge=challenge), "prompt": "none"})
+    assert response.status_code == 302
+    answer = query(response["Location"])
+    assert answer["error"] == "login_required"
+    assert answer["iss"] == ISSUER
+
+
+def test_resource_allowlist_cases(oauth_server, signed_in, client):
+    app = make_application()
+    Grant = _grant_model()
+
+    def code_for(resource):
+        _, challenge = pkce_pair()
+        return approve(signed_in, authorize_params(app, challenge=challenge, resource=resource))
+
+    # Two allowed resources, space-joined (the consent form's encoding).
+    response = code_for(f"{RESOURCE} {SECOND_RESOURCE}")
+    assert "code" in query(response["Location"])
+    assert Grant.objects.get(code=query(response["Location"])["code"]).resource == [RESOURCE, SECOND_RESOURCE]
+    Grant.objects.all().delete()
+
+    for resource in (
+        f"{RESOURCE} {FOREIGN_RESOURCE}",
+        RESOURCE + "/",
+        "https://MCP.example.com/mcp",
+        "https://mcp.example.com:443/mcp",
+        RESOURCE + "?x=1",
+        "https://mcp.example.com/./mcp",
+    ):
+        response = code_for(resource)
+        answer = query(response["Location"])
+        assert answer.get("error") == "invalid_target", (resource, answer)
+        assert "code" not in answer
+    assert Grant.objects.count() == 0
+
+    # The two-resource grant narrows to one at the token step.
+    _, challenge = pkce_pair()
+    verifier, challenge = pkce_pair()
+    response = approve(signed_in, authorize_params(app, challenge=challenge, resource=f"{RESOURCE} {SECOND_RESOURCE}"))
+    code = query(response["Location"])["code"]
+    response = exchange(client, app, code, verifier, resource=SECOND_RESOURCE)
+    assert response.status_code == 200, response.content
+
+
+def test_redirect_matching_cases(oauth_server, signed_in):
+    app = make_application()
+    loopback = make_application(client_id="loopback-client", redirect_uris=("http://127.0.0.1/callback",))
+    v6 = make_application(client_id="v6-loopback-client", redirect_uris=("http://[::1]/callback",))
+    _, challenge = pkce_pair()
+
+    def status(application, uri):
+        return signed_in.get("/authorize/", authorize_params(application, redirect_uri=uri, challenge=challenge))
+
+    for bad in (
+        APP_REDIRECT + "#frag",
+        "https://app.example.org:8443/callback",
+        "https://app.example.org./callback",
+        "https://аpp.example.org/callback",  # Cyrillic a
+        "https://xn--pp-8cd.example.org/callback",
+        APP_REDIRECT + "/",
+    ):
+        _refused_without_redirect(status(app, bad), bad)
+
+    assert status(loopback, "http://127.0.0.1:51234/callback").status_code == 200
+    _refused_without_redirect(status(loopback, "http://[::1]:51234/callback"), "http://[::1]:51234/callback")
+    _refused_without_redirect(status(loopback, "http://127.0.0.1:99999/callback"), "http://127.0.0.1:99999/callback")
+    assert status(v6, "http://[::1]:51234/callback").status_code == 200
+    _refused_without_redirect(status(v6, "http://127.0.0.1:51234/callback"), "http://127.0.0.1:51234/callback")
+
+
+def test_api_mount_is_refused(oauth_server, user, settings):
+    """Mounted under a path containing /api/, stapel-core's
+    CsrfExemptAPIMiddleware strips the CSRF cookie and exempts some cookie
+    requests from CSRF: the consent POST would issue a code without a token."""
+    from django.core.exceptions import ImproperlyConfigured
+    from django.test import Client
+    from stapel_core.django.jwt.provider import jwt_provider
+    from stapel_core.django.jwt.utils import jwt_cookie_names
+
+    from stapel_auth.oauth_server.checks import check_oauth_server
+
+    settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_api_urls"
+    app = make_application()
+    _, challenge = pkce_pair()
+    data = {**authorize_params(app, challenge=challenge), "allow": "Authorize"}
+    access, _ = jwt_provider.create_tokens(user)
+    browser = Client(enforce_csrf_checks=True)
+    browser.cookies[jwt_cookie_names()[0]] = access
+    with pytest.raises(ImproperlyConfigured, match="/api/"):
+        browser.post("/auth/api/o/authorize/", data, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+    assert _grant_model().objects.count() == 0
+    assert "stapel_auth.E019" in {m.id for m in check_oauth_server()}

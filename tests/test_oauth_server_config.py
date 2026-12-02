@@ -111,26 +111,203 @@ def test_checks_clean_on_a_built_config(settings):
     assert _run_check() == []
 
 
+try:
+    from oauth2_provider.scopes import SettingsScopes
+except ImportError:  # the extra is absent; the tests that use it skip
+    SettingsScopes = object
+
+
+class AnyScopes(SettingsScopes):
+    """A scopes backend a host might slip in: grants whatever is asked."""
+
+
+def _without(built, key):
+    return {k: v for k, v in built.items() if k != key}
+
+
+#: name -> (config overrides, OAUTH2_PROVIDER mutator, check id, text the message names)
+DRIFT_CASES = {
+    "fixed key flipped": ({}, lambda b: {**b, "PKCE_REQUIRED": False}, "stapel_auth.E010", "PKCE_REQUIRED"),
+    "misspelt key": (
+        {},
+        lambda b: {**_without(b, "REFRESH_TOKEN_REUSE_PROTECTION"), "REFRESH_TOKEN_REUSE_PROTECTON": True},
+        "stapel_auth.E010",
+        "REFRESH_TOKEN_REUSE_PROTECTION",
+    ),
+    "unbuilt": ({}, lambda b: {}, "stapel_auth.E010", "COMPLIANT_BCP_RFC9700_PKCE_METHOD"),
+    # Keys the builder did not emit at c35f8b8: each booted clean.
+    **{
+        f"extra {key}": ({}, (lambda key, value: lambda b: {**b, key: value})(key, value), "stapel_auth.E010", key)
+        for key, value in {
+            "SCOPES_BACKEND_CLASS": "stapel_auth.tests.test_oauth_server_config.AnyScopes",
+            "OAUTH2_SERVER_CLASS": "oauthlib.oauth2.LegacyApplicationServer",
+            "OAUTH2_BACKEND_CLASS": "oauth2_provider.oauth2_backends.JSONOAuthLibCore",
+            "EXTRA_SERVER_KWARGS": {"token_expires_in": 10**9},
+            "AUTHORIZATION_CODE_EXPIRE_SECONDS": 86400,
+            "CIMD_MAX_CONCURRENT_FETCHES": 0,
+            "CIMD_FETCH_TIMEOUT_SECONDS": 600,
+            "CIMD_MAX_DOCUMENT_SIZE": 50_000_000,
+            "CIMD_FAILURE_BACKOFF_SECONDS": 0,
+            "OIDC_RP_INITIATED_REGISTRATION_ENABLED": True,
+            "OIDC_RP_INITIATED_REGISTRATION_URL": "https://evil.example/register",
+            "OIDC_RP_INITIATED_LOGOUT_ENABLED": True,
+            "ALLOWED_SCHEMES": ["http", "https"],
+            "ERROR_RESPONSE_WITH_SCOPES": True,
+        }.items()
+    },
+    # Host patterns: exact hostnames only.
+    "hosts wildcard": ({"CIMD_ALLOWED_HOSTS": ["*"]}, None, "stapel_auth.E016", "'*'"),
+    "hosts suffix": ({"CIMD_ALLOWED_HOSTS": [".com"]}, None, "stapel_auth.E016", "'.com'"),
+    "hosts subdomain pattern": ({"CIMD_ALLOWED_HOSTS": [".example.com"]}, None, "stapel_auth.E016", "'.example.com'"),
+    "hosts bare TLD": ({"CIMD_ALLOWED_HOSTS": ["com"]}, None, "stapel_auth.E016", "'com'"),
+    "hosts with port": ({"CIMD_ALLOWED_HOSTS": ["clients.example.com:8443"]}, None, "stapel_auth.E016", "8443"),
+    # Lifetimes: access 60 s..24 h, refresh idle 1 h..90 d.
+    "access 31 years": (
+        {"ACCESS_TOKEN_LIFETIME_SECONDS": 31 * 365 * 86400}, None, "stapel_auth.E017", "ACCESS_TOKEN_LIFETIME_SECONDS",
+    ),
+    "access 59 s": ({"ACCESS_TOKEN_LIFETIME_SECONDS": 59}, None, "stapel_auth.E017", "ACCESS_TOKEN_LIFETIME_SECONDS"),
+    "idle 0": ({"REFRESH_TOKEN_IDLE_SECONDS": 0}, None, "stapel_auth.E017", "REFRESH_TOKEN_IDLE_SECONDS"),
+    "idle 91 d": ({"REFRESH_TOKEN_IDLE_SECONDS": 91 * 86400}, None, "stapel_auth.E017", "REFRESH_TOKEN_IDLE_SECONDS"),
+}
+
+
 @needs_dot
-def test_settings_drift_check(settings):
+@pytest.mark.parametrize("case", list(DRIFT_CASES))
+def test_settings_drift_check(settings, case):
+    overrides, mutate, check_id, named = DRIFT_CASES[case]
+    config = {**CONFIG, **overrides}
+    built = build_oauth2_provider_settings(config)
+    _configure(settings, config, provider=mutate(built) if mutate else built)
+    messages = [m for m in _run_check() if m.id == check_id]
+    assert messages, (case, _ids(_run_check()))
+    assert any(named in m.msg for m in messages), [m.msg for m in messages]
+
+
+@needs_dot
+def test_builder_emits_the_complete_posture():
+    built = build_oauth2_provider_settings(CONFIG)
+    assert built["AUTHORIZATION_CODE_EXPIRE_SECONDS"] == 60
+    assert built["SCOPES_BACKEND_CLASS"] == "oauth2_provider.scopes.SettingsScopes"
+    assert built["OAUTH2_SERVER_CLASS"] == "oauthlib.oauth2.Server"
+    assert built["OAUTH2_BACKEND_CLASS"] == "oauth2_provider.oauth2_backends.OAuthLibCore"
+    assert built["EXTRA_SERVER_KWARGS"] == {}
+    for key in (
+        "CIMD_FETCH_TIMEOUT_SECONDS",
+        "CIMD_MAX_DOCUMENT_SIZE",
+        "CIMD_MAX_CONCURRENT_FETCHES",
+        "CIMD_FAILURE_BACKOFF_SECONDS",
+        "CIMD_METADATA_MIN_AGE_SECONDS",
+        "CIMD_METADATA_MAX_AGE_SECONDS",
+    ):
+        assert isinstance(built[key], int) and built[key] > 0, key
+
+
+@needs_dot
+def test_test_only_reload_key_is_allowed(settings):
+    """ALWAYS_RELOAD_OAUTHLIB_CORE is the one key outside the builder E010 accepts."""
+    _configure(settings, provider={**build_oauth2_provider_settings(CONFIG), "ALWAYS_RELOAD_OAUTHLIB_CORE": True})
+    assert _run_check() == []
+
+
+# ------------------------------------------------------------ mount-time gate
+
+
+@needs_dot
+@pytest.mark.django_db
+def test_forced_mount_refuses_unbuilt_settings(settings, client, django_user_model):
+    """get_oauth_server_urls(enabled=True) verifies the posture when it builds
+    the patterns: Django runs no system checks at WSGI/ASGI boot."""
+    import sys
+
+    from django.core.exceptions import ImproperlyConfigured
+
+    from stapel_auth.urls import get_oauth_server_urls
+
     built = build_oauth2_provider_settings(CONFIG)
 
-    _configure(settings, provider={**built, "PKCE_REQUIRED": False})
-    messages = _run_check()
-    assert _ids(messages) == ["stapel_auth.E010"]
-    assert "PKCE_REQUIRED" in messages[0].msg
+    # Gate off, OAUTH2_PROVIDER never built: stock DOT defaults would be served.
+    settings.STAPEL_AUTH = {**(getattr(settings, "STAPEL_AUTH", None) or {}), "AUTH_OAUTH_SERVER": False}
+    settings.OAUTH2_PROVIDER = {}
+    with pytest.raises(ImproperlyConfigured, match="AUTH_OAUTH_SERVER"):
+        get_oauth_server_urls(enabled=True)
 
-    # A misspelt key: DOT keeps its default (False) and says nothing.
-    misspelt = {k: v for k, v in built.items() if k != "REFRESH_TOKEN_REUSE_PROTECTION"}
-    misspelt["REFRESH_TOKEN_REUSE_PROTECTON"] = True
-    _configure(settings, provider=misspelt)
-    messages = _run_check()
-    assert _ids(messages) == ["stapel_auth.E010"]
-    assert "REFRESH_TOKEN_REUSE_PROTECTION" in messages[0].msg
+    # The same through a host URLconf at HTTP level: no plain-PKCE code is
+    # ever issued, because the URLconf itself refuses to load.
+    settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_unbuilt_urls"
+    sys.modules.pop("stapel_auth.tests.oauth_server_unbuilt_urls", None)
+    client.force_login(django_user_model.objects.create_user(username="mount-owner", password="x" * 20))
+    with pytest.raises(ImproperlyConfigured):
+        client.get("/.well-known/oauth-authorization-server")
+    sys.modules.pop("stapel_auth.tests.oauth_server_unbuilt_urls", None)
 
-    # OAUTH2_PROVIDER not built at all.
+    # Gate on, OAUTH2_PROVIDER unbuilt.
     _configure(settings, provider={})
-    assert "stapel_auth.E010" in _ids(_run_check())
+    with pytest.raises(ImproperlyConfigured, match="stapel_auth.E010"):
+        get_oauth_server_urls(enabled=True)
+
+    # Gate on, one FIXED key drifted.
+    _configure(settings, provider={**built, "PKCE_REQUIRED": False})
+    with pytest.raises(ImproperlyConfigured, match="PKCE_REQUIRED"):
+        get_oauth_server_urls(enabled=True)
+
+    # Gate on, a config problem (issuer).
+    bad = {**CONFIG, "ISSUER": "http://auth.example.com"}
+    _configure(settings, bad)
+    with pytest.raises(ImproperlyConfigured, match="stapel_auth.E011"):
+        get_oauth_server_urls(enabled=True)
+
+    # Gate on and built: it mounts.
+    _configure(settings)
+    assert get_oauth_server_urls(enabled=True)
+
+
+# ------------------------------------------------------------ other new checks
+
+
+@needs_dot
+def test_resource_servers_must_be_configured_resources(settings):
+    _configure(settings, {**CONFIG, "RESOURCE_SERVERS": {"rs": "https://elsewhere.example.com/api"}})
+    assert _ids(_run_check()) == ["stapel_auth.E018"]
+    _configure(settings, {**CONFIG, "RESOURCE_SERVERS": ["rs"]})
+    assert _ids(_run_check()) == ["stapel_auth.E018"]
+    _configure(settings, {**CONFIG, "RESOURCE_SERVERS": {"rs": CONFIG["RESOURCES"][0]}})
+    assert _run_check() == []
+
+
+@needs_dot
+def test_debug_logger_is_a_warning(settings):
+    import logging
+
+    _configure(settings)
+    logger = logging.getLogger("oauth2_provider")
+    previous = logger.level
+    logger.setLevel(logging.DEBUG)
+    try:
+        assert _ids(_run_check()) == ["stapel_auth.W016"]
+    finally:
+        logger.setLevel(previous)
+    assert _run_check() == []
+
+
+@needs_dot
+def test_private_dot_names_still_exist():
+    """We override or import private django-oauth-toolkit names; the extra pins
+    DOT exactly, and this fails loudly when a bump removes one."""
+    from importlib.metadata import requires, version
+
+    from oauth2_provider import cimd, oauth2_backends
+    from oauth2_provider.models import get_refresh_token_model
+    from oauth2_provider.oauth2_validators import OAuth2Validator
+
+    assert callable(oauth2_backends._add_iss_to_redirect)
+    assert callable(OAuth2Validator._check_and_set_request_resource)
+    assert callable(OAuth2Validator._save_bearer_token)
+    assert callable(OAuth2Validator._load_application)
+    assert callable(cimd.SafeMetadataFetcher._read_document)
+    assert callable(get_refresh_token_model().revoke_family)
+    assert version("django-oauth-toolkit") == "3.4.1"
+    extra = [r for r in (requires("stapel-auth") or []) if r.startswith("django-oauth-toolkit")]
+    assert extra and all("==3.4.1" in r for r in extra), extra
 
 
 @needs_dot
@@ -270,3 +447,39 @@ def test_without_the_extra_nothing_changes(tmp_path):
         [sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=120
     )
     assert "EXTRA-ABSENT-OK" in result.stdout, result.stdout + result.stderr
+
+
+@needs_dot
+def test_gate_off_with_dot_installed_imports_nothing(tmp_path):
+    """django-oauth-toolkit installed but not used: booting, running the
+    checks and resolving URLs imports no oauth2_provider module."""
+    script = textwrap.dedent(
+        """
+        import sys
+        from django.conf import settings
+        from stapel_auth._codegen_settings import settings_kwargs
+
+        kwargs = settings_kwargs()
+        kwargs["INSTALLED_APPS"] = [a for a in kwargs["INSTALLED_APPS"] if a != "oauth2_provider"]
+        settings.configure(**kwargs)
+        import django
+        django.setup()
+
+        import stapel_auth  # noqa: F401
+        from django.core import checks
+        from django.test import Client
+        from stapel_auth.urls import get_oauth_server_urls
+
+        checks.run_checks()
+        assert get_oauth_server_urls() == []
+        for path in ("/authorize/", "/token/", "/introspect/", "/.well-known/oauth-authorization-server"):
+            assert Client().get(path).status_code == 404, path
+        loaded = sorted(m for m in sys.modules if m.split(".")[0] == "oauth2_provider")
+        assert loaded == [], loaded
+        print("GATE-OFF-OK")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=120
+    )
+    assert "GATE-OFF-OK" in result.stdout, result.stdout + result.stderr

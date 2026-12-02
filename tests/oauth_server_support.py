@@ -20,12 +20,15 @@ SECOND_RESOURCE = "https://api.example.com/v2"
 FOREIGN_RESOURCE = "https://foreign.example.net/api"
 CIMD_HOST = "clients.example.com"
 APP_REDIRECT = "https://app.example.org/callback"
+#: The confidential client a resource server introspects with.
+RESOURCE_SERVER_ID = "resource-server-mcp"
 
 CONFIG = {
     "ISSUER": ISSUER,
     "RESOURCES": [RESOURCE, SECOND_RESOURCE],
     "CIMD_ALLOWED_HOSTS": [CIMD_HOST],
     "SCOPES": {"read": "Read your data"},
+    "RESOURCE_SERVERS": {RESOURCE_SERVER_ID: RESOURCE},
 }
 
 
@@ -69,22 +72,38 @@ def signed_in(client, user):
     return client
 
 
-def make_application(*, client_id="test-public-client", redirect_uris=(APP_REDIRECT,), confidential=False, secret=None):
+def make_application(
+    *,
+    client_id="test-public-client",
+    redirect_uris=(APP_REDIRECT,),
+    confidential=False,
+    secret=None,
+    grant_type=None,
+    **fields,
+):
     from oauth2_provider.models import get_application_model
 
     Application = get_application_model()
-    kwargs = {}
+    kwargs = dict(fields)
     if secret is not None:
         kwargs["client_secret"] = secret
     return Application.objects.create(
         client_id=client_id,
         name="Example client",
         client_type=Application.CLIENT_CONFIDENTIAL if confidential else Application.CLIENT_PUBLIC,
-        authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
+        authorization_grant_type=grant_type or Application.GRANT_AUTHORIZATION_CODE,
         redirect_uris=" ".join(redirect_uris),
         user=None,
         **kwargs,
     )
+
+
+def basic(client_id: str, secret: str) -> str:
+    return "Basic " + base64.b64encode(f"{client_id}:{secret}".encode()).decode()
+
+
+def checksum(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def pkce_pair() -> tuple[str, str]:

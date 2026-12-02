@@ -12,22 +12,43 @@
   outside it.
 - ``stapel_auth.E014`` — SCOPES empty or naming a reserved scope.
 - ``stapel_auth.E015`` — PRINCIPAL_POLICY does not import.
+- ``stapel_auth.E016`` — a CIMD_ALLOWED_HOSTS entry is not one exact hostname.
+- ``stapel_auth.E017`` — an access or refresh lifetime is outside its bounds.
+- ``stapel_auth.E018`` — RESOURCE_SERVERS names a resource outside RESOURCES.
+- ``stapel_auth.E019`` — the server is mounted under a path containing
+  ``/api/``, where stapel-core's ``CsrfExemptAPIMiddleware`` strips the CSRF
+  cookie the consent form needs.
+- ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
+  the success redirect, authorization code included, at that level.
+
+E009–E018 are also verified when ``get_oauth_server_urls()`` builds the URL
+patterns (:func:`mount_refusal`): Django runs no system checks at WSGI/ASGI
+boot, so the factory refuses to mount a server whose posture is not the
+builder's.
 
 This module imports django-oauth-toolkit only inside the check functions.
 """
 from __future__ import annotations
 
+import logging
 from importlib.util import find_spec
 
 from django.core import checks
 
 from .config import (
+    UNBUILT_KEYS_ALLOWED,
     build_oauth2_provider_settings,
+    host_problems,
     issuer_problems,
+    lifetime_problems,
     resolve_config,
     resource_problems,
+    resource_server_problems,
     scope_problems,
 )
+
+#: Loggers that log the authorization response (code included) at DEBUG.
+CODE_LOGGERS = ("oauth2_provider",)
 
 
 def _gate_on() -> bool:
@@ -55,7 +76,13 @@ def _normalise(value):
 
 
 def settings_drift() -> list[str]:
-    """``KEY: effective != expected`` for every builder key that drifted."""
+    """Every way the effective DOT settings differ from the builder's output.
+
+    Two halves: a builder key whose effective value differs, and a key set in
+    ``OAUTH2_PROVIDER`` that the builder does not emit (DOT honours it, the
+    builder never decided it).
+    """
+    from django.conf import settings
     from oauth2_provider.settings import IMPORT_STRINGS, oauth2_settings, perform_import
 
     expected = build_oauth2_provider_settings(_config())
@@ -65,13 +92,19 @@ def settings_drift() -> list[str]:
         have = getattr(oauth2_settings, key)
         if _normalise(have) != _normalise(want):
             drift.append(f"{key}: effective {have!r} != built {want!r}")
+    user = getattr(settings, "OAUTH2_PROVIDER", None)
+    if user is None:
+        user = {}
+    if not isinstance(user, dict):
+        drift.append(f"OAUTH2_PROVIDER is a {type(user).__name__}, not the builder's dict")
+        return drift
+    for key in sorted(set(user) - set(expected) - UNBUILT_KEYS_ALLOWED):
+        drift.append(f"{key}: set in OAUTH2_PROVIDER, not by the builder")
     return drift
 
 
-@checks.register("stapel_auth")
-def check_oauth_server(app_configs=None, **kwargs):
-    if not _gate_on():
-        return []
+def posture_errors() -> list:
+    """E009–E018 for a server whose gate is on. Settings only: no URLconf."""
     if not _installed():
         return [
             checks.Error(
@@ -135,6 +168,70 @@ def check_oauth_server(app_configs=None, **kwargs):
                 checks.Error(
                     f"STAPEL_AUTH['OAUTH_SERVER']['PRINCIPAL_POLICY'] {policy!r} does not import: {exc}.",
                     id="stapel_auth.E015",
+                )
+            )
+
+    for message in host_problems(config):
+        errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E016"))
+    for message in lifetime_problems(config):
+        errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E017"))
+    for message in resource_server_problems(config):
+        errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E018"))
+    return errors
+
+
+def mount_refusal() -> list[str]:
+    """Why ``get_oauth_server_urls()`` must not mount the server; empty = mount."""
+    if not _gate_on():
+        return [
+            "AUTH_OAUTH_SERVER is off: forcing the factory on would serve django-oauth-toolkit's "
+            "stock defaults (plain PKCE, any resource, plaintext tokens)"
+        ]
+    return [f"[{error.id}] {error.msg}" for error in posture_errors()]
+
+
+def mounted_under_api() -> str | None:
+    """The authorize path when it contains ``/api/`` (stapel-core's
+    ``CsrfExemptAPIMiddleware`` keys on ``'/api/' in request.path``)."""
+    from django.core.exceptions import ImproperlyConfigured
+    from django.urls import NoReverseMatch, reverse
+
+    try:
+        path = reverse("oauth2_provider:authorize")
+    except (NoReverseMatch, ImproperlyConfigured):
+        return None
+    return path if "/api/" in path else None
+
+
+@checks.register("stapel_auth")
+def check_oauth_server(app_configs=None, **kwargs):
+    if not _gate_on():
+        return []
+    errors = posture_errors()
+    if errors and errors[0].id == "stapel_auth.E009":
+        return errors
+
+    api_path = mounted_under_api()
+    if api_path:
+        errors.append(
+            checks.Error(
+                f"The authorization server is mounted at {api_path!r}, under '/api/': stapel-core's "
+                "CsrfExemptAPIMiddleware strips the CSRF cookie there and exempts some cookie "
+                "requests from CSRF, so the consent form loses its protection.",
+                hint="Mount get_oauth_server_urls() under a path without '/api/' (the origin root, for "
+                "a path-less ISSUER).",
+                id="stapel_auth.E019",
+            )
+        )
+
+    for name in CODE_LOGGERS:
+        if logging.getLogger(name).getEffectiveLevel() <= logging.DEBUG:
+            errors.append(
+                checks.Warning(
+                    f"The {name!r} logger is at DEBUG: django-oauth-toolkit logs the authorization "
+                    "response URL, authorization code included, at that level.",
+                    hint=f"Keep the {name!r} logger at INFO or above.",
+                    id="stapel_auth.W016",
                 )
             )
     return errors

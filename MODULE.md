@@ -734,7 +734,7 @@ missing/stale/params/byte-instability); regenerate with
 
 ### OAuth authorization server — `stapel_auth.oauth_server` (extra `oauth-server`)
 
-Third-party clients (an AI assistant's connector, an integration) obtain user-consented, resource-bound tokens from this deployment. Built on django-oauth-toolkit (DOT) 3.4.x; nothing in `stapel_auth` imports DOT unless the gate is on and the factory is called.
+Third-party clients (an AI assistant's connector, an integration) obtain user-consented, resource-bound tokens from this deployment. Built on django-oauth-toolkit (DOT), pinned `==3.4.1` (private DOT names are overridden; `test_private_dot_names_still_exist`); nothing in `stapel_auth` imports DOT unless the gate is on and the factory is called.
 
 Wiring (host):
 
@@ -745,8 +745,9 @@ STAPEL_AUTH = {
     "OAUTH_SERVER": {
         "ISSUER": "https://auth.example.com",            # https origin, never from Host
         "RESOURCES": ["https://mcp.example.com/mcp"],    # RFC 8707 allowlist, exact strings
-        "CIMD_ALLOWED_HOSTS": ["clients.example.com"],   # ALLOWED_HOSTS syntax
+        "CIMD_ALLOWED_HOSTS": ["clients.example.com"],   # exact hostnames only
         "SCOPES": {"read": "Read your data"},
+        "RESOURCE_SERVERS": {"mcp-server": "https://mcp.example.com/mcp"},  # may introspect
     },
 }
 from stapel_auth.oauth_server.config import build_oauth2_provider_settings
@@ -757,21 +758,27 @@ from stapel_auth.urls import get_oauth_server_urls
 urlpatterns += get_oauth_server_urls()
 ```
 
-`OAUTH_SERVER` keys (`CONFIG_DEFAULTS`): `ISSUER`, `ISSUER_ALLOW_PATH` (False), `RESOURCES`, `DEFAULT_RESOURCE` (first of `RESOURCES`), `CIMD_ENABLED` (True), `CIMD_ALLOWED_HOSTS`, `SCOPES`, `DEFAULT_SCOPES` (None = all), `ACCESS_TOKEN_LIFETIME_SECONDS` (3600), `REFRESH_TOKEN_IDLE_SECONDS` (30 days, counted by DOT from the access token's expiry), `PRINCIPAL_POLICY` (dotted path to `policy(user) -> reason | None`).
+Mounting verifies the posture: building the patterns raises `ImproperlyConfigured` unless the gate is on and `E009`–`E018` are clean (also with `enabled=True`), because Django runs no system checks at WSGI/ASGI boot. These checks are not on stapel-core's worker boot roster (`BOOT_GATE_TAGS` is core's own closed list); the URLconf refusing to load is the runtime gate. Never mount under a path containing `/api/`: stapel-core's `CsrfExemptAPIMiddleware` (`'/api/' in request.path`) strips the CSRF cookie and exempts some cookie requests, so the consent POST would lose CSRF protection; the authorize view refuses such a path and `E019` reports it. Deployment requirement: rate-limit `authorize/`, `token/`, `revoke_token/` and `introspect/` at the edge (nginx) — a metadata-document fetch is triggerable pre-auth from each of them.
 
-**Not configurable** (`config.FIXED`): PKCE required with S256 only; no implicit or password grant; RFC 9207 `iss`; hashed access/refresh tokens; refresh rotation, family revocation on replay, grace 0 (DOT cannot combine hashed storage with a grace window, `oauth2_provider.E001`); exact redirect matching, `http` only on loopback (any port, `localhost` included); no DCR; no OIDC; forced consent. Change the server through `OAUTH_SERVER`, never by editing `OAUTH2_PROVIDER`: `E010` compares the effective DOT settings with the builder's output at boot, because DOT ignores a misspelt key silently.
+`OAUTH_SERVER` keys (`CONFIG_DEFAULTS`): `ISSUER`, `ISSUER_ALLOW_PATH` (False), `RESOURCES`, `DEFAULT_RESOURCE` (first of `RESOURCES`), `CIMD_ENABLED` (True), `CIMD_ALLOWED_HOSTS`, `SCOPES`, `DEFAULT_SCOPES` (None = all), `ACCESS_TOKEN_LIFETIME_SECONDS` (3600; bounds 60 s..24 h), `REFRESH_TOKEN_IDLE_SECONDS` (30 days, counted by DOT from the access token's expiry; bounds 1 h..90 d), `PRINCIPAL_POLICY` (dotted path to `policy(user) -> reason | None`), `RESOURCE_SERVERS` (`{confidential client_id: resource}`, each resource one of `RESOURCES`; empty = introspection answers 401 to everyone).
+
+**Not configurable** (`config.FIXED`): PKCE required with S256 only; no implicit or password grant; RFC 9207 `iss`; hashed access/refresh tokens; refresh rotation, family revocation on replay, grace 0 (DOT cannot combine hashed storage with a grace window, `oauth2_provider.E001`); exact redirect matching, `http` only on loopback (any port, `localhost` included); no DCR; no OIDC; consent always an explicit POST; only `authorization_code` and `refresh_token` served; authorization codes live 60 s; the scopes backend, oauthlib server and backend classes, `EXTRA_SERVER_KWARGS` and the CIMD fetch caps (5 s wall-clock, 16 KiB, 10 in flight, 60 s failure backoff, 300..86400 s cache) pinned. Change the server through `OAUTH_SERVER`, never by editing `OAUTH2_PROVIDER`: `E010` reports every builder key whose effective value differs and every `OAUTH2_PROVIDER` key the builder does not emit (only `ALWAYS_RELOAD_OAUTHLIB_CORE`, a per-request rebuild for test isolation, is accepted), because DOT ignores a misspelt key silently and honours any other.
+
+Stored in plaintext, by DOT: a pending authorization code, for at most 60 s (access and refresh tokens are SHA-256 checksums). DOT logs the authorization response URL, code included, at DEBUG: keep the `oauth2_provider` logger at INFO or above (`W016`).
 
 | Piece | Where | Contract |
 |---|---|---|
-| Validator | `oauth_server/validators.py: StapelOAuth2Validator` | Resource allowlist when the code is written (`save_authorization_code`), at the exchange and at refresh (`_check_and_set_request_resource`); a missing resource becomes `DEFAULT_RESOURCE` on the grant row, once |
+| Validator | `oauth_server/validators.py: StapelOAuth2Validator` | Resource allowlist when the code is written (`save_authorization_code`), at the exchange and at refresh (`_check_and_set_request_resource`); a missing resource becomes `DEFAULT_RESOURCE` on the grant row, once, never on a user-less token. `validate_grant_type` serves only the code and refresh grants. `_load_application` refuses a CIMD-registered row once CIMD is off or its host fails the current allowlist (authorize, token, revoke). `save_bearer_token` locks the presented refresh token and treats one already rotated by a concurrent request as reuse: family revoked, `invalid_grant` |
 | Hook: principal | `StapelOAuth2Validator.refuse_principal(user, request, *, step)` | Called at `validate_code` (`step="code"`) and `validate_refresh_token` (`"refresh"`); a reason → `invalid_grant`. Runs `PRINCIPAL_POLICY` if set |
 | Hook: connection | `StapelOAuth2Validator.connection_alive(refresh_token, request)` | Called on refresh after DOT accepted the token; `False` → `invalid_grant`. Always `True` today |
-| CIMD fetcher | `oauth_server/cimd.py: NormalisingMetadataFetcher` | DOT's `SafeMetadataFetcher.fetch()` unchanged, then the document becomes `grant_types=["authorization_code","refresh_token"]` iff it allows `authorization_code`, and `token_endpoint_auth_method="none"` iff it offers `none` (absent means `client_secret_basic`, refused). Delete it when `test_stock_dot_still_refuses` fails |
-| Authorize view | `oauth_server/views.py: AuthorizationView` | DOT's stock view and template; ignores a client's `approval_prompt`; `iss` on error redirects too. Unauthenticated users go to `settings.LOGIN_URL?next=<request path>` (DOT's `LoginRequiredMixin`) |
+| CIMD fetcher | `oauth_server/cimd.py: NormalisingMetadataFetcher` | Refuses a client_id URL with an explicit non-443 port, userinfo or a fragment before any DNS; DOT's `SafeMetadataFetcher.fetch()` transport, with `CIMD_FETCH_TIMEOUT_SECONDS` made a wall-clock deadline on the body (`_read_document`; headers are still bounded per read only); then the document is refused if any redirect URI is `http` off loopback or has an invalid port, and becomes `grant_types=["authorization_code","refresh_token"]` iff it allows `authorization_code`, and `token_endpoint_auth_method="none"` iff it offers `none` (absent means `client_secret_basic`, refused). Delete it when `test_stock_dot_still_refuses` fails |
+| Authorize view | `oauth_server/views.py: AuthorizationView` | DOT's stock view and template; a GET never issues a code (a row's `skip_authorization` and `approval_prompt=auto` render the consent page); `iss` on error redirects too; refuses a path containing `/api/`. Unauthenticated users go to `settings.LOGIN_URL?next=<request path>` (DOT's `LoginRequiredMixin`) |
+| Token view | `oauth_server/views.py: TokenView` | Any `grant_type` other than `authorization_code` / `refresh_token` (missing included) → 400 `unsupported_grant_type` before DOT sees it |
+| Introspection | `oauth_server/views.py: IntrospectionView` | RFC 7662, POST only. Caller: a confidential client listed in `RESOURCE_SERVERS`, HTTP Basic or body credentials, non-empty secret; else 401. `active: true` only for a live access token whose audience holds the caller's resource |
 | Metadata | `oauth_server/views.py: ServerMetadataView` | DOT's RFC 8414 view; issuer and endpoint URLs from `ISSUER`; introspection never lists `none` |
-| Checks | `oauth_server/checks.py` | `E009` extra/app missing · `E010` settings drift · `E011` issuer · `E012` CIMD on, allowlist empty · `E013` resources · `E014` scopes (`introspection` reserved: a token carrying it may introspect any token) · `E015` policy does not import |
+| Checks | `oauth_server/checks.py` | `E009` extra/app missing · `E010` settings drift · `E011` issuer · `E012` CIMD on, allowlist empty · `E013` resources · `E014` scopes (`introspection` reserved: a token carrying it may introspect any token) · `E015` policy does not import · `E016` CIMD host not an exact hostname · `E017` lifetime out of bounds · `E018` `RESOURCE_SERVERS` outside `RESOURCES` · `E019` mounted under `/api/` · `W016` `oauth2_provider` logger at DEBUG |
 
-Known gaps, each with a test: DOT's CIMD fetch deadline does not bound a slowly dripped body (`test_cimd_ssrf_slow_body`, strict xfail); `invalid_target` from the token endpoint comes back as JSON under `Content-Type: text/html` (DOT). Out of this slice: the consent page, connections, the exchange endpoint, `skip_authorization` on manually created applications (honoured by DOT's view).
+Known gaps: `invalid_target` from the token endpoint comes back as JSON under `Content-Type: text/html` (DOT); a refetched metadata document may change a client's redirect URIs and name (DOT keeps the row) — codes and refresh tokens already issued stay bound to what they were issued for (`test_refetch_keeps_issued_bindings`), and the consent page must not present `client_name` as verified. Out of this slice: the consent page, connections, the exchange endpoint.
 
 ### Config axes + `capabilities.json` — the fourth contract artifact (ETALON)
 
