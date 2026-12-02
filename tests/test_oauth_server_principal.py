@@ -17,6 +17,7 @@ pytest.importorskip("oauth2_provider")
 
 from stapel_auth.tests import oauth_server_support as support  # noqa: E402
 from stapel_auth.tests.oauth_server_support import (  # noqa: E402
+    location_of,
     RESOURCE_SERVER_ID,
     approve,
     authorize_params,
@@ -84,8 +85,8 @@ def test_inactive_user_cannot_consent(oauth_server, lenient_backend, client, use
     page = client.get("/authorize/", params)
     assert page.status_code == 403, (page.status_code, page.get("Location"))
     response = approve(client, params)
-    assert response.status_code == 403, (response.status_code, response.get("Location"))
-    assert "code" not in query(response.get("Location", ""))
+    assert response.status_code == 403, (response.status_code, location_of(response, ""))
+    assert "code" not in query(location_of(response, ""))
     assert _grants() == 0
 
 
@@ -179,7 +180,7 @@ def test_authorize_ignores_a_first_party_jwt_header(oauth_server, client, user):
     assert page.status_code != 200, "the consent page rendered for a header-borne identity"
     assert "code" not in query(page.get("Location", ""))
     response = client.post("/authorize/", {**params, "allow": "Authorize"}, **header)
-    assert "code" not in query(response.get("Location", ""))
+    assert "code" not in query(location_of(response, ""))
     assert _grants() == 0
 
 
@@ -222,7 +223,7 @@ def test_bearer_refusal_hands_out_no_session(oauth_server, drifted_posture_serve
     page = jar.get("/authorize/", params)
     assert page.status_code == 302, (page.status_code, "consent rendered from the bearer's session")
     response = jar.post("/authorize/", {**params, "allow": "Authorize"})
-    assert "code" not in query(response.get("Location", ""))
+    assert "code" not in query(location_of(response, ""))
     assert _grants() == 0
 
 

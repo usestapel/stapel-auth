@@ -295,8 +295,7 @@ def test_tampered_post_fields_have_no_effect(oauth_server, browser, field):
     params = authorize_params(app, challenge=challenge)
     page = browser.get("/authorize/", params)
     response = answer(browser, page, "allow", **{field: TAMPERING[field]})
-    assert response.status_code == 302, text(response)[:300]
-    location = response["Location"]
+    location = support.answered_location(response)
     assert location.startswith(APP_REDIRECT + "?")
     answered = query(location)
     assert answered["state"] == "st-1"
@@ -325,15 +324,15 @@ def test_query_on_the_consent_post_has_no_effect(oauth_server, browser):
         + FOREIGN_RESOURCE
     )
     response = browser.post("/authorize/?" + hostile, data)
-    assert response.status_code == 302
-    grant = _grants().get(code=query(response["Location"])["code"])
+    location = support.answered_location(response)
+    grant = _grants().get(code=query(location)["code"])
     assert (grant.redirect_uri, grant.scope, grant.resource) == (APP_REDIRECT, "read", [RESOURCE])
-    assert "#" not in response["Location"]
+    assert "#" not in location
 
 
 def test_replayed_transaction_is_refused(oauth_server, browser):
     page, _ = open_page(browser, make_application())
-    assert answer(browser, page).status_code == 302
+    assert "code" in query(support.answered_location(answer(browser, page)))
     replay = answer(browser, page)
     assert replay.status_code == 400
     assert "Location" not in replay
@@ -351,7 +350,7 @@ def test_transaction_of_another_user_is_refused(oauth_server, browser, django_us
     assert "Location" not in response
     assert _grants().count() == 0
     # Not consumed by the refusal: the owner can still answer.
-    assert "code" in query(answer(browser, page)["Location"])
+    assert "code" in query(support.answered_location(answer(browser, page)))
 
 
 def test_transaction_of_another_session_is_refused(oauth_server, browser, user):
@@ -393,10 +392,10 @@ def test_expired_rows_are_purged_and_pending_pages_are_capped(oauth_server, brow
 def test_deny_returns_access_denied_with_state_and_iss(oauth_server, browser):
     page, _ = open_page(browser, make_application())
     response = answer(browser, page, "deny")
-    assert response.status_code == 302
-    answered = query(response["Location"])
+    location = support.answered_location(response)
+    answered = query(location)
     assert answered == {"error": "access_denied", "state": "st-1", "iss": ISSUER}
-    assert response["Location"].startswith(APP_REDIRECT + "?")
+    assert location.startswith(APP_REDIRECT + "?")
     assert _transactions().count() == 0
     assert answer(browser, page, "allow").status_code == 400
     assert _grants().count() == 0
@@ -414,16 +413,15 @@ def test_anything_but_allow_or_deny_shows_the_page_again(oauth_server, browser, 
     assert "Choose Allow or Deny." in text(response)
     assert transaction_of(response) == transaction_of(page)
     assert _grants().count() == 0
-    assert "code" in query(answer(browser, page)["Location"])
+    assert "code" in query(support.answered_location(answer(browser, page)))
 
 
 # ------------------------------------------------------------ 5. headers
 
 
-def _expected_csp(nonce, origin=None):
-    form_action = "'self'" + (f" {origin}" if origin else "")
+def _expected_csp(nonce):
     return (
-        f"default-src 'none'; style-src 'nonce-{nonce}'; form-action {form_action}; "
+        f"default-src 'none'; style-src 'nonce-{nonce}'; form-action 'self'; "
         "frame-ancestors 'none'; base-uri 'none'"
     )
 
@@ -436,8 +434,10 @@ SECURITY_HEADERS = {
 }
 
 
-def _assert_headers(response, origin=None):
-    assert csp_of(response) == _expected_csp(nonce_of(response), origin)
+def _assert_headers(response):
+    """The page's headers; ``form-action`` is this origin only, so no client
+    origin appears in the policy."""
+    assert csp_of(response) == _expected_csp(nonce_of(response))
     for header, value in SECURITY_HEADERS.items():
         assert response[header] == value, header
     assert "<script" not in text(response)
@@ -446,37 +446,92 @@ def _assert_headers(response, origin=None):
 
 def test_consent_headers(oauth_server, browser):
     page, _ = open_page(browser, make_application())
-    _assert_headers(page, "https://app.example.org")
+    _assert_headers(page)
+    assert "app.example.org" not in csp_of(page)
     # Two pages, two nonces.
     again, _ = open_page(browser, make_application(client_id="c2"))
     assert nonce_of(again) != nonce_of(page)
 
 
-def test_form_action_names_this_transactions_loopback_origin(oauth_server, browser):
-    app = make_application(client_id="loopback-client", redirect_uris=("http://127.0.0.1/callback",))
-    page, _ = open_page(browser, app, redirect_uri="http://127.0.0.1:51234/callback")
-    _assert_headers(page, "http://127.0.0.1:51234")
-    response = answer(browser, page)
-    assert response.status_code == 302
-    assert response["Location"].startswith("http://127.0.0.1:51234/callback?code=")
+CONTINUE_CASES = {
+    "https": ("https://app.example.org/callback", "https://app.example.org/callback"),
+    "loopback-v4": ("http://127.0.0.1/callback", "http://127.0.0.1:51234/callback"),
+    "loopback-name": ("http://localhost/callback", "http://localhost:8765/callback"),
+    "loopback-v6": ("http://[::1]/callback", "http://[::1]:51234/callback"),
+}
 
 
-def test_ipv6_loopback_answer_is_a_page_not_a_form_redirect(oauth_server, browser):
-    """CSP cannot name an IPv6 literal, and browsers apply form-action to the
-    redirect after a form POST: the answer navigates through a page."""
-    app = make_application(client_id="v6-client", redirect_uris=("http://[::1]/callback",))
-    page, _ = open_page(browser, app, redirect_uri="http://[::1]:51234/callback")
-    _assert_headers(page, None)
-    response = answer(browser, page)
-    assert response.status_code == 200
-    _assert_headers(response, None)
-    (target,) = re.findall(r'<meta http-equiv="refresh" content="0;url=([^"]+)">', text(response))
+def _continue_target(response) -> str:
+    """The continue page's target, after checking the page: 200, no
+    ``Location``, the headers, an immediate refresh and a link to the same
+    target, no script and no form."""
     import html as html_module
 
-    target = html_module.unescape(target)
-    assert target.startswith("http://[::1]:51234/callback?code=")
-    assert query(target)["iss"] == ISSUER
-    assert f'href="{html_module.escape(target)}"' in text(response)
+    assert response.status_code == 200, (response.status_code, response.get("Location"))
+    assert "Location" not in response
+    _assert_headers(response)
+    body = text(response)
+    assert "<form" not in body
+    (target,) = re.findall(r'<meta http-equiv="refresh" content="0;url=([^"]+)">', body)
+    (link,) = re.findall(r'<a class="sa-link" href="([^"]+)">([^<]+)</a>', body)
+    assert link[0] == target
+    assert link[1].strip()
+    return html_module.unescape(target)
+
+
+@pytest.mark.parametrize("case", sorted(CONTINUE_CASES))
+@pytest.mark.parametrize("action", ["allow", "deny"])
+def test_every_answer_is_the_continue_page(oauth_server, browser, case, action):
+    """The answer to the consent POST is never a redirect: Chromium applies
+    ``form-action`` to the whole redirect chain after a form POST, so a
+    client callback that redirects on to another origin would be blocked.
+    The page moves on by ``<meta http-equiv="refresh">`` and a link."""
+    registered, used = CONTINUE_CASES[case]
+    app = make_application(client_id=f"continue-{case}", redirect_uris=(registered,))
+    page, _ = open_page(browser, app, redirect_uri=used)
+    _assert_headers(page)
+    target = _continue_target(answer(browser, page, action))
+    assert target.startswith(used + "?")
+    answered = query(target)
+    assert answered["iss"] == ISSUER and answered["state"] == "st-1"
+    assert ("code" in answered) is (action == "allow")
+    assert answered.get("error") == (None if action == "allow" else "access_denied")
+
+
+def test_continue_target_is_escaped(oauth_server, browser):
+    registered = "https://app.example.org/callback?tenant=a&b=it's"
+    app = make_application(client_id="escaped", redirect_uris=(registered,))
+    page, _ = open_page(browser, app, redirect_uri=registered)
+    response = answer(browser, page)
+    (raw,) = re.findall(r'<meta http-equiv="refresh" content="0;url=([^"]+)">', text(response))
+    assert "tenant=a&amp;b=" in raw and "&amp;code=" in raw
+    assert re.search(r"&(?!amp;)", raw) is None and "'" not in raw and "<" not in raw
+    target = _continue_target(response)
+    assert query(target)["b"] == "it's" and query(target)["tenant"] == "a" and "code" in query(target)
+
+
+def test_continue_page_is_localised(oauth_server, browser):
+    page, _ = open_page(browser, make_application())
+    data = {
+        "transaction": transaction_of(page),
+        "action": "allow",
+        "csrfmiddlewaretoken": support.CSRF_INPUT.findall(text(page))[0],
+    }
+    response = browser.post("/authorize/", data, HTTP_ACCEPT_LANGUAGE="ru")
+    _continue_target(response)
+    assert response["Content-Language"] == "ru"
+    assert "Перейти в приложение" in text(response)
+
+
+@pytest.mark.parametrize("target", ["javascript:alert(1)", "data:text/html,x", "ftp://app.example.org/", "//app.example.org/"])
+def test_continue_page_only_ever_targets_http_or_https(oauth_server, rf, target):
+    from django.core.exceptions import SuspiciousOperation
+
+    from stapel_auth.oauth_server import consent
+
+    request = rf.post("/authorize/")
+    with pytest.raises(SuspiciousOperation):
+        consent.continue_page(request, target, consent.texts_for(request))
 
 
 def test_error_pages_carry_the_headers(oauth_server, browser, client):
@@ -495,16 +550,9 @@ def test_headers_do_not_depend_on_the_hosts_middleware(oauth_server, browser, se
         m for m in settings.MIDDLEWARE if not m.endswith(("XFrameOptionsMiddleware", "SecurityMiddleware"))
     ]
     page, _ = open_page(browser, make_application())
-    _assert_headers(page, "https://app.example.org")
-    answer(browser, page)
+    _assert_headers(page)
+    _continue_target(answer(browser, page))
     _assert_headers(answer(browser, page))
-
-
-def test_redirects_are_not_cached(oauth_server, browser):
-    page, _ = open_page(browser, make_application())
-    response = answer(browser, page)
-    assert response["Cache-Control"] == "no-store"
-    assert response["Referrer-Policy"] == "no-referrer"
 
 
 # ------------------------------------------------------------ 6. prompt
@@ -920,7 +968,7 @@ def test_host_template_restyles_but_keeps_the_security_blocks(oauth_server, brow
     assert "<p>Example Brand</p>" in html and "body{color:#123}" in html
     assert "forged" not in html
     assert html.count('id="stapel-consent-identity"') == 1
-    _assert_headers(page, "https://app.example.org")
+    _assert_headers(page)
 
 
 @pytest.mark.parametrize(
@@ -944,7 +992,7 @@ def test_pages_render_without_the_hosts_template_dirs(oauth_server, browser, set
     page, _ = open_page(browser, make_application())
     assert page.status_code == 200
     assert "Allow access to your account" in text(page)
-    _assert_headers(page, "https://app.example.org")
+    _assert_headers(page)
 
 
 # ------------------------------------------------------------ golden pages

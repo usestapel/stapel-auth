@@ -182,6 +182,13 @@ django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
   without echoing an unacceptable `state`. The POST re-checks the stored
   values before consuming the transaction. CI's PostgreSQL job runs a fuzz
   over every authorize parameter.
+- The answer to the consent POST is always the continue page (200, an
+  immediate `<meta http-equiv="refresh">` and a link), Allow and Deny alike,
+  and the consent CSP is `form-action 'self'` with no client origin. Chromium
+  applies `form-action` to the whole redirect chain after a form POST, so a
+  client callback that redirected on to another origin left the user on a
+  blocked navigation with the code already delivered. A test or client that
+  read `Location` from the POST answer reads the page's target instead.
 
 ## [0.54.1] — 2026-11-20
 

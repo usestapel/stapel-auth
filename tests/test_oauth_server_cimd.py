@@ -33,6 +33,7 @@ from oauth2_provider import cimd as dot_cimd  # noqa: E402
 from stapel_auth.oauth_server import cimd as our_cimd  # noqa: E402
 from stapel_auth.tests import oauth_server_support as support  # noqa: E402
 from stapel_auth.tests.oauth_server_support import (  # noqa: E402
+    location_of,
     CIMD_HOST,
     CONFIG,
     RESOURCE,
@@ -612,7 +613,7 @@ def _issue(signed_in, client, client_id):
     params = authorize_params(client_id, redirect_uri=REDIRECT, challenge=challenge)
     assert signed_in.get("/authorize/", params).status_code == 200  # registers on first sight
     response = approve(signed_in, params)
-    code = query(response["Location"])["code"]
+    code = query(location_of(response))["code"]
     return code, verifier
 
 
@@ -641,7 +642,7 @@ def test_deallowlisted_host_is_dead(oauth_server, signed_in, client, documents, 
         response = signed_in.get("/authorize/", authorize_params(client_id, redirect_uri=REDIRECT, challenge=challenge))
         assert response.status_code == 400, (label, "authorize", response.status_code)
         response = approve(signed_in, authorize_params(client_id, redirect_uri=REDIRECT, challenge=challenge))
-        assert "code" not in query(response.get("Location", "")), (label, "consent POST")
+        assert "code" not in query(location_of(response, "")), (label, "consent POST")
         response = refresh(Client(), app, tokens["refresh_token"])
         assert response.status_code in (400, 401), (label, "refresh", response.status_code)
         assert b"access_token" not in response.content

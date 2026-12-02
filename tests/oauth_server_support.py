@@ -199,6 +199,18 @@ def answered_location(response) -> str:
     return html.unescape(target)
 
 
+def location_of(response, default=None) -> str:
+    """Where *response* sends the browser: a redirect's ``Location`` or a
+    continue page's target; *default* (when given) for anything else."""
+    if response.status_code == 302:
+        return response["Location"]
+    if response.status_code == 200 and CONTINUE_TARGET.search(response.content.decode()):
+        return answered_location(response)
+    if default is not None:
+        return default
+    raise KeyError(f"no location in a {response.status_code} answer")
+
+
 def approve(client, params, *, allow=True):
     """Open the consent page for *params* and answer it. A request the GET
     refuses returns that refusal (no page, nothing to answer)."""
@@ -218,9 +230,9 @@ def obtain_code(client, app, *, resource=None, redirect_uri=APP_REDIRECT):
     page = client.get("/authorize/", params)
     assert page.status_code == 200, page.content[:400]
     response = answer(client, page)
-    assert response.status_code == 302, response.content[:400]
-    answered = query(response["Location"])
-    assert "code" in answered, response["Location"]
+    location = answered_location(response)
+    answered = query(location)
+    assert "code" in answered, location
     return answered["code"], verifier
 
 

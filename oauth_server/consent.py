@@ -17,10 +17,12 @@ No django-oauth-toolkit import; the authorize view (``views.py``) drives it.
   time. A client's self-declared name is cleaned (:func:`display_name`) and
   labelled as unverified.
 - **Headers** (:func:`secure`): CSP with ``default-src 'none'``, a nonce'd
-  inline stylesheet, ``form-action`` limited to this origin plus the one
-  redirect origin of the transaction, ``frame-ancestors 'none'``; and
+  inline stylesheet, ``form-action 'self'``, ``frame-ancestors 'none'``; and
   ``X-Frame-Options``, ``Referrer-Policy``, ``Cache-Control``,
-  ``X-Content-Type-Options``.
+  ``X-Content-Type-Options``. No client origin is ever named: the answer to
+  the consent POST is a page (:func:`continue_page`), not a redirect, because
+  Chromium applies ``form-action`` to every redirect that follows a form
+  submission, the client callback's own onward redirects included.
 - **Texts**: English literals in :data:`TEXTS` are the canon; catalogs
   ``translations/oauth_consent.<lang>.json`` (stapel-core's i18n catalogs,
   merged over INSTALLED_APPS, later wins) translate or override them.
@@ -304,21 +306,6 @@ def redirect_target(uri: str) -> tuple[str | None, bool]:
     return shown, False
 
 
-#: A host a CSP host-source can name: no IPv6 literal, nothing exotic.
-_CSP_HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
-
-
-def form_action_origin(uri: str) -> str | None:
-    """The redirect URI's origin as a CSP source expression, or None when CSP
-    cannot name it (an IPv6 literal such as ``[::1]``)."""
-    parts = urlsplit(uri)
-    host = parts.hostname or ""
-    if parts.scheme not in ("http", "https") or not _CSP_HOST.fullmatch(host):
-        return None
-    port = parts.port
-    return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
-
-
 def account_label(user) -> str:
     """The signed-in account, shown so the person notices a wrong one: the
     masked e-mail address, else the masked phone number, else the display
@@ -600,17 +587,16 @@ def _render(template_name: str, context: dict, request) -> str:
     return template.render(context, request)
 
 
-def csp(nonce: str, form_origin: str | None = None) -> str:
-    form_action = "'self'" + (f" {form_origin}" if form_origin else "")
+def csp(nonce: str) -> str:
     return (
-        f"default-src 'none'; style-src 'nonce-{nonce}'; form-action {form_action}; "
+        f"default-src 'none'; style-src 'nonce-{nonce}'; form-action 'self'; "
         "frame-ancestors 'none'; base-uri 'none'"
     )
 
 
-def secure(response, nonce: str, form_origin: str | None = None):
+def secure(response, nonce: str):
     """The headers every page of the consent step carries."""
-    response["Content-Security-Policy"] = csp(nonce, form_origin)
+    response["Content-Security-Policy"] = csp(nonce)
     response["X-Frame-Options"] = "DENY"
     response["Referrer-Policy"] = "no-referrer"
     response["Cache-Control"] = "no-store"
@@ -631,7 +617,6 @@ def render_page(
     texts: Texts,
     *,
     status: int = 200,
-    form_origin: str | None = None,
     required: tuple = (),
 ) -> HttpResponse:
     """Render a page of the consent step with its headers.
@@ -659,4 +644,18 @@ def render_page(
             )
     response = HttpResponse(html, status=status, content_type="text/html; charset=utf-8")
     response["Content-Language"] = texts.language
-    return secure(response, nonce, form_origin)
+    return secure(response, nonce)
+
+
+def continue_page(request, target: str, texts: Texts) -> HttpResponse:
+    """The answer to the consent POST: a page that moves on to *target* by
+    an immediate ``<meta http-equiv="refresh">`` and a link (no script, no
+    form), with the step's headers. *target* is the validated redirect URI
+    with the response parameters; anything but an absolute http(s) URL is
+    refused here, whatever the caller passed."""
+    from django.core.exceptions import SuspiciousOperation
+
+    parts = urlsplit(target)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise SuspiciousOperation("The consent step only continues to an http(s) redirect URI.")
+    return render_page(request, CONTINUE_TEMPLATE, {"target": target}, texts)

@@ -521,15 +521,15 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         return self.error_page("error.invalid_request", response["error"].status_code)
 
     def redirect(self, redirect_to, application):
-        """Every redirect back to the client carries ``iss``. After the
-        consent form (a POST), a redirect target that the page's CSP
-        ``form-action`` cannot name (an IPv6 literal) is reached through a
-        page instead, since browsers apply ``form-action`` to the redirect."""
+        """Every redirect back to the client carries ``iss``. Every answer
+        to the consent form (a POST: Allow, Deny, an issuance error) is the
+        continue page, never a redirect: the page's CSP is
+        ``form-action 'self'``, and Chromium applies ``form-action`` to the
+        whole redirect chain after a form submission."""
         redirect_to = _add_iss_to_redirect(redirect_to, oauth2_settings.OIDC_ISS_ENDPOINT)
         response = super().redirect(redirect_to, application)
-        if self.request.method == "POST" and consent.form_action_origin(redirect_to) is None:
-            texts = consent.texts_for(self.request)
-            return consent.render_page(self.request, consent.CONTINUE_TEMPLATE, {"target": response["Location"]}, texts)
+        if self.request.method == "POST":
+            return consent.continue_page(self.request, response["Location"], consent.texts_for(self.request))
         return _no_store(response)
 
     # ------------------------------------------------------------ pages
@@ -596,7 +596,6 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
             context,
             texts,
             status=status,
-            form_origin=consent.form_action_origin(data["redirect_uri"]),
             required=(identity, decision),
         )
 

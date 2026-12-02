@@ -18,6 +18,7 @@ from django.db import connection  # noqa: E402
 
 from stapel_auth.tests import oauth_server_support as support  # noqa: E402
 from stapel_auth.tests.oauth_server_support import (  # noqa: E402
+    location_of,
     APP_REDIRECT,
     FOREIGN_RESOURCE,
     ISSUER,
@@ -62,7 +63,7 @@ def _refused_without_redirect(response, bad_uri):
     """A bad redirect_uri is a fatal client error: an error page, never a redirect."""
     assert response.status_code == 400, (response.status_code, response.content[:300])
     assert "Location" not in response
-    assert bad_uri.encode() not in response.get("Location", "").encode()
+    assert bad_uri.encode() not in location_of(response, "").encode()
 
 
 # --------------------------------------------------------------- redirect
@@ -130,22 +131,22 @@ def test_pkce(oauth_server, signed_in, client):
     params = authorize_params(app)
     response = signed_in.get("/authorize/", params)
     assert response.status_code == 302
-    assert query(response["Location"])["error"] == "invalid_request"
-    assert "code" not in query(response["Location"])
+    assert query(location_of(response))["error"] == "invalid_request"
+    assert "code" not in query(location_of(response))
     response = approve(signed_in, params)
-    assert "code" not in query(response["Location"])
-    assert query(response["Location"])["error"] == "invalid_request"
+    assert "code" not in query(location_of(response))
+    assert query(location_of(response))["error"] == "invalid_request"
 
     # plain: refused when the code would be written.
     verifier, _ = pkce_pair()
     params = authorize_params(app, challenge=verifier, method="plain")
     response = approve(signed_in, params)
     assert response.status_code == 302
-    assert query(response["Location"])["error"] == "invalid_request"
-    assert "code" not in query(response["Location"])
+    assert query(location_of(response))["error"] == "invalid_request"
+    assert "code" not in query(location_of(response))
     # A challenge with no method means plain (RFC 7636 §4.3): refused too.
     response = approve(signed_in, authorize_params(app, challenge=verifier, method=None))
-    assert "code" not in query(response["Location"])
+    assert "code" not in query(location_of(response))
     assert Grant.objects.count() == 0
 
     # Wrong verifier: invalid_grant at the token endpoint.
@@ -173,7 +174,7 @@ def test_resource_allowlist(oauth_server, signed_in, client):
     params = authorize_params(app, challenge=challenge, resource=FOREIGN_RESOURCE)
     response = approve(signed_in, params)
     assert response.status_code == 302
-    answer = query(response["Location"])
+    answer = query(location_of(response))
     assert answer["error"] == "invalid_target"
     assert "code" not in answer
     assert answer["state"] == "st-1"
@@ -221,14 +222,14 @@ def test_iss_in_response(oauth_server, signed_in, client):
     params = authorize_params(app, challenge=challenge)
 
     response = approve(signed_in, params)
-    answer = query(response["Location"])
+    answer = query(location_of(response))
     assert "code" in answer
     assert answer["iss"] == ISSUER
     assert answer["iss"].encode() == ISSUER.encode()
 
     # Error responses carry it too (the user said no).
     response = approve(signed_in, params, allow=False)
-    answer = query(response["Location"])
+    answer = query(location_of(response))
     assert answer["error"] == "access_denied"
     assert answer["iss"] == ISSUER
 
@@ -405,7 +406,7 @@ def test_unauthenticated_authorize_redirects_to_login_url(oauth_server, client, 
     _, challenge = pkce_pair()
     response = client.get("/authorize/", authorize_params(app, challenge=challenge))
     assert response.status_code == 302
-    location = response["Location"]
+    location = location_of(response)
     assert location.startswith("/signin/?next=")
     assert query(location)["next"].startswith("/authorize/?")
     assert "code_challenge=" in query(location)["next"]
@@ -426,15 +427,15 @@ def test_no_silent_approval(oauth_server, signed_in, client):
     trusted = make_application(client_id="skip-authorization-client", skip_authorization=True)
     params = authorize_params(trusted, challenge=challenge)
     response = signed_in.get("/authorize/", params)
-    assert response.status_code == 200, (response.status_code, response.get("Location"))
-    assert "code" not in query(response.get("Location", ""))
+    assert response.status_code == 200, (response.status_code, location_of(response, ""))
+    assert "code" not in query(location_of(response, ""))
     # ... and with a live token for that client, and approval_prompt=auto.
     full_flow(signed_in, trusted)
     response = signed_in.get("/authorize/", {**params, "approval_prompt": "auto"})
-    assert response.status_code == 200, (response.status_code, response.get("Location"))
+    assert response.status_code == 200, (response.status_code, location_of(response, ""))
     # Consent still works by POST.
     response = approve(signed_in, params)
-    assert "code" in query(response["Location"])
+    assert "code" in query(location_of(response))
 
 
 # --------------------------------------------------------------- hook points
@@ -816,7 +817,7 @@ def test_iss_on_prompt_none_redirect(oauth_server, client):
     _, challenge = pkce_pair()
     response = client.get("/authorize/", {**authorize_params(app, challenge=challenge), "prompt": "none"})
     assert response.status_code == 302
-    answer = query(response["Location"])
+    answer = query(location_of(response))
     assert answer["error"] == "login_required"
     assert answer["iss"] == ISSUER
 
@@ -831,8 +832,8 @@ def test_resource_allowlist_cases(oauth_server, signed_in, client):
 
     # Two allowed resources, repeated parameters (RFC 8707).
     response = code_for([RESOURCE, SECOND_RESOURCE])
-    assert "code" in query(response["Location"])
-    assert Grant.objects.get(code=query(response["Location"])["code"]).resource == [RESOURCE, SECOND_RESOURCE]
+    assert "code" in query(location_of(response))
+    assert Grant.objects.get(code=query(location_of(response))["code"]).resource == [RESOURCE, SECOND_RESOURCE]
     Grant.objects.all().delete()
 
     for resource in (
@@ -846,7 +847,7 @@ def test_resource_allowlist_cases(oauth_server, signed_in, client):
         "https://mcp.example.com/./mcp",
     ):
         response = code_for(resource)
-        answer = query(response["Location"])
+        answer = query(location_of(response))
         assert answer.get("error") == "invalid_target", (resource, answer)
         assert "code" not in answer
     assert Grant.objects.count() == 0
@@ -855,7 +856,7 @@ def test_resource_allowlist_cases(oauth_server, signed_in, client):
     _, challenge = pkce_pair()
     verifier, challenge = pkce_pair()
     response = approve(signed_in, authorize_params(app, challenge=challenge, resource=[RESOURCE, SECOND_RESOURCE]))
-    code = query(response["Location"])["code"]
+    code = query(location_of(response))["code"]
     response = exchange(client, app, code, verifier, resource=SECOND_RESOURCE)
     assert response.status_code == 200, response.content
 
