@@ -222,6 +222,10 @@ _EXPECTED_AXES = {
     "AUTH_EMAIL_PLACEMENT", "AUTH_PHONE_PLACEMENT", "AUTH_PASSWORD_PLACEMENT",
     "AUTH_MAGIC_LINK_PLACEMENT", "AUTH_SSO_PLACEMENT", "AUTH_OAUTH_PLACEMENT",
     "AUTH_QR_PLACEMENT", "AUTH_PASSKEY_PLACEMENT",
+    # Doors of their own, closed by default (0.55): service API keys, the
+    # staff admin API, RFC 7662 introspection, OpenID discovery.
+    "AUTH_SERVICE_API_KEYS", "AUTH_ADMIN_API", "AUTH_TOKEN_INTROSPECTION",
+    "AUTH_OPENID_DISCOVERY",
 }
 
 #: Placement axes are enum-kind (string default) and gate no operations —
@@ -243,7 +247,7 @@ def test_capabilities_axes_inventory():
     login-grant-existing-accounts policy, all grouped."""
     doc = _capabilities()
     assert {a["key"] for a in doc["axes"]} == _EXPECTED_AXES
-    assert len(doc["axes"]) == 32
+    assert len(doc["axes"]) == 36
     for axis in doc["axes"]:
         expected_kind = "enum" if axis["key"] in _ENUM_AXES else "bool"
         assert axis["kind"] == expected_kind, axis["key"]
