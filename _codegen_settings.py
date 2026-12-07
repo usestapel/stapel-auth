@@ -182,6 +182,12 @@ def settings_kwargs(
         TWILIO_PHONE_NUMBER="",
         TWILIO_VERIFY_SERVICE_SID="",
         REST_FRAMEWORK=rest_framework,
+        # The contract and the suite describe the WHOLE surface: every door and
+        # every admin block on. A deployment's own configuration decides what
+        # it mounts (stapel_auth.urls consults the flags); the published
+        # schema is what the frontend pairs are generated from, and it has to
+        # name every operation any deployment may turn on.
+        STAPEL_AUTH=dict(FULL_SURFACE),
         # Service settings
         URL_PREFIX="auth/",
         SERVICE_NAME="Iron Auth Test",
@@ -201,6 +207,47 @@ def settings_kwargs(
         } if "sqlite" in database["ENGINE"] else {}),
     )
     return kwargs
+
+
+#: Every axis that mounts a route, on. The suite and the contract emitter run
+#: against this; tests of the closed-by-default behaviour build their own.
+FULL_SURFACE = {
+    "AUTH_ANONYMOUS": True,
+    "AUTH_EMAIL_LOGIN": True,
+    "AUTH_EMAIL_REGISTRATION": True,
+    "AUTH_PHONE_LOGIN": True,
+    "AUTH_PHONE_REGISTRATION": True,
+    "AUTH_OAUTH_LOGIN": True,
+    "AUTH_OAUTH_REGISTRATION": True,
+    "AUTH_SSO_LOGIN": True,
+    "AUTH_SSO_REGISTRATION": True,
+    "AUTH_QR_LOGIN": True,
+    "AUTH_PASSKEY_LOGIN": True,
+    "AUTH_MAGIC_LINK_LOGIN": True,
+    "AUTH_TOTP": True,
+    "AUTH_LOGIN_GRANT": True,
+    "AUTH_LEGACY_TOKEN_LOGIN": True,
+    "AUTH_PASSWORD_LOGIN": True,
+    "AUTH_PASSWORD_REGISTRATION": True,
+    "AUTH_SERVICE_API_KEYS": True,
+    "AUTH_ADMIN_API": True,
+    "AUTH_TOKEN_INTROSPECTION": True,
+    "AUTH_OPENID_DISCOVERY": True,
+}
+
+
+#: The axes whose PRODUCT default is closed but which the suite's tests (written
+#: before the defaults flipped) read as open. Overlaid on the test process's
+#: settings object only; the shipped defaults are ``stapel_auth.conf.DEFAULTS``.
+SUITE_OPEN_DEFAULTS = {
+    key: True for key in (
+        "AUTH_ANONYMOUS", "AUTH_PHONE_LOGIN", "AUTH_PHONE_REGISTRATION",
+        "AUTH_OAUTH_LOGIN", "AUTH_OAUTH_REGISTRATION", "AUTH_SSO_LOGIN",
+        "AUTH_SSO_REGISTRATION", "AUTH_QR_LOGIN", "AUTH_PASSKEY_LOGIN",
+        "AUTH_MAGIC_LINK_LOGIN", "AUTH_SERVICE_API_KEYS", "AUTH_ADMIN_API",
+        "AUTH_TOKEN_INTROSPECTION", "AUTH_OPENID_DISCOVERY",
+    )
+}
 
 
 # The multi-module common path prefix drf-spectacular auto-detects in the monolith

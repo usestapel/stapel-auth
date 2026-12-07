@@ -29,6 +29,12 @@ AXIS_GROUP = axis_group_rules(
     exact={
         "AUTH_ANONYMOUS": "auth.anonymous",
         "AUTH_TOTP": "auth.mfa",
+        # Surface axes that are not sign-in methods: which service-to-service
+        # and administrative routes this deployment mounts at all.
+        "AUTH_SERVICE_API_KEYS": "auth.service_keys",
+        "AUTH_ADMIN_API": "auth.admin",
+        "AUTH_TOKEN_INTROSPECTION": "auth.openid",
+        "AUTH_OPENID_DISCOVERY": "auth.openid",
         # Login-surface axis without the *_LOGIN suffix to ride:
         # gates the grant-exchange endpoint (workspaces §B3).
         "AUTH_LOGIN_GRANT": "auth.login",

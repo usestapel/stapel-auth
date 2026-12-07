@@ -2,7 +2,7 @@
 
 Composable per-feature urlpatterns factories. Hosts can either
 
-    include('stapel_auth.urls')          # everything (legacy behavior)
+    include('stapel_auth.urls')          # what the configuration enables
 
 or assemble their own URLconf from the factories:
 
@@ -12,10 +12,10 @@ or assemble their own URLconf from the factories:
 Each factory is gated by the corresponding AUTH_* feature flags from
 stapel_auth.conf (``enabled=None`` — the default — consults the flags,
 ``enabled=True/False`` overrides them). This module's own ``urlpatterns``
-passes ``enabled=True`` everywhere so ``include('stapel_auth.urls')`` keeps
-registering the complete, unchanged URL set (paths and names identical to
-the pre-factory monolith) — per-request feature gating stays in the views,
-exactly as before.
+consults the flags everywhere, so ``include('stapel_auth.urls')`` mounts what
+the configuration enables: a feature the configuration turned off is not
+mounted (404, absent from the schema). The view-level check stays as a second
+layer.
 """
 from typing import NamedTuple
 
@@ -43,18 +43,8 @@ __all__ = [
     'get_sso_urls', 'get_mfa_urls', 'get_qr_urls', 'get_magic_link_urls',
     'get_login_grant_urls', 'get_sessions_urls', 'get_jwt_status_urls', 'get_admin_api_urls',
     'get_security_urls', 'get_openid_urls', 'get_verification_urls',
-    'get_site_bootstrap_urls', 'urlpatterns',
+    'get_site_bootstrap_urls', 'get_capabilities_urls', 'urlpatterns',
 ]
-
-
-def _gate(enabled, *flags) -> bool:
-    """Resolve a factory's on/off state: explicit arg wins, else feature flags."""
-    if enabled is not None:
-        return bool(enabled)
-    if not flags:
-        return True
-    from .conf import auth_settings
-    return any(getattr(auth_settings, flag) for flag in flags)
 
 
 class GateEntry(NamedTuple):
@@ -78,15 +68,50 @@ class GateEntry(NamedTuple):
 GATE_REGISTRY: dict = {}
 
 
+#: ``{block: (sensitive, why-always-on)}``. Declared beside the gate, not at
+#: each call site, so the table of "what is unconditional and why" is one
+#: screen. ``sensitive`` blocks are the ones a mount against their own flags
+#: turns into an unsilenceable boot error (stapel_core.surface.E001).
+_BLOCK_META = {
+    'anonymous': (True, ''),
+    'sso': (True, ''),
+    'service_keys': (True, ''),
+    'admin_api': (True, ''),
+    'introspect': (True, ''),
+    'sessions': (False, "token refresh and the caller's own session list: plumbing of every session this module issues"),
+    'jwt_status': (False, "read-only probe of the caller's own cookie tokens; mints nothing"),
+    'verification': (False, "step-up challenge endpoints: any gated flow of any module completes through them"),
+    'security': (False, "the caller's own security status, audit log and suspicious-session revoke"),
+    'capabilities': (False, "the frontend asks which doors exist before it can show any sign-in form"),
+    'error_keys': (False, "internal registry read by the translation collector; out of the product contract"),
+    'site': (False, "host to brand, asked before the first paint with no cookie and no account"),
+}
+
+
 def _gated(name, enabled, flags, patterns):
     """Register a gated URL block and apply its gate in one step.
 
     Records ``(name, flags, patterns)`` in GATE_REGISTRY unconditionally
     (the registry describes the full surface, not the current config), then
-    returns ``patterns`` or ``[]`` per ``_gate`` semantics.
+    hands the decision to ``stapel_core.django.surface.gated_urls`` — the one
+    mechanism every library uses, which also records the block in core's
+    SURFACE_REGISTRY and lets the boot checks see a block mounted against its
+    own flags. ``enabled=None`` consults the ``AUTH_*`` flags;
+    ``enabled=True/False`` overrides them.
+
+    A block with no flags is always on and must have its reason in
+    ``_BLOCK_META``.
     """
+    from stapel_core.django.surface import gated_urls
+
+    from .conf import auth_settings
+
+    sensitive, reason = _BLOCK_META.get(name, (False, ''))
     GATE_REGISTRY[name] = GateEntry(name, tuple(flags), tuple(patterns))
-    return list(patterns) if _gate(enabled, *flags) else []
+    return gated_urls(
+        f"auth.{name}", flags, patterns,
+        settings=auth_settings, enabled=enabled, sensitive=sensitive, reason=reason,
+    )
 
 
 def get_sessions_urls(enabled=None):
@@ -97,9 +122,7 @@ def get_sessions_urls(enabled=None):
     password for a session exactly like ``/password/login/``. It used to ride
     the always-on 'sessions' entry, which is how it ended up as the one
     password door with no gate at all. It now has its own gate entry; the
-    view additionally requires AUTH_PASSWORD_LOGIN per request (this module's
-    ``urlpatterns`` mounts every factory with ``enabled=True``, so the URL
-    gate alone only serves hosts that assemble their own URLconf).
+    view additionally requires AUTH_PASSWORD_LOGIN per request.
     """
     return _gated('legacy_token', enabled, ('AUTH_LEGACY_TOKEN_LOGIN',), [
         path('token/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
@@ -151,53 +174,44 @@ def get_anonymous_urls(enabled=None):
 
 
 def get_otp_urls(enabled=None):
-    """Email/phone OTP auth, me/logout/verify, authenticator change.
+    """Email and phone one-time-code auth, me/logout/verify, authenticator change.
 
-    Gated by the email/phone login+registration flags. Anonymous auth moved
-    to its own factory (get_anonymous_urls) — it is a separate axis.
+    Three blocks, because the flags are three questions: the email routes
+    follow ``AUTH_EMAIL_LOGIN``/``AUTH_EMAIL_REGISTRATION``, the phone routes
+    ``AUTH_PHONE_LOGIN``/``AUTH_PHONE_REGISTRATION`` (a deployment with only
+    email must not carry a phone door), and ``me/``, ``logout/``, ``verify/``
+    — which serve whoever signed in by any of them — are mounted while either
+    method is on. Anonymous auth is its own factory (get_anonymous_urls).
     """
-    return _gated('otp', enabled, (
-        'AUTH_EMAIL_LOGIN', 'AUTH_EMAIL_REGISTRATION',
-        'AUTH_PHONE_LOGIN', 'AUTH_PHONE_REGISTRATION',
-    ), [
-        # Email authentication (OTP-based)
+    return _gated('otp_email', enabled, ('AUTH_EMAIL_LOGIN', 'AUTH_EMAIL_REGISTRATION'), [
         path('email/request/', AuthViewSet.as_view({'post': 'email_request'}), name='email_request'),
         path('email/verify/', AuthViewSet.as_view({'post': 'email_verify'}), name='email_verify'),
-
-        # Phone authentication (OTP-based)
-        path('phone/request/', AuthViewSet.as_view({'post': 'phone_request'}), name='phone_request'),
-        path('phone/verify/', AuthViewSet.as_view({'post': 'phone_verify'}), name='phone_verify'),
-
-        # User info and logout
-        path('me/', AuthViewSet.as_view({'get': 'me'}), name='me'),
-        # POST only: a state-changing GET is a logout anybody can trigger
-        # with a link or an <img> from another site.
-        path('logout/', AuthViewSet.as_view({'post': 'logout'}), name='logout'),
-
-        # Token verification
-        path('verify/', AuthViewSet.as_view({'post': 'verify_token'}), name='verify_token'),
-
-        # ── Authenticator Change: Phone Instant ──
-        path('phone/change/instant/request-old/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_request_old'}), name='phone_instant_request_old'),
-        path('phone/change/instant/verify-old/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_verify_old'}), name='phone_instant_verify_old'),
-        path('phone/change/instant/request-new/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_request_new'}), name='phone_instant_request_new'),
-        path('phone/change/instant/verify-new/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_verify_new'}), name='phone_instant_verify_new'),
-
-        # ── Authenticator Change: Email Instant ──
         path('email/change/instant/request-old/', AuthenticatorChangeViewSet.as_view({'post': 'email_instant_request_old'}), name='email_instant_request_old'),
         path('email/change/instant/verify-old/', AuthenticatorChangeViewSet.as_view({'post': 'email_instant_verify_old'}), name='email_instant_verify_old'),
         path('email/change/instant/request-new/', AuthenticatorChangeViewSet.as_view({'post': 'email_instant_request_new'}), name='email_instant_request_new'),
         path('email/change/instant/verify-new/', AuthenticatorChangeViewSet.as_view({'post': 'email_instant_verify_new'}), name='email_instant_verify_new'),
-
-        # ── Authenticator Change: Phone Delayed ──
-        path('phone/change/delayed/initiate/', AuthenticatorChangeViewSet.as_view({'post': 'phone_delayed_initiate'}), name='phone_delayed_initiate'),
-        path('phone/change/delayed/status/', AuthenticatorChangeViewSet.as_view({'get': 'phone_delayed_status'}), name='phone_delayed_status'),
-        path('phone/change/delayed/cancel/', AuthenticatorChangeViewSet.as_view({'post': 'phone_delayed_cancel'}), name='phone_delayed_cancel'),
-
-        # ── Authenticator Change: Email Delayed ──
         path('email/change/delayed/initiate/', AuthenticatorChangeViewSet.as_view({'post': 'email_delayed_initiate'}), name='email_delayed_initiate'),
         path('email/change/delayed/status/', AuthenticatorChangeViewSet.as_view({'get': 'email_delayed_status'}), name='email_delayed_status'),
         path('email/change/delayed/cancel/', AuthenticatorChangeViewSet.as_view({'post': 'email_delayed_cancel'}), name='email_delayed_cancel'),
+    ]) + _gated('otp_phone', enabled, ('AUTH_PHONE_LOGIN', 'AUTH_PHONE_REGISTRATION'), [
+        path('phone/request/', AuthViewSet.as_view({'post': 'phone_request'}), name='phone_request'),
+        path('phone/verify/', AuthViewSet.as_view({'post': 'phone_verify'}), name='phone_verify'),
+        path('phone/change/instant/request-old/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_request_old'}), name='phone_instant_request_old'),
+        path('phone/change/instant/verify-old/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_verify_old'}), name='phone_instant_verify_old'),
+        path('phone/change/instant/request-new/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_request_new'}), name='phone_instant_request_new'),
+        path('phone/change/instant/verify-new/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_verify_new'}), name='phone_instant_verify_new'),
+        path('phone/change/delayed/initiate/', AuthenticatorChangeViewSet.as_view({'post': 'phone_delayed_initiate'}), name='phone_delayed_initiate'),
+        path('phone/change/delayed/status/', AuthenticatorChangeViewSet.as_view({'get': 'phone_delayed_status'}), name='phone_delayed_status'),
+        path('phone/change/delayed/cancel/', AuthenticatorChangeViewSet.as_view({'post': 'phone_delayed_cancel'}), name='phone_delayed_cancel'),
+    ]) + _gated('otp', enabled, (
+        'AUTH_EMAIL_LOGIN', 'AUTH_EMAIL_REGISTRATION',
+        'AUTH_PHONE_LOGIN', 'AUTH_PHONE_REGISTRATION',
+    ), [
+        path('me/', AuthViewSet.as_view({'get': 'me'}), name='me'),
+        # POST only: a state-changing GET is a logout anybody can trigger
+        # with a link or an <img> from another site.
+        path('logout/', AuthViewSet.as_view({'post': 'logout'}), name='logout'),
+        path('verify/', AuthViewSet.as_view({'post': 'verify_token'}), name='verify_token'),
     ])
 
 
@@ -340,10 +354,17 @@ def get_security_urls(enabled=None):
 
 
 def get_openid_urls(enabled=None):
-    """JWKS / OpenID discovery / token introspection. Always on."""
-    return _gated('openid', enabled, (), [
+    """JWKS / OpenID discovery (``AUTH_OPENID_DISCOVERY``) and token
+    introspection (``AUTH_TOKEN_INTROSPECTION``). Both off by default.
+
+    A monolith verifies its own tokens and publishes neither; the auth
+    service of a split deployment turns both on, because its neighbours
+    verify through them.
+    """
+    return _gated('openid', enabled, ('AUTH_OPENID_DISCOVERY',), [
         path('.well-known/jwks.json', JWKSView.as_view({'get': 'jwks'}), name='jwks'),
         path('.well-known/openid-configuration', OpenIDConfigurationView.as_view({'get': 'openid_configuration'}), name='openid-configuration'),
+    ]) + _gated('introspect', enabled, ('AUTH_TOKEN_INTROSPECTION',), [
         path('oauth2/introspect/', TokenIntrospectView.as_view(), name='oauth2_introspect'),
     ])
 
@@ -382,19 +403,32 @@ def get_site_bootstrap_urls(enabled=None):
     return _gated('site', enabled, (), list(get_site_urls()))
 
 
+def get_capabilities_urls(enabled=None):
+    """``GET capabilities/`` — which sign-in methods and features exist here.
+
+    Always on and public: the frontend reads it before it can render any
+    sign-in form. It is built from the same flags that mount the blocks, so
+    what the page shows and what the backend serves are one answer.
+    """
+    return _gated('capabilities', enabled, (), [
+        path('capabilities/', CapabilitiesView.as_view(), name='capabilities'),
+    ])
+
+
 def get_admin_api_urls(enabled=None):
-    """Service keys, capabilities, admin user broker, admin audit. Always on."""
+    """Service keys (``AUTH_SERVICE_API_KEYS``) and the admin user broker,
+    admin audit and staff roles (``AUTH_ADMIN_API``). Both off by default.
+
+    Two axes, two blocks: a deployment that only mints service keys has not
+    thereby opened the admin broker, and the other way round.
+    """
     # SimpleRouter: no API root view, so the bare v1/ prefix stays free for a
     # sibling module mounted under the same prefix.
     router = SimpleRouter(trailing_slash=False)
     router.register(r'service-keys', ServiceAPIKeyViewSet, basename='service-keys')
-    return _gated('admin_api', enabled, (), [
-        # Router URLs
+    return _gated('service_keys', enabled, ('AUTH_SERVICE_API_KEYS',), [
         path('', include(router.urls)),
-
-        # ── Auth Capabilities ──────────────────────────────────────────────────
-        path('capabilities/', CapabilitiesView.as_view(), name='capabilities'),
-
+    ]) + _gated('admin_api', enabled, ('AUTH_ADMIN_API',), [
         # ── Admin User Broker ─────────────────────────────────────────────────
         path('admin-users/', AdminUserViewSet.as_view({'post': 'create_user'}), name='admin-users'),
 
@@ -407,26 +441,28 @@ def get_admin_api_urls(enabled=None):
     ])
 
 
-# Full URL set — identical paths and names to the pre-factory monolithic
-# urls.py. Feature flags are enforced per-request inside the views (403),
-# exactly as before; pass the factories to your own URLconf if you want
-# disabled features to 404 instead.
+# Full URL set. The ``AUTH_*`` flags decide what is mounted (``enabled=None``):
+# a method or surface that the configuration turned off does not exist — 404,
+# and absent from the OpenAPI schema. Until 0.55 this passed ``enabled=True``
+# everywhere and left the answer to each view (a 403 that confirmed the route).
+# A host that assembles its own URLconf can still pass ``enabled=True/False``.
 urlpatterns = (
-    get_sessions_urls(enabled=True)
-    + get_jwt_status_urls(enabled=True)
-    + get_otp_urls(enabled=True)
-    + get_anonymous_urls(enabled=True)
-    + get_oauth_urls(enabled=True)
-    + get_admin_api_urls(enabled=True)
-    + get_password_urls(enabled=True)
-    + get_qr_urls(enabled=True)
-    + get_security_urls(enabled=True)
-    + get_mfa_urls(enabled=True)
-    + get_magic_link_urls(enabled=True)
-    + get_login_grant_urls(enabled=True)
-    + get_sso_urls(enabled=True)
-    + get_openid_urls(enabled=True)
-    + get_verification_urls(enabled=True)
-    + get_error_keys_urls(enabled=True)
-    + get_site_bootstrap_urls(enabled=True)
+    get_sessions_urls()
+    + get_jwt_status_urls()
+    + get_otp_urls()
+    + get_anonymous_urls()
+    + get_oauth_urls()
+    + get_capabilities_urls()
+    + get_admin_api_urls()
+    + get_password_urls()
+    + get_qr_urls()
+    + get_security_urls()
+    + get_mfa_urls()
+    + get_magic_link_urls()
+    + get_login_grant_urls()
+    + get_sso_urls()
+    + get_openid_urls()
+    + get_verification_urls()
+    + get_error_keys_urls()
+    + get_site_bootstrap_urls()
 )

@@ -14,6 +14,7 @@ from stapel_auth.urls_v1 import (  # noqa: F401  (re-export, see docstring)
     GATE_REGISTRY,
     get_admin_api_urls,
     get_anonymous_urls,
+    get_capabilities_urls,
     get_jwt_status_urls,
     get_login_grant_urls,
     get_magic_link_urls,
@@ -35,6 +36,7 @@ __all__ = [
     'get_sso_urls', 'get_mfa_urls', 'get_qr_urls', 'get_magic_link_urls',
     'get_login_grant_urls', 'get_sessions_urls', 'get_jwt_status_urls', 'get_admin_api_urls',
     'get_security_urls', 'get_openid_urls', 'get_verification_urls',
+    'get_capabilities_urls',
     'urlpatterns',
 ]
 

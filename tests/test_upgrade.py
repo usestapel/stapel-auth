@@ -553,6 +553,9 @@ class URLFactoryEquivalenceTests(TestCase):
         return found
 
     def test_assembled_urlpatterns_identical_to_monolith(self):
+        # With the whole surface switched on (the suite's configuration) the
+        # flag-driven urlpatterns are the full URL set, paths and names
+        # unchanged from the pre-factory monolith.
         from stapel_auth import urls_v1 as auth_urls
 
         actual = self._collect(auth_urls.urlpatterns)
@@ -574,6 +577,7 @@ class URLFactoryEquivalenceTests(TestCase):
             auth_urls.get_otp_urls,
             auth_urls.get_anonymous_urls,
             auth_urls.get_oauth_urls,
+            auth_urls.get_capabilities_urls,
             auth_urls.get_admin_api_urls,
             auth_urls.get_password_urls,
             auth_urls.get_qr_urls,

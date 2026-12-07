@@ -64,7 +64,7 @@ TRIAD = ("schema.json", "flows.json", "errors.json")
 # schema.v2.json: the same surface in contract profile 2 (stapel-tools
 # codegen), next to the profile-1 schema.json existing consumers pin.
 ARTIFACTS = TRIAD + ("schema.v2.json", "capabilities.json", "llms.txt")
-LLMS_TXT_BUDGET = "8200"
+LLMS_TXT_BUDGET = "8400"
 
 
 def _emit(out_dir: Path) -> None:

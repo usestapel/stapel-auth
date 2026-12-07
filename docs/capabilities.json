@@ -1,12 +1,12 @@
 {
   "module": "stapel-auth",
-  "version": "0.54.1",
+  "version": "0.55.0",
   "provides": "User authentication and account access: sign-up and sign-in with email or phone one-time codes, passwords, social (OAuth) accounts, corporate SSO (SAML/OIDC), magic links, QR hand-off and passkeys; guest (anonymous) access; two-factor authentication and step-up verification; session and device management with a security audit trail.",
   "axes": [
     {
       "key": "AUTH_ANONYMOUS",
       "kind": "bool",
-      "default": true,
+      "default": false,
       "group": "auth.anonymous",
       "gates": {
         "operations": [
@@ -48,19 +48,10 @@
     {
       "key": "AUTH_PHONE_REGISTRATION",
       "kind": "bool",
-      "default": true,
+      "default": false,
       "group": "auth.registration",
       "gates": {
         "operations": [
-          "auth_api_v1_email_change_delayed_cancel_create",
-          "auth_api_v1_email_change_delayed_initiate_create",
-          "auth_api_v1_email_change_delayed_status_retrieve",
-          "auth_api_v1_email_change_instant_request_new_create",
-          "auth_api_v1_email_change_instant_request_old_create",
-          "auth_api_v1_email_change_instant_verify_new_create",
-          "auth_api_v1_email_change_instant_verify_old_create",
-          "auth_api_v1_email_request_create",
-          "auth_api_v1_email_verify_create",
           "auth_api_v1_logout_create",
           "auth_api_v1_me_retrieve",
           "auth_api_v1_phone_change_delayed_cancel_create",
@@ -103,15 +94,6 @@
           "auth_api_v1_email_verify_create",
           "auth_api_v1_logout_create",
           "auth_api_v1_me_retrieve",
-          "auth_api_v1_phone_change_delayed_cancel_create",
-          "auth_api_v1_phone_change_delayed_initiate_create",
-          "auth_api_v1_phone_change_delayed_status_retrieve",
-          "auth_api_v1_phone_change_instant_request_new_create",
-          "auth_api_v1_phone_change_instant_request_old_create",
-          "auth_api_v1_phone_change_instant_verify_new_create",
-          "auth_api_v1_phone_change_instant_verify_old_create",
-          "auth_api_v1_phone_request_create",
-          "auth_api_v1_phone_verify_create",
           "auth_api_v1_verify_create"
         ],
         "co_gates": [
@@ -128,7 +110,7 @@
     {
       "key": "AUTH_OAUTH_REGISTRATION",
       "kind": "bool",
-      "default": true,
+      "default": false,
       "group": "auth.registration",
       "gates": {
         "operations": [
@@ -152,7 +134,7 @@
     {
       "key": "AUTH_SSO_REGISTRATION",
       "kind": "bool",
-      "default": true,
+      "default": false,
       "group": "auth.registration",
       "gates": {
         "operations": [
@@ -251,19 +233,10 @@
     {
       "key": "AUTH_PHONE_LOGIN",
       "kind": "bool",
-      "default": true,
+      "default": false,
       "group": "auth.login",
       "gates": {
         "operations": [
-          "auth_api_v1_email_change_delayed_cancel_create",
-          "auth_api_v1_email_change_delayed_initiate_create",
-          "auth_api_v1_email_change_delayed_status_retrieve",
-          "auth_api_v1_email_change_instant_request_new_create",
-          "auth_api_v1_email_change_instant_request_old_create",
-          "auth_api_v1_email_change_instant_verify_new_create",
-          "auth_api_v1_email_change_instant_verify_old_create",
-          "auth_api_v1_email_request_create",
-          "auth_api_v1_email_verify_create",
           "auth_api_v1_logout_create",
           "auth_api_v1_me_retrieve",
           "auth_api_v1_phone_change_delayed_cancel_create",
@@ -306,15 +279,6 @@
           "auth_api_v1_email_verify_create",
           "auth_api_v1_logout_create",
           "auth_api_v1_me_retrieve",
-          "auth_api_v1_phone_change_delayed_cancel_create",
-          "auth_api_v1_phone_change_delayed_initiate_create",
-          "auth_api_v1_phone_change_delayed_status_retrieve",
-          "auth_api_v1_phone_change_instant_request_new_create",
-          "auth_api_v1_phone_change_instant_request_old_create",
-          "auth_api_v1_phone_change_instant_verify_new_create",
-          "auth_api_v1_phone_change_instant_verify_old_create",
-          "auth_api_v1_phone_request_create",
-          "auth_api_v1_phone_verify_create",
           "auth_api_v1_verify_create"
         ],
         "co_gates": [
@@ -331,7 +295,7 @@
     {
       "key": "AUTH_OAUTH_LOGIN",
       "kind": "bool",
-      "default": true,
+      "default": false,
       "group": "auth.login",
       "gates": {
         "operations": [
@@ -355,7 +319,7 @@
     {
       "key": "AUTH_SSO_LOGIN",
       "kind": "bool",
-      "default": true,
+      "default": false,
       "group": "auth.login",
       "gates": {
         "operations": [
@@ -412,7 +376,7 @@
     {
       "key": "AUTH_QR_LOGIN",
       "kind": "bool",
-      "default": true,
+      "default": false,
       "group": "auth.login",
       "gates": {
         "operations": [
@@ -432,7 +396,7 @@
     {
       "key": "AUTH_PASSKEY_LOGIN",
       "kind": "bool",
-      "default": true,
+      "default": false,
       "group": "auth.login",
       "gates": {
         "operations": [
@@ -457,7 +421,7 @@
     {
       "key": "AUTH_MAGIC_LINK_LOGIN",
       "kind": "bool",
-      "default": true,
+      "default": false,
       "group": "auth.login",
       "gates": {
         "operations": [
@@ -518,6 +482,77 @@
       "curated": {
         "summary": "Deprecated alias of password sign-in for clients pinned to the old token-pair response. Off by default; needs password sign-in on as well.",
         "business_label": "Sign-in through the legacy token endpoint"
+      }
+    },
+    {
+      "key": "AUTH_SERVICE_API_KEYS",
+      "kind": "bool",
+      "default": false,
+      "group": "auth.service_keys",
+      "gates": {
+        "operations": [
+          "auth_api_v1_service_keys_create",
+          "auth_api_v1_service_keys_destroy",
+          "auth_api_v1_service_keys_list",
+          "auth_api_v1_service_keys_partial_update",
+          "auth_api_v1_service_keys_retrieve",
+          "auth_api_v1_service_keys_update"
+        ],
+        "co_gates": []
+      },
+      "curated": {
+        "summary": "Administrators can mint and revoke the keys other services present to call this one. Off by default — a single deployment with no neighbours has no use for the routes.",
+        "business_label": "Service API keys for other services"
+      }
+    },
+    {
+      "key": "AUTH_ADMIN_API",
+      "kind": "bool",
+      "default": false,
+      "group": "auth.admin",
+      "gates": {
+        "operations": [
+          "auth_api_v1_admin_audit_retrieve",
+          "auth_api_v1_admin_users_create",
+          "auth_api_v1_staff_roles_create",
+          "auth_api_v1_staff_roles_destroy",
+          "auth_api_v1_staff_roles_list"
+        ],
+        "co_gates": []
+      },
+      "curated": {
+        "summary": "Staff can create accounts on someone's behalf, read the admin audit log and assign staff roles over the API. Off by default — the admin site covers a single deployment.",
+        "business_label": "Admin user broker and staff roles"
+      }
+    },
+    {
+      "key": "AUTH_TOKEN_INTROSPECTION",
+      "kind": "bool",
+      "default": false,
+      "group": "auth.openid",
+      "gates": {
+        "operations": [
+          "auth_api_v1_oauth2_introspect_create"
+        ],
+        "co_gates": []
+      },
+      "curated": {
+        "summary": "Other services can ask whether a token is still live. Off by default; the auth service of a split deployment turns it on.",
+        "business_label": "Token introspection for neighbouring services"
+      }
+    },
+    {
+      "key": "AUTH_OPENID_DISCOVERY",
+      "kind": "bool",
+      "default": false,
+      "group": "auth.openid",
+      "gates": {
+        "operations": [],
+        "co_gates": []
+      },
+      "curated": {
+        "summary": "Publishes the JWKS and the OpenID configuration so neighbours and external relying parties can verify tokens. Off by default; a monolith verifies its own tokens.",
+        "business_label": "Public signing keys and OpenID discovery"
       }
     },
     {

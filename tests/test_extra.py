@@ -896,6 +896,7 @@ class CapabilitiesViewTests(APITestCase):
         self.assertFalse(response.data['login']['email'])
         self.assertFalse(response.data['login']['phone'])
 
+    @override_settings(STAPEL_AUTH={})  # the shipped defaults, not the suite's open surface
     def test_password_disabled_by_default(self):
         response = self.client.get(reverse('capabilities'))
         self.assertFalse(response.data['registration']['password'])
@@ -1094,12 +1095,14 @@ class FeatureFlagGateTests(APITestCase):
         response = self.client.post(reverse('email_request'), {'email': 'test@example.com'})
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
+    @override_settings(STAPEL_AUTH={})  # the shipped defaults, not the suite's open surface
     def test_password_login_blocked_by_default(self):
         response = self.client.post(reverse('password_login'), {
             'login': 'user@example.com', 'password': 'pass'
         })
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
+    @override_settings(STAPEL_AUTH={})  # the shipped defaults, not the suite's open surface
     def test_password_register_blocked_by_default(self):
         response = self.client.post(reverse('password_register'), {
             'email': 'new@example.com', 'password': 'secure_pass_123'
