@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 
-def _configure() -> None:
+def _configure(surface_off: tuple = ()) -> None:
     """Configure + boot the single-module Django instance for emission."""
     # Flat package layout (package-dir={"stapel_auth":"."}) puts subdirs like
     # openid/ at the repo root; `python -m` prepends cwd to sys.path, so a repo-root
@@ -62,7 +62,7 @@ def _configure() -> None:
         from stapel_auth._codegen_settings import settings_kwargs
 
         settings.configure(
-            **settings_kwargs(root_urlconf="stapel_auth.codegen_urls", contract=True)
+            **settings_kwargs(root_urlconf="stapel_auth.codegen_urls", contract=True, surface_off=surface_off)
         )
 
     import django
@@ -152,9 +152,17 @@ def main(argv: list[str] | None = None) -> int:
         default="docs",
         help="Output directory for the triad (default: docs).",
     )
+    parser.add_argument(
+        "--off",
+        action="append",
+        default=[],
+        metavar="AXIS",
+        help="Emit with this STAPEL_AUTH axis off (repeatable): what the contract "
+        "of a deployment without it looks like. Never for docs/.",
+    )
     args = parser.parse_args(argv)
 
-    _configure()
+    _configure(tuple(args.off))
 
     # Reuse the shared mechanism's byte-stable emitters (contract-pipeline.md §2:
     # "the single-module harness already exists"). We call the three triad

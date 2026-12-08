@@ -473,9 +473,12 @@
       "default": false,
       "group": "auth.oauth_server",
       "gates": {
-        "operations": [],
+        "operations": [
+          "auth_api_v1_connections_destroy",
+          "auth_api_v1_connections_retrieve"
+        ],
         "co_gates": [],
-        "behavior": "When on, get_oauth_server_urls() mounts authorize/, token/, revoke_token/, introspect/ and /.well-known/oauth-authorization-server (django-oauth-toolkit views, not part of docs/schema.json). Security posture is fixed by the settings builder; the host configures issuer, resources, client-document hosts, scopes and lifetimes in STAPEL_AUTH['OAUTH_SERVER']."
+        "behavior": "When on, get_oauth_server_urls() mounts authorize/, token/, revoke_token/, introspect/ and /.well-known/oauth-authorization-server (django-oauth-toolkit views, not part of docs/schema.json), and the v1 set gains connections/ (the signed-in user's connected applications: list, and disconnect one; first-party sessions only). Off: none of these is mounted or in the schema. Security posture is fixed by the settings builder; the host configures issuer, resources, client-document hosts, scopes and lifetimes in STAPEL_AUTH['OAUTH_SERVER']."
       },
       "curated": {
         "summary": "Third-party clients get user-consented, resource-bound tokens over OAuth 2.1 (code + PKCE, rotating refresh, metadata-document clients from allowlisted hosts). Needs the oauth-server extra. Off by default.",
@@ -898,7 +901,7 @@
       "consumer": "frontend"
     }
   ],
-  "operations_total": 122,
+  "operations_total": 124,
   "requires": [
     {
       "module": "stapel-core",

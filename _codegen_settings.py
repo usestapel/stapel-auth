@@ -30,6 +30,7 @@ def settings_kwargs(
     *,
     root_urlconf: str = "stapel_auth.urls",
     contract: bool = False,
+    surface_off: tuple = (),
 ) -> dict:
     """Return the ``settings.configure(**kwargs)`` for a single-module auth instance.
 
@@ -197,7 +198,7 @@ def settings_kwargs(
         # it mounts (stapel_auth.urls consults the flags); the published
         # schema is what the frontend pairs are generated from, and it has to
         # name every operation any deployment may turn on.
-        STAPEL_AUTH=dict(FULL_SURFACE),
+        STAPEL_AUTH=_surface(contract, surface_off),
         # Service settings
         URL_PREFIX="auth/",
         SERVICE_NAME="Iron Auth Test",
@@ -246,6 +247,24 @@ FULL_SURFACE = {
     "AUTH_TOKEN_INTROSPECTION": True,
     "AUTH_OPENID_DISCOVERY": True,
 }
+
+
+#: Axes on in the contract emission only. The suite keeps them at their
+#: product default (off) and its tests turn them on where they test them:
+#: the authorization server's posture checks fire on every `check` once its
+#: axis is on, and the suite runs checks with the server unconfigured.
+CONTRACT_ONLY_SURFACE = {"AUTH_OAUTH_SERVER": True}
+
+
+def _surface(contract: bool, surface_off) -> dict:
+    """``STAPEL_AUTH`` of the instance: the whole surface (plus
+    :data:`CONTRACT_ONLY_SURFACE` when emitting the contract), minus the axes
+    named in *surface_off* (an emission with an axis off proves what that
+    axis adds to the contract and nothing else)."""
+    surface = {**FULL_SURFACE, **(CONTRACT_ONLY_SURFACE if contract else {})}
+    for axis in surface_off:
+        surface[axis] = False
+    return surface
 
 
 #: The axes whose PRODUCT default is closed but which the suite's tests (written

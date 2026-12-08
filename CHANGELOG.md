@@ -290,6 +290,24 @@ Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface g
   (`SCOPES` with no `READ_ONLY_SCOPES` and no `DEFAULT_SCOPES`) now fails
   `E029` and must list one of them.
 
+### Added — connected applications: the user's list and disconnect (same unreleased slice)
+
+- `GET <auth api>/v1/connections/` (`?include=ended`) and `DELETE
+  <auth api>/v1/connections/<id>/`, block `oauth_server_connections` of
+  `AUTH_OAUTH_SERVER` (`get_oauth_connections_urls()`, part of
+  `stapel_auth.urls`): off, not mounted and not in the schema. Disconnect goes
+  through `end_connection` only (`user_revoked`, the user as actor), is
+  idempotent (204 again), answers 404 for any id the caller does not hold and
+  503 `error.503.connection_end_failed` when the revocation store refuses a
+  minted token (nothing ended).
+- Only a first-party session may call: a delegated token or an access token
+  this server issued gets 403 `error.403.first_party_session_required`.
+- Schema components `ConnectedApplication`, `ConnectedApplicationList`,
+  `ConnectionScope`, `ConnectionResource`. The contract is emitted with
+  `AUTH_OAUTH_SERVER` on; `python -m stapel_auth._codegen --off <AXIS>`
+  emits a deployment without an axis (the test asserts the difference is
+  exactly the two paths and four components).
+
 ## [0.55.0] — 2026-12-07
 
 Minor, **breaking defaults**. No migration. Requires stapel-core 0.101.0

@@ -220,6 +220,10 @@
       "hash": "7f2fa8c16dd48c8f",
       "origin": "llm"
     },
+    "error.403.first_party_session_required": {
+      "hash": "79d36d97d926d6db",
+      "origin": "llm"
+    },
     "error.403.grant_existing_account": {
       "hash": "ca741c6cb12219dd",
       "origin": "imported"
@@ -335,6 +339,10 @@
     "error.500.send_failed": {
       "hash": "6401f8f4d83cb35c",
       "origin": "seed:stapel-builtin"
+    },
+    "error.503.connection_end_failed": {
+      "hash": "d2c2c29d887c46f4",
+      "origin": "llm"
     },
     "error.503.verification_unavailable": {
       "hash": "d85679ea648d2ae1",
@@ -562,6 +570,10 @@
       "hash": "7f2fa8c16dd48c8f",
       "origin": "llm"
     },
+    "error.403.first_party_session_required": {
+      "hash": "79d36d97d926d6db",
+      "origin": "llm"
+    },
     "error.403.grant_existing_account": {
       "hash": "ca741c6cb12219dd",
       "origin": "imported"
@@ -681,6 +693,10 @@
     "error.500.send_failed": {
       "hash": "6401f8f4d83cb35c",
       "origin": "seed:stapel-builtin"
+    },
+    "error.503.connection_end_failed": {
+      "hash": "d2c2c29d887c46f4",
+      "origin": "llm"
     },
     "error.503.verification_unavailable": {
       "hash": "d85679ea648d2ae1",

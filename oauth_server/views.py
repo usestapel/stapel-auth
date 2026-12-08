@@ -668,12 +668,9 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         client_host = consent.ascii_host(urlsplit(application.client_id).hostname or "") if from_document else None
         verified_name = self.verified_name(application)
         redirect_host, loopback = consent.redirect_target(data["redirect_uri"])
-        resources = [
-            config["RESOURCE_LABELS"].get(resource) or consent.ascii_host(urlsplit(resource).hostname or "")
-            for resource in data["resources"]
-        ]
-        scopes = [(name, texts.get(f"scope.{name}") or config["SCOPES"].get(name, "")) for name in data["scopes"]]
-        read_only = bool(data["scopes"]) and set(data["scopes"]) <= set(config["READ_ONLY_SCOPES"])
+        resources = [label for _, label in consent.resource_labels(data["resources"], config)]
+        scopes = consent.scope_descriptions(data["scopes"], texts, config)
+        read_only = consent.grant_is_read_only(data["scopes"], config)
         identity = consent.identity_block(
             texts,
             client_host=client_host,

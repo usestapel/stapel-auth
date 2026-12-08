@@ -65,6 +65,8 @@ from rest_framework.test import APIClient
 
 from stapel_core.django.jwt.provider import jwt_provider
 
+from stapel_auth.urls_v1 import oauth_connections_patterns
+
 REPO = Path(__file__).resolve().parent.parent
 SCHEMA = json.loads((REPO / "docs" / "schema.json").read_text())
 
@@ -72,6 +74,9 @@ SCHEMA = json.loads((REPO / "docs" / "schema.json").read_text())
 urlpatterns = [
     url_path("auth/api/", include("stapel_auth.urls")),
     url_path("auth/api/", include("stapel_gdpr.urls")),
+    # Behind AUTH_OAUTH_SERVER, which the emission turns on and the suite does
+    # not (the server's posture checks would fire on every `check`).
+    url_path("auth/api/v1/", include(oauth_connections_patterns())),
 ]
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls(__name__)]
@@ -420,6 +425,39 @@ UNDRIVABLE = {
         "which the suite's permissive REST_FRAMEWORK does not set, so the "
         "generator refuses in-process whatever the test overrides afterwards.",
 }
+
+
+# ── connected applications (AUTH_OAUTH_SERVER) ───────────────────────────────
+
+
+def oauth_server_on():
+    return override_settings(STAPEL_AUTH={
+        "AUTH_OAUTH_SERVER": True,
+        "OAUTH_SERVER": {
+            "ISSUER": "https://auth.example.com",
+            "RESOURCES": ["https://api.example.com/mcp"],
+            "SCOPES": {"read": "Read your data"},
+        },
+    })
+
+
+@recipe("GET", "/connections/")
+def _connections_list(call):
+    pytest.importorskip("oauth2_provider")
+    from datetime import timedelta
+
+    from stapel_auth.oauth_server.models import Connection
+
+    user = make_user()
+    now = timezone.now()
+    Connection.objects.create(
+        user=user, client_id="https://app.example.com/client.json", client_host="app.example.com",
+        client_name="Example", redirect_uri="https://app.example.com/cb", redirect_host="app.example.com",
+        resources=["https://api.example.com/mcp"], scopes=["read"], status="active",
+        consented_at=now, activated_at=now, last_used_at=now, absolute_expires_at=now + timedelta(days=30),
+    )
+    with oauth_server_on():
+        return call(client_for(user))
 
 
 # ── admin / capabilities ─────────────────────────────────────────────────────

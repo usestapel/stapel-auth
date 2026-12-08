@@ -326,6 +326,154 @@
         }
       }
     },
+    "/auth/api/v1/connections/": {
+      "get": {
+        "operationId": "auth_api_v1_connections_retrieve",
+        "description": "Active connections of the signed-in user. include=ended adds the ended ones still kept (30 days). Refused (403) to a connected application itself.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser, FirstPartyPrincipalOnly`",
+        "summary": "List the applications connected to the account",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include",
+            "schema": {
+              "enum": [
+                "ended"
+              ],
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "ended: also list the ended connections still kept (30 days).\n\n* `ended` - ended"
+          }
+        ],
+        "tags": [
+          "auth"
+        ],
+        "security": [
+          {
+            "JWTCookieAuth": []
+          },
+          {
+            "JWTBearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectedApplicationList"
+                },
+                "examples": {
+                  "ConnectedApplicationList": {
+                    "value": {
+                      "ended_truncated": false
+                    }
+                  }
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": ""
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.403.first_party_session_required",
+              "error.403.mfa_enrollment_required"
+            ]
+          }
+        }
+      }
+    },
+    "/auth/api/v1/connections/{connection_id}/": {
+      "delete": {
+        "operationId": "auth_api_v1_connections_destroy",
+        "description": "Ends the connection at once: its refresh token, access tokens and every delegated token minted for it stop working. 204 also when it had already ended; 404 for an id the user does not hold. 503 when a minted token could not be revoked (nothing ended; retry).\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser, FirstPartyPrincipalOnly`",
+        "summary": "Disconnect an application",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "auth"
+        ],
+        "security": [
+          {
+            "JWTCookieAuth": []
+          },
+          {
+            "JWTBearerAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No response body"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.403.first_party_session_required",
+              "error.403.mfa_enrollment_required"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.404.not_found"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.503.connection_end_failed"
+            ]
+          }
+        }
+      }
+    },
     "/auth/api/v1/dsar": {
       "get": {
         "operationId": "auth_api_v1_dsar_list",
@@ -11742,6 +11890,173 @@
           "can_cancel",
           "grace_ends_at",
           "status"
+        ]
+      },
+      "ConnectedApplication": {
+        "type": "object",
+        "description": "One application the user connected to the account (one consent).",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Connection UUID; the path parameter of the disconnect call",
+            "example": "550e8400-e29b-41d4-a716-446655440000"
+          },
+          "client_name": {
+            "type": "string",
+            "description": "The application's own name, as the consent page showed it; verified only when client_verified is true",
+            "example": "Example assistant"
+          },
+          "client_host": {
+            "type": "string",
+            "description": "Verified host of the application (its client metadata document), empty for a registered application",
+            "example": "assistant.example.com"
+          },
+          "client_verified": {
+            "type": "boolean",
+            "description": "Whether the name is vouched for by the operator",
+            "example": false
+          },
+          "redirect_host": {
+            "type": "string",
+            "description": "Host the consent answer was sent to, empty when that is an application on this device",
+            "example": "app.example.org"
+          },
+          "on_this_device": {
+            "type": "boolean",
+            "description": "Whether the answer went to a loopback address (an application on the user's own device)",
+            "example": false
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionScope"
+            },
+            "description": "Granted scopes with their descriptions"
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionResource"
+            },
+            "description": "Resources the connection may be used at"
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "Whether every granted scope only reads",
+            "example": true
+          },
+          "consented_at": {
+            "type": "string",
+            "description": "When the user allowed it",
+            "example": "2026-12-01T10:00:00Z"
+          },
+          "last_used_at": {
+            "type": "string",
+            "nullable": true,
+            "description": "Last refresh or token exchange",
+            "example": "2026-12-02T08:30:00Z"
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "Absolute end, never moved",
+            "example": "2027-03-01T10:00:00Z"
+          },
+          "idle_expires_at": {
+            "type": "string",
+            "nullable": true,
+            "description": "When it ends unless used again (never past expires_at)",
+            "example": "2027-01-01T08:30:00Z"
+          },
+          "approved_ip": {
+            "type": "string",
+            "nullable": true,
+            "description": "Address of the browser that allowed it; null once ended",
+            "example": "203.0.113.7"
+          },
+          "approved_user_agent": {
+            "type": "string",
+            "description": "Browser that allowed it; empty once ended",
+            "example": "Mozilla/5.0"
+          },
+          "status": {
+            "type": "string",
+            "description": "active or ended",
+            "example": "active"
+          },
+          "ended_at": {
+            "type": "string",
+            "nullable": true,
+            "description": "When it ended; null while active"
+          },
+          "end_reason": {
+            "type": "string",
+            "description": "Why it ended (user_revoked, revoke_all, session_compromised, account_deactivated, token_replay, client_revoked, absolute_expired, idle_expired, principal_refused); empty while active",
+            "example": ""
+          }
+        },
+        "required": [
+          "client_host",
+          "client_name",
+          "client_verified",
+          "id"
+        ]
+      },
+      "ConnectedApplicationList": {
+        "type": "object",
+        "description": "The signed-in user's connected applications.",
+        "properties": {
+          "connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectedApplication"
+            },
+            "description": "Active connections, newest first; with include=ended, then the ended ones still kept (30 days), newest end first"
+          },
+          "ended_truncated": {
+            "type": "boolean",
+            "description": "True when more ended connections are kept than the list carries",
+            "example": false
+          }
+        }
+      },
+      "ConnectionResource": {
+        "type": "object",
+        "description": "One resource the connection may be used at.",
+        "properties": {
+          "uri": {
+            "type": "string",
+            "description": "Resource indicator (RFC 8707) as granted",
+            "example": "https://mcp.example.com/mcp"
+          },
+          "label": {
+            "type": "string",
+            "description": "Human label for it (the operator's, else its host)",
+            "example": "mcp.example.com"
+          }
+        },
+        "required": [
+          "label",
+          "uri"
+        ]
+      },
+      "ConnectionScope": {
+        "type": "object",
+        "description": "One granted scope.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Scope name as granted",
+            "example": "read"
+          },
+          "description": {
+            "type": "string",
+            "description": "What the scope allows, in the request's language",
+            "example": "Read your data"
+          }
+        },
+        "required": [
+          "description",
+          "name"
         ]
       },
       "DataOwnerHealthDTO": {

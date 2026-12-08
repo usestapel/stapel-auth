@@ -1,6 +1,6 @@
 # Errors — Русский
 
-`147` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
+`149` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
 
 | Код | Статус | Параметры | Действие | Текст |
 |---|---|---|---|---|
@@ -86,6 +86,7 @@
 | `error.402.payment_required` | 402 | — | `retry` | Требуется оплата |
 | `error.403.change_requires_current` | 403 | — | `verify` | Чтобы изменить подтверждённые эл. почту или телефон, нужен код, отправленный на текущие. Воспользуйтесь процедурой смены. |
 | `error.403.delegation_scope` | 403 | — | `bug` | Делегированный доступ не распространяется на этот запрос |
+| `error.403.first_party_session_required` | 403 | — | `reauthenticate` | Подключёнными приложениями можно управлять только из своего сеанса входа, а не из подключённого приложения. |
 | `error.403.forbidden` | 403 | — | `retry` | У вас нет прав для выполнения этого действия |
 | `error.403.gdpr.account_closed` | 403 | — | `retry` | Эта учётная запись удаляется и больше не может использоваться. |
 | `error.403.gdpr.closure_token_scope` | 403 | — | `reauthenticate` | Эта ссылка относится к более раннему закрытию этой учётной записи. |
@@ -148,6 +149,7 @@
 | `error.429.too_many_requests` | 429 | — | `wait_and_retry` | Слишком много запросов. Пожалуйста, повторите попытку позже. |
 | `error.500.internal` | 500 | — | `contact_support` | Что-то пошло не так |
 | `error.500.send_failed` | 500 | — | `retry` | Не удалось отправить код подтверждения |
+| `error.503.connection_end_failed` | 503 | — | `wait_and_retry` | Сейчас не удалось отключить приложение; у него по-прежнему есть доступ. Повторите попытку через минуту. |
 | `error.503.gdpr.closure_unavailable` | 503 | — | `retry` | Закрытие учётной записи временно недоступно. Повторите попытку позже. |
 | `error.503.mandate_unavailable` | 503 | — | `retry` | Не удалось проверить доступ к рабочему пространству |
 | `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | Сейчас мы не можем проверить ваш вход. Пожалуйста, попробуйте через минуту. |

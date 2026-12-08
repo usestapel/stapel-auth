@@ -2,7 +2,7 @@
 
 User authentication and account access: sign-up and sign-in with email or phone one-time codes, passwords, social (OAuth) accounts, corporate SSO (SAML/OIDC), magic links, QR hand-off and passkeys; guest (anonymous) access; two-factor authentication and step-up verification; session and device management with a security audit trail.
 
-Contract: axes 37 · surface 18 · extension points 8 · operations 122 · error codes 147 · flows 4.
+Contract: axes 37 · surface 18 · extension points 8 · operations 124 · error codes 149 · flows 4.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -44,6 +44,7 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   gates 7 operation(s); kept mounted by AUTH_OAUTH_LOGIN
 - AUTH_OAUTH_SERVER [bool, default false] — Act as an OAuth authorization server for third-party apps
   Third-party clients get user-consented, resource-bound tokens over OAuth 2.1 (code + PKCE, rotating refresh, metadata-document clients from allowlisted hosts). Needs the oauth-server extra. Off by default.
+  gates 2 operation(s)
 - AUTH_OPENID_DISCOVERY [bool, default false] — Public signing keys and OpenID discovery
   Publishes the JWKS and the OpenID configuration so neighbours and external relying parties can verify tokens. Off by default; a monolith verifies its own tokens.
 - AUTH_PASSKEY_LOGIN [bool, default false] — Sign-in with passkeys
@@ -183,7 +184,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - stapel-gdpr (optional) — default REREGISTRATION_MODEL target (lazy dotted path); co-mounted under /auth/api/ in the contract harness
 - stapel-notifications (optional) — delivers the OTP / magic-link / security emails and SMS this module requests via notification.requested
 
-## HTTP operations (122) — call by operationId, never by a typed path
+## HTTP operations (124) — call by operationId, never by a typed path
 Paths are relative to `/auth/api/v1/`.
 ### API Keys
 - POST /service-keys — auth_api_v1_service_keys_create
@@ -312,6 +313,8 @@ Paths are relative to `/auth/api/v1/`.
 ### User
 - GET /me/ — auth_api_v1_me_retrieve
 ### auth
+- DELETE /connections/{connection_id}/ — auth_api_v1_connections_destroy
+- GET /connections/ — auth_api_v1_connections_retrieve
 - GET /gdpr/schema/ — auth_api_v1_gdpr_schema_retrieve
 - POST /password/register/ — auth_api_v1_password_register_create
 - POST /qr/{key}/reject/ — auth_api_v1_qr_reject_create
@@ -331,7 +334,7 @@ Paths are relative to `/auth/api/v1/`.
 - GET /verification/{challenge_id}/ — auth_api_v1_verification_retrieve
 - GET /jwt/status/ — jwt_status
 
-## Error codes (147) — the StapelError envelope
+## Error codes (149) — the StapelError envelope
 Render `t(code, params)`; branch UX on the remediation. Localized text lives in docs/errors.<lang>.md, not here.
 - error.400.attribution_invalid [400] fix_input {captured_at}
 - error.400.bad_request [400] fix_input
@@ -415,6 +418,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.402.payment_required [402] retry
 - error.403.change_requires_current [403] verify
 - error.403.delegation_scope [403] bug
+- error.403.first_party_session_required [403] reauthenticate
 - error.403.forbidden [403] retry
 - error.403.gdpr.account_closed [403] retry
 - error.403.gdpr.closure_token_scope [403] reauthenticate
@@ -477,6 +481,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.429.too_many_requests [429] wait_and_retry
 - error.500.internal [500] contact_support
 - error.500.send_failed [500] retry
+- error.503.connection_end_failed [503] wait_and_retry
 - error.503.gdpr.closure_unavailable [503] retry
 - error.503.mandate_unavailable [503] retry
 - error.503.verification_unavailable [503] wait_and_retry

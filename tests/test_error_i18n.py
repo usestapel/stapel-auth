@@ -127,6 +127,12 @@ _MACHINE_RU = {
         "Учётная запись временно заблокирована из-за слишком большого числа "
         "неудачных попыток. Повторите попытку через {retry_after_display} "
         "({retry_after} с, около {retry_after_minutes} мин).",
+    "error.403.first_party_session_required":
+        "Подключёнными приложениями можно управлять только из своего сеанса "
+        "входа, а не из подключённого приложения.",
+    "error.503.connection_end_failed":
+        "Сейчас не удалось отключить приложение; у него по-прежнему есть доступ. "
+        "Повторите попытку через минуту.",
 }
 
 _MACHINE_ES = {
@@ -197,6 +203,12 @@ _MACHINE_ES = {
         "Cuenta bloqueada temporalmente por demasiados intentos fallidos. "
         "Inténtalo de nuevo en {retry_after_display} ({retry_after} s, unos "
         "{retry_after_minutes} min).",
+    "error.403.first_party_session_required":
+        "Las aplicaciones conectadas solo se pueden gestionar desde tu propia "
+        "sesión iniciada, no desde una aplicación conectada.",
+    "error.503.connection_end_failed":
+        "No se ha podido desconectar la aplicación en este momento; sigue "
+        "teniendo acceso. Inténtalo de nuevo en un momento.",
 }
 
 #: language -> machine-translation table, consulted for the keys the

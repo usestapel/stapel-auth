@@ -118,6 +118,9 @@ ERR_403_CHANGE_REQUIRES_CURRENT = 'error.403.change_requires_current'
 ERR_400_ATTRIBUTION_INVALID = 'error.400.attribution_invalid'
 # The opaque signup_context object breaks its bounds (signup_context.py).
 ERR_400_SIGNUP_CONTEXT_INVALID = 'error.400.signup_context_invalid'
+# Connected applications (oauth_server/api.py)
+ERR_403_FIRST_PARTY_SESSION_REQUIRED = 'error.403.first_party_session_required'
+ERR_503_CONNECTION_END_FAILED = 'error.503.connection_end_failed'
 
 AUTH_ERRORS = {
     ERR_401_INVALID_CREDENTIALS: 'Invalid credentials',
@@ -229,6 +232,8 @@ AUTH_ERRORS = {
     ERR_403_CHANGE_REQUIRES_CURRENT: 'Changing a verified email or phone needs a code sent to the current one. Start the change flow instead.',
     ERR_400_ATTRIBUTION_INVALID: 'The attribution object is malformed. Expected {captured_at} plus either a click_id with its click_id_type (gclid|gbraid|wbraid|yclid|fbclid|ttclid) or a utm object naming a source.',
     ERR_400_SIGNUP_CONTEXT_INVALID: 'The signup_context object is malformed. Expected at most 16 keys of letters, digits and _ . : -, each with a short text, number, true/false or null value, at most 2048 bytes in all.',
+    ERR_403_FIRST_PARTY_SESSION_REQUIRED: 'Connected applications can be managed only from your own signed-in session, not by a connected application.',
+    ERR_503_CONNECTION_END_FAILED: 'The application could not be disconnected right now; it still has access. Please try again in a moment.',
 }
 
 # Machine-readable recovery hints (remediation) — the canonical "what to do"
@@ -365,6 +370,11 @@ AUTH_REMEDIATION = {
     # A malformed attribution mapping is the caller's own bug to fix.
     ERR_400_ATTRIBUTION_INVALID: 'fix_input',
     ERR_400_SIGNUP_CONTEXT_INVALID: 'fix_input',
+    # A connected application (delegated or OAuth-issued token) asked; only
+    # the user's own sign-in can manage connections.
+    ERR_403_FIRST_PARTY_SESSION_REQUIRED: 'reauthenticate',
+    # The revocation store refused a write; nothing ended. Retrying is the fix.
+    ERR_503_CONNECTION_END_FAILED: 'wait_and_retry',
 }
 
 #: Every answer built by :func:`retry_params` (and core's

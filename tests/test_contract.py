@@ -116,6 +116,35 @@ def test_emission_is_deterministic(tmp_path):
         assert (a / name).read_bytes() == (b / name).read_bytes()
 
 
+#: What AUTH_OAUTH_SERVER adds to the contract: the connected-applications
+#: API and its components. Nothing else of the module moves with the axis.
+OAUTH_SERVER_PATHS = {"/auth/api/v1/connections/", "/auth/api/v1/connections/{connection_id}/"}
+OAUTH_SERVER_COMPONENTS = {"ConnectedApplication", "ConnectedApplicationList", "ConnectionResource", "ConnectionScope"}
+
+
+def test_oauth_server_axis_off_is_absent_from_the_contract(tmp_path):
+    """Emitted with AUTH_OAUTH_SERVER off, the schema names none of the
+    server's operations and is otherwise the committed one (which is
+    emitted with every axis on): the axis adds exactly its own surface."""
+    subprocess.run(
+        [sys.executable, "-m", "stapel_auth._codegen", "--out", str(tmp_path), "--off", "AUTH_OAUTH_SERVER"],
+        cwd=str(REPO),
+        check=True,
+        capture_output=True,
+    )
+    for name in ("schema.json", "schema.v2.json"):
+        on = json.loads((DOCS / name).read_text())
+        off = json.loads((tmp_path / name).read_text())
+        assert OAUTH_SERVER_PATHS <= set(on["paths"]), name
+        assert not {p for p in off["paths"] if "connections" in p}, name
+        assert set(on["paths"]) - set(off["paths"]) == OAUTH_SERVER_PATHS, name
+        assert set(on["components"]["schemas"]) - set(off["components"]["schemas"]) == OAUTH_SERVER_COMPONENTS, name
+        for path in off["paths"]:
+            assert off["paths"][path] == on["paths"][path], (name, path)
+        for component, body in off["components"]["schemas"].items():
+            assert body == on["components"]["schemas"][component], (name, component)
+
+
 def test_paths_carry_canonical_prefix():
     """The mount-prefix fix: schema paths + flow endpoints are /auth/api/*, not bare."""
     schema = json.loads((DOCS / "schema.json").read_text())

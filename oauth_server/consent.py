@@ -561,6 +561,25 @@ def identity_block(
     )
 
 
+def resource_labels(resources, config: dict) -> list[tuple[str, str]]:
+    """``(resource, label)`` for each resource: its ``RESOURCE_LABELS``
+    entry, else its host."""
+    return [
+        (resource, config["RESOURCE_LABELS"].get(resource) or ascii_host(urlsplit(resource).hostname or ""))
+        for resource in resources
+    ]
+
+
+def scope_descriptions(scopes, texts: Texts, config: dict) -> list[tuple[str, str]]:
+    """``(scope, description)``: the catalog's ``scope.<name>``, else ``SCOPES``."""
+    return [(name, texts.get(f"scope.{name}") or config["SCOPES"].get(name, "")) for name in scopes]
+
+
+def grant_is_read_only(scopes, config: dict) -> bool:
+    """Read-only only when every granted scope is in ``READ_ONLY_SCOPES``."""
+    return bool(scopes) and set(scopes) <= set(config["READ_ONLY_SCOPES"])
+
+
 def grant_block(texts: Texts, *, account, resources, scopes, read_only, idle) -> SafeString:
     """What is granted, to whom and for how long."""
     resource_items = format_html_join("", "<li>{}</li>", ((label,) for label in resources))

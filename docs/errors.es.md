@@ -1,6 +1,6 @@
 # Errors — Español
 
-`147` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
+`149` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
 
 | Código | Estado | Parámetros | Acción | Texto |
 |---|---|---|---|---|
@@ -86,6 +86,7 @@
 | `error.402.payment_required` | 402 | — | `retry` | Se requiere pago |
 | `error.403.change_requires_current` | 403 | — | `verify` | Para cambiar un correo o un teléfono verificados hace falta un código enviado al actual. Usa el flujo de cambio. |
 | `error.403.delegation_scope` | 403 | — | `bug` | El acceso delegado no cubre esta solicitud |
+| `error.403.first_party_session_required` | 403 | — | `reauthenticate` | Las aplicaciones conectadas solo se pueden gestionar desde tu propia sesión iniciada, no desde una aplicación conectada. |
 | `error.403.forbidden` | 403 | — | `retry` | No tienes permiso para realizar esta acción |
 | `error.403.gdpr.account_closed` | 403 | — | `retry` | Esta cuenta se está eliminando y ya no se puede utilizar. |
 | `error.403.gdpr.closure_token_scope` | 403 | — | `reauthenticate` | Este enlace de cierre pertenece a un cierre anterior de esta cuenta. |
@@ -148,6 +149,7 @@
 | `error.429.too_many_requests` | 429 | — | `wait_and_retry` | Demasiadas solicitudes. Inténtalo de nuevo más tarde. |
 | `error.500.internal` | 500 | — | `contact_support` | Algo salió mal |
 | `error.500.send_failed` | 500 | — | `retry` | No se pudo enviar el código de verificación |
+| `error.503.connection_end_failed` | 503 | — | `wait_and_retry` | No se ha podido desconectar la aplicación en este momento; sigue teniendo acceso. Inténtalo de nuevo en un momento. |
 | `error.503.gdpr.closure_unavailable` | 503 | — | `retry` | El cierre de la cuenta no está disponible temporalmente. Inténtalo de nuevo más tarde. |
 | `error.503.mandate_unavailable` | 503 | — | `retry` | No se puede verificar el mandato del espacio de trabajo |
 | `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | Ahora mismo no podemos comprobar tu inicio de sesión. Inténtalo de nuevo en un momento. |

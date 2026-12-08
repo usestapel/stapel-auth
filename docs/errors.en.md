@@ -1,6 +1,6 @@
 # Errors — English
 
-`147` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
+`149` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
 
 | Code | Status | Params | Remediation | Text |
 |---|---|---|---|---|
@@ -86,6 +86,7 @@
 | `error.402.payment_required` | 402 | — | `retry` | Payment required |
 | `error.403.change_requires_current` | 403 | — | `verify` | Changing a verified email or phone needs a code sent to the current one. Start the change flow instead. |
 | `error.403.delegation_scope` | 403 | — | `bug` | This delegated access does not cover this request |
+| `error.403.first_party_session_required` | 403 | — | `reauthenticate` | Connected applications can be managed only from your own signed-in session, not by a connected application. |
 | `error.403.forbidden` | 403 | — | `retry` | You do not have permission to perform this action |
 | `error.403.gdpr.account_closed` | 403 | — | `retry` | This account is being erased and can no longer be used. |
 | `error.403.gdpr.closure_token_scope` | 403 | — | `reauthenticate` | This closure link belongs to an earlier closure of this account. |
@@ -148,6 +149,7 @@
 | `error.429.too_many_requests` | 429 | — | `wait_and_retry` | Too many requests. Please try again later. |
 | `error.500.internal` | 500 | — | `contact_support` | Something went wrong |
 | `error.500.send_failed` | 500 | — | `retry` | Failed to send verification code |
+| `error.503.connection_end_failed` | 503 | — | `wait_and_retry` | The application could not be disconnected right now; it still has access. Please try again in a moment. |
 | `error.503.gdpr.closure_unavailable` | 503 | — | `retry` | Account closure is temporarily unavailable. Please retry later. |
 | `error.503.mandate_unavailable` | 503 | — | `retry` | Cannot verify workspace mandate right now |
 | `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | We could not check your sign-in right now. Please try again in a moment. |

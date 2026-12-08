@@ -693,6 +693,14 @@
     "owner": "stapel_core"
   },
   {
+    "code": "error.403.first_party_session_required",
+    "status": 403,
+    "params": [],
+    "remediation": "reauthenticate",
+    "en": "Connected applications can be managed only from your own signed-in session, not by a connected application.",
+    "owner": "stapel_auth"
+  },
+  {
     "code": "error.403.forbidden",
     "status": 403,
     "params": [],
@@ -1213,6 +1221,14 @@
     "params": [],
     "remediation": "retry",
     "en": "Failed to send verification code",
+    "owner": "stapel_auth"
+  },
+  {
+    "code": "error.503.connection_end_failed",
+    "status": 503,
+    "params": [],
+    "remediation": "wait_and_retry",
+    "en": "The application could not be disconnected right now; it still has access. Please try again in a moment.",
     "owner": "stapel_auth"
   },
   {

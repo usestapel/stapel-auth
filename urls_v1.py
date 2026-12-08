@@ -43,7 +43,7 @@ __all__ = [
     'get_sso_urls', 'get_mfa_urls', 'get_qr_urls', 'get_magic_link_urls',
     'get_login_grant_urls', 'get_sessions_urls', 'get_jwt_status_urls', 'get_admin_api_urls',
     'get_security_urls', 'get_openid_urls', 'get_verification_urls', 'get_oauth_server_urls',
-    'get_site_bootstrap_urls', 'get_capabilities_urls', 'urlpatterns',
+    'get_oauth_connections_urls', 'get_site_bootstrap_urls', 'get_capabilities_urls', 'urlpatterns',
 ]
 
 
@@ -79,6 +79,7 @@ _BLOCK_META = {
     'admin_api': (True, ''),
     'introspect': (True, ''),
     'oauth_server': (True, ''),
+    'oauth_server_connections': (True, ''),
     'sessions': (False, "token refresh and the caller's own session list: plumbing of every session this module issues"),
     'jwt_status': (False, "read-only probe of the caller's own cookie tokens; mints nothing"),
     'verification': (False, "step-up challenge endpoints: any gated flow of any module completes through them"),
@@ -385,6 +386,30 @@ def _oauth_server_patterns():
 GATE_REGISTRY['oauth_server'] = GateEntry('oauth_server', ('AUTH_OAUTH_SERVER',), ())
 
 
+
+def oauth_connections_patterns():
+    """The connected-applications routes, unregistered (for a test harness
+    that mounts them by hand; hosts use :func:`get_oauth_connections_urls`)."""
+    from .oauth_server.api import ConnectionViewSet
+
+    return [
+        path('connections/', ConnectionViewSet.as_view({'get': 'list_connections'}), name='oauth_connections'),
+        path(
+            'connections/<str:connection_id>/',
+            ConnectionViewSet.as_view({'delete': 'disconnect'}),
+            name='oauth_connection_disconnect',
+        ),
+    ]
+
+
+def get_oauth_connections_urls(enabled=None):
+    """The signed-in user's connected applications: ``GET connections/``
+    lists them, ``DELETE connections/<id>/`` disconnects one. Gated by
+    AUTH_OAUTH_SERVER with the server itself (off: not mounted, not in the
+    schema). Part of this module's ``v1/`` set; DRF views importing neither
+    django-oauth-toolkit nor the server's models until a request arrives."""
+    return _gated('oauth_server_connections', enabled, ('AUTH_OAUTH_SERVER',), oauth_connections_patterns())
+
 def get_sso_urls(enabled=None):
     """Enterprise SSO: SAML SP + OIDC RP + org admin CRUD."""
     return _gated('sso', enabled, ('AUTH_SSO_LOGIN', 'AUTH_SSO_REGISTRATION'), [
@@ -519,6 +544,7 @@ urlpatterns = (
     + get_mfa_urls()
     + get_magic_link_urls()
     + get_login_grant_urls()
+    + get_oauth_connections_urls()
     + get_sso_urls()
     + get_openid_urls()
     + get_verification_urls()

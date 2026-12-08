@@ -244,6 +244,47 @@ def has_live(user, client_id: str, now=None) -> bool:
     return False
 
 
+#: Ended connections one list call carries at most (newest end first).
+ENDED_LIST_LIMIT = 50
+
+
+def listing(user, *, include_ended: bool, now=None) -> tuple[list, bool]:
+    """``(connections, ended_truncated)`` for the user's own list: active
+    connections still inside their absolute and idle lifetimes, newest
+    first; with *include_ended*, then the ended ones that had been active
+    and are still kept (:data:`ENDED_RETENTION`), newest end first, at most
+    :data:`ENDED_LIST_LIMIT`. Pending connections (a code not yet
+    redeemed) are not listed. A read: nothing is ended here."""
+    now = now or timezone.now()
+    idle = timedelta(seconds=_config()["REFRESH_TOKEN_IDLE_SECONDS"])
+    own = Connection.objects.filter(user=user)
+    active = list(
+        own.filter(status=ACTIVE, absolute_expires_at__gt=now, last_used_at__gt=now - idle).order_by(
+            "-activated_at", "-pk"
+        )
+    )
+    if not include_ended:
+        return active, False
+    ended = list(
+        own.filter(status=ENDED, activated_at__isnull=False, ended_at__gt=now - ENDED_RETENTION).order_by(
+            "-ended_at", "-pk"
+        )[: ENDED_LIST_LIMIT + 1]
+    )
+    return active + ended[:ENDED_LIST_LIMIT], len(ended) > ENDED_LIST_LIMIT
+
+
+def disconnect(user, connection_id) -> bool:
+    """The user ends their own connection *connection_id* (``user_revoked``,
+    the user as actor). False when the user holds no connection with that
+    id (another user's included); True otherwise, also for one already
+    ended. :class:`BlacklistWriteFailed` propagates: nothing is ended then."""
+    pk = Connection.objects.filter(pk=connection_id, user=user).values_list("pk", flat=True).first()
+    if pk is None:
+        return False
+    end_connection(pk, USER_REVOKED, actor=user)
+    return True
+
+
 # ---------------------------------------------------------------- liveness
 
 

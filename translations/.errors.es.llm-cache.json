@@ -43,6 +43,10 @@
     "hash": "7f2fa8c16dd48c8f",
     "text": "Para cambiar un correo o un teléfono verificados hace falta un código enviado al actual. Usa el flujo de cambio."
   },
+  "error.403.first_party_session_required": {
+    "hash": "79d36d97d926d6db",
+    "text": "Las aplicaciones conectadas solo se pueden gestionar desde tu propia sesión iniciada, no desde una aplicación conectada."
+  },
   "error.403.mfa_enrollment_required": {
     "hash": "d5b6b7dd53071c1c",
     "text": "Es necesario registrar la autenticación de dos factores antes de poder usar esta cuenta. Configura primero una aplicación de autenticación o una llave de acceso."
@@ -86,5 +90,9 @@
   "error.423.account_locked": {
     "hash": "3a0f64a9dea72d27",
     "text": "Cuenta bloqueada temporalmente por demasiados intentos fallidos. Inténtalo de nuevo en {retry_after_display} ({retry_after} s, unos {retry_after_minutes} min)."
+  },
+  "error.503.connection_end_failed": {
+    "hash": "d2c2c29d887c46f4",
+    "text": "No se ha podido desconectar la aplicación en este momento; sigue teniendo acceso. Inténtalo de nuevo en un momento."
   }
 }

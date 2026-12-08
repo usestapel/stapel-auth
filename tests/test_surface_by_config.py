@@ -38,6 +38,7 @@ CLOSED_BY_DEFAULT = [
     "password/login/", "token/", "grant/exchange/",
     "service-keys", "admin-users/", "admin/audit/", "staff-roles/",
     "oauth2/introspect/", ".well-known/jwks.json", ".well-known/openid-configuration",
+    "connections/", "connections/00000000-0000-4000-8000-000000000000/",
 ]
 
 
@@ -103,6 +104,7 @@ def test_a_deployment_that_configured_nothing_mounts_only_what_needs_nothing():
     ("AUTH_ADMIN_API", "admin-users/"),
     ("AUTH_TOKEN_INTROSPECTION", "oauth2/introspect/"),
     ("AUTH_OPENID_DISCOVERY", ".well-known/jwks.json"),
+    ("AUTH_OAUTH_SERVER", "connections/"),
 ])
 def test_one_flag_opens_exactly_its_own_door(flag, route):
     urlconf = _urlconf_under({flag: True})

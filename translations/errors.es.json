@@ -54,6 +54,7 @@
   "error.401.token_revoked": "El token ha sido revocado",
   "error.401.user_not_found": "Usuario no encontrado",
   "error.403.change_requires_current": "Para cambiar un correo o un teléfono verificados hace falta un código enviado al actual. Usa el flujo de cambio.",
+  "error.403.first_party_session_required": "Las aplicaciones conectadas solo se pueden gestionar desde tu propia sesión iniciada, no desde una aplicación conectada.",
   "error.403.grant_existing_account": "Esta dirección ya tiene una cuenta. Inicia sesión con ella en lugar de usar este enlace.",
   "error.403.mfa_enrollment_required": "Es necesario registrar la autenticación de dos factores antes de poder usar esta cuenta. Configura primero una aplicación de autenticación o una llave de acceso.",
   "error.403.mock_otp_admin": "La autenticación por OTP está deshabilitada para cuentas de administrador en modo mock.",
@@ -83,5 +84,6 @@
   "error.423.account_locked": "Cuenta bloqueada temporalmente por demasiados intentos fallidos. Inténtalo de nuevo en {retry_after_display} ({retry_after} s, unos {retry_after_minutes} min).",
   "error.429.magic_link_rate": "Demasiadas solicitudes de enlace mágico. Inténtalo de nuevo más tarde.",
   "error.500.send_failed": "No se pudo enviar el código de verificación",
+  "error.503.connection_end_failed": "No se ha podido desconectar la aplicación en este momento; sigue teniendo acceso. Inténtalo de nuevo en un momento.",
   "error.503.verification_unavailable": "Ahora mismo no podemos comprobar tu inicio de sesión. Inténtalo de nuevo en un momento."
 }
