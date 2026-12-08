@@ -29,8 +29,9 @@ PYTHON ?= python3
 # gate: contract-check below enforces the same ceiling, it does not
 # disable the check. Raised to 8200 in 0.48.0: the OTP_LOGIN_STEP_UP axis (a
 # security gate, real surface) took the file ~30 tokens past 8000. Raised to
-# 8600 with the authorization server: core's error catalogue grew, and the gate
-# fails rather than trims.
+# 8400 in 0.55.0 (four surface axes, ~155 tokens), and to 8600 with the
+# authorization server: core's error catalogue grew, and the gate fails rather
+# than trims.
 #
 # README.md is the SIXTH artifact (tracker #257): assembled by
 # stapel_tools.readme from docs/readme.md (the human half — what this module

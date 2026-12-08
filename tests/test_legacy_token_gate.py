@@ -77,6 +77,7 @@ class _TokenEndpointCase(APITestCase):
 class LegacyTokenIsClosedByDefaultTests(_TokenEndpointCase):
     """Stock defaults must not trade a password for a session here."""
 
+    @override_settings(STAPEL_AUTH={})  # the shipped defaults, not the suite's open surface
     def test_correct_credentials_are_refused_on_stock_defaults(self):
         resp = self._obtain()
         self.assertEqual(resp.status_code, 403, resp.content)
@@ -185,6 +186,7 @@ class LegacyTokenUrlGateTests(TestCase):
         self.assertEqual(entry.flags, ("AUTH_LEGACY_TOKEN_LOGIN",))
         self.assertEqual([p.name for p in entry.patterns], ["token_obtain_pair"])
 
+    @override_settings(STAPEL_AUTH={})  # the shipped defaults, not the suite's open surface
     def test_a_host_assembling_its_own_urlconf_gets_no_token_route(self):
         from stapel_auth.urls import get_sessions_urls
 

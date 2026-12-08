@@ -211,6 +211,7 @@ class LoginGrantExchangeEndpointTests(APITestCase):
 
 
 class LoginGrantGateTests(APITestCase):
+    @override_settings(STAPEL_AUTH={})  # the shipped defaults, not the suite's open surface
     def test_default_off_factory_yields_no_urls(self):
         from stapel_auth import urls_v1 as auth_urls
 
@@ -230,14 +231,16 @@ class LoginGrantGateTests(APITestCase):
         self.assertEqual(entry.flags, ("AUTH_LOGIN_GRANT",))
         self.assertEqual([p.name for p in entry.patterns], ["grant_exchange"])
 
+    @override_settings(STAPEL_AUTH={})  # the shipped defaults, not the suite's open surface
     def test_default_off_endpoint_404s_on_factory_mount(self):
         urlconf = _build_urlconf("tests._urlconf_login_grant_off")
         with override_settings(ROOT_URLCONF=urlconf):
             response = self.client.post("/grant/exchange/", {"grant_token": "x"})
             self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_default_off_view_403s_on_always_on_mount(self):
-        # include('stapel_auth.urls') keeps every path mounted; the
+    @override_settings(STAPEL_AUTH={})  # the shipped defaults, not the suite's open surface
+    def test_default_off_view_403s_where_a_host_mounts_it_anyway(self):
+        # the suite mounts every path; the
         # per-request gate inside the view is the enforcement there.
         response = self.client.post(reverse("grant_exchange"), {"grant_token": "x"})
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)

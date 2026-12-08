@@ -109,7 +109,12 @@ DEFAULTS = {
     'ANONYMOUS_RATE_LIMIT_PER_HOUR': 20,
     # Anonymous auth axis: gates POST /anonymous/ (own URL factory) and the
     # `anonymous` capability. Independent of the email/phone method gates.
-    'AUTH_ANONYMOUS': True,
+    #
+    # Off by default (0.55): a guest session is an account nobody vouched for,
+    # and every endpoint a permission mistake leaves open is open to it. A
+    # deployment that wants guests says so; the route then exists, and not
+    # before.
+    'AUTH_ANONYMOUS': False,
 
     # SMS budget (SMS pumping): every real text this module sends costs the
     # deployment money, and the phone OTP doors are unauthenticated. Two
@@ -245,10 +250,10 @@ DEFAULTS = {
     ],
 
     # Registration method gates
-    'AUTH_PHONE_REGISTRATION':    True,
+    'AUTH_PHONE_REGISTRATION':    False,
     'AUTH_EMAIL_REGISTRATION':    True,
-    'AUTH_OAUTH_REGISTRATION':    True,
-    'AUTH_SSO_REGISTRATION':      True,
+    'AUTH_OAUTH_REGISTRATION':    False,
+    'AUTH_SSO_REGISTRATION':      False,
     'AUTH_PASSWORD_REGISTRATION': False,
 
     # What a CLOSED registration axis looks like from outside, on the two
@@ -301,7 +306,14 @@ DEFAULTS = {
     'AUTH_PASSWORD_DEANONYMIZES':  False,
 
     # Login method gates
-    'AUTH_PHONE_LOGIN':      True,
+    #
+    # Off-by-default doors (0.55): everything that needs a provider, a
+    # credential or a device the deployment has to supply — SMS, OAuth
+    # clients, SSO, QR, passkeys, magic links. A door nobody configured is a
+    # route nobody can use and anybody can probe, so it is not mounted until
+    # the deployment turns it on. Email is the one method that needs nothing
+    # outside the deployment's own mail setup.
+    'AUTH_PHONE_LOGIN':      False,
     'AUTH_EMAIL_LOGIN':      True,
     # Gates BOTH OAuth login doors, which are not equally safe by
     # construction:
@@ -318,12 +330,12 @@ DEFAULTS = {
     #     notes on OAUTH_ACCEPTED_AUDIENCES above).
     # Turn this off entirely if you only ever use the redirect flow and want
     # the token-body route gone rather than merely pinned.
-    'AUTH_OAUTH_LOGIN':      True,
-    'AUTH_SSO_LOGIN':        True,
+    'AUTH_OAUTH_LOGIN':      False,
+    'AUTH_SSO_LOGIN':        False,
     'AUTH_PASSWORD_LOGIN':   False,
-    'AUTH_QR_LOGIN':         True,
-    'AUTH_PASSKEY_LOGIN':    True,
-    'AUTH_MAGIC_LINK_LOGIN': True,
+    'AUTH_QR_LOGIN':         False,
+    'AUTH_PASSKEY_LOGIN':    False,
+    'AUTH_MAGIC_LINK_LOGIN': False,
     # Login grant (workspaces-org-program §B3): POST /grant/exchange/ trades a
     # comm-minted single-use token (auth.issue_login_grant) for a JWT session.
     # Off by default — only deployments running the workspaces invite flow (or
@@ -357,6 +369,21 @@ DEFAULTS = {
     # path (lockout + PASSWORD_LOGIN_STEP_UP); before 0.21 it was mounted
     # unconditionally and consulted none of the three.
     'AUTH_LEGACY_TOKEN_LOGIN': False,
+
+    # Surfaces that are not sign-in methods but are mounted routes all the
+    # same. Each is off until the deployment says it needs it — a monolith
+    # needs none of them, the auth service of a split deployment needs all
+    # of them, and neither should have to read a 403 to learn that.
+    #
+    # Service API keys: CRUD of the keys other services present as X-API-KEY.
+    'AUTH_SERVICE_API_KEYS': False,
+    # Admin broker: create-user-as-admin, the admin audit log, staff roles.
+    'AUTH_ADMIN_API': False,
+    # POST oauth2/introspect/: neighbours ask whether a token is live.
+    'AUTH_TOKEN_INTROSPECTION': False,
+    # JWKS and the OpenID discovery document: neighbours (and external
+    # relying parties) fetch the verification keys here.
+    'AUTH_OPENID_DISCOVERY': False,
 
     # Login method placement (UI composition — capability-config.md §1 sibling
     # axis to the *_LOGIN gates above): where the frontend renders each

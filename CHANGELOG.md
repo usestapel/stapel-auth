@@ -8,16 +8,8 @@ data rewrite; it applies whether or not the authorization server is on. The `oau
 django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
 `stapel_auth.oauth_server` (label `stapel_auth_oauth_server`, `0001`,
 `0002` and `0003`, four new tables), installed only by hosts that turn the server on.
-Requires stapel-core 0.100.0 (delegated tokens). Inert unless
+Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface gating). Inert unless
 `AUTH_OAUTH_SERVER` is on.
-
-### Changed — contract artifacts under stapel-core 0.100.0
-
-- Contract artifacts regenerated against stapel-core 0.100.0 (core's new
-  `error.403.delegation_scope` in `docs/errors.json`, llms.txt and README
-  counts; the username `pattern` in `docs/schema*.json` now refuses the
-  reserved `shadow_<32 hex>` form); floor raised to `stapel-core>=0.100.0`.
-  No behaviour change here.
 
 ### Added — OAuth 2.1 authorization server (`stapel_auth.oauth_server`)
 
@@ -235,10 +227,6 @@ Requires stapel-core 0.100.0 (delegated tokens). Inert unless
   `OAUTH_SERVER["CONSENT_APPROVED_BEFORE_EXEMPT"]` (True) switches the
   exemption off: every consent then asks for a fresh sign-in.
 
-## [0.54.1] — 2026-11-20
-
-Patch. No migration. Requires stapel-core 0.99.5.
-
 ### Added — connections, lifetimes, the floor, token exchange (same unreleased slice)
 
 - `Connection` (migration `0003`): one consent, created `pending` with its
@@ -301,6 +289,66 @@ Patch. No migration. Requires stapel-core 0.99.5.
   None while a scope is not read-only), `E030` (`CONNECTIONS_URL`). A host with the old defaults
   (`SCOPES` with no `READ_ONLY_SCOPES` and no `DEFAULT_SCOPES`) now fails
   `E029` and must list one of them.
+
+## [0.55.0] — 2026-12-07
+
+Minor, **breaking defaults**. No migration. Requires stapel-core 0.101.0
+(`stapel_core.django.surface`).
+
+### Changed — a door the configuration did not open is not mounted
+
+`include("stapel_auth.urls")` used to mount every route and leave the answer to
+the view: `POST /anonymous/` on a deployment with guests off was a 403 that
+confirmed the route, appeared in Swagger, and was one permission mistake from
+being a way in. The `AUTH_*` flags now decide what exists — a closed block is a
+404 and absent from the OpenAPI schema. A host that assembles its own URLconf
+can still pass `enabled=True/False` to a factory.
+
+The gating is core's `gated_urls` (one registry for every library); the block
+list is `GATE_REGISTRY` as before. `otp` is split into `otp_email`,
+`otp_phone` and the shared `me/logout/verify` block, `admin_api` into
+`service_keys` and `admin_api`, `openid` into `openid` and `introspect`;
+`capabilities/` is its own always-on block (the frontend reads it before it
+can show any sign-in form).
+
+### Changed — defaults are closed
+
+| Axis | Was | Now |
+|---|---|---|
+| `AUTH_ANONYMOUS` | `True` | **`False`** |
+| `AUTH_PHONE_LOGIN`, `AUTH_PHONE_REGISTRATION` | `True` | **`False`** |
+| `AUTH_OAUTH_LOGIN`, `AUTH_OAUTH_REGISTRATION` | `True` | **`False`** |
+| `AUTH_SSO_LOGIN`, `AUTH_SSO_REGISTRATION` | `True` | **`False`** |
+| `AUTH_QR_LOGIN`, `AUTH_PASSKEY_LOGIN`, `AUTH_MAGIC_LINK_LOGIN` | `True` | **`False`** |
+| `AUTH_EMAIL_LOGIN`, `AUTH_EMAIL_REGISTRATION`, `AUTH_TOTP` | `True` | `True` (unchanged) |
+
+**To keep a door you had, say so in `STAPEL_AUTH`** (these keys are not
+env-readable): e.g. `{"AUTH_ANONYMOUS": True, "AUTH_PHONE_LOGIN": True}`. A
+posture from `stapel_core.django.presets` (`space(...)`, `private_space(...)`,
+`public_space(...)`) writes every one of these explicitly.
+
+### Added — four surface axes, all off by default
+
+- `AUTH_SERVICE_API_KEYS` — the `service-keys` CRUD.
+- `AUTH_ADMIN_API` — `admin-users/`, `admin/audit/`, `staff-roles/`.
+- `AUTH_TOKEN_INTROSPECTION` — `POST oauth2/introspect/`.
+- `AUTH_OPENID_DISCOVERY` — `.well-known/jwks.json` and `openid-configuration`.
+
+The auth service of a split deployment turns the last three on (its neighbours
+verify through them) and usually the first; a monolith needs none of them.
+
+`docs/schema.json` still describes the whole surface (the contract is emitted
+with every axis on); what a deployment serves is what it configured.
+
+### Changed — contract artifacts follow stapel-core 0.100
+
+Core's new `error.403.delegation_scope` is in `docs/errors.json`, and the
+username `pattern` in `docs/schema*.json` now refuses the reserved
+`shadow_<32 hex>` form. No behaviour change here.
+
+## [0.54.1] — 2026-11-20
+
+Patch. No migration. Requires stapel-core 0.99.5.
 
 ### Fixed — the schema names the credential each open-at-DRF operation checks
 

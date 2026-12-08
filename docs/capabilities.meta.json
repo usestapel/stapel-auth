@@ -199,6 +199,22 @@
     "AUTH_PASSKEY_PLACEMENT": {
       "business_label": "Where passkey sign-in appears",
       "summary": "Controls whether passkey sign-in renders inline in the primary sign-in tabs, behind the \"more\" menu, or in the bottom button row. Purely presentational."
+    },
+    "AUTH_SERVICE_API_KEYS": {
+      "business_label": "Service API keys for other services",
+      "summary": "Administrators can mint and revoke the keys other services present to call this one. Off by default — a single deployment with no neighbours has no use for the routes."
+    },
+    "AUTH_ADMIN_API": {
+      "business_label": "Admin user broker and staff roles",
+      "summary": "Staff can create accounts on someone's behalf, read the admin audit log and assign staff roles over the API. Off by default — the admin site covers a single deployment."
+    },
+    "AUTH_TOKEN_INTROSPECTION": {
+      "business_label": "Token introspection for neighbouring services",
+      "summary": "Other services can ask whether a token is still live. Off by default; the auth service of a split deployment turns it on."
+    },
+    "AUTH_OPENID_DISCOVERY": {
+      "business_label": "Public signing keys and OpenID discovery",
+      "summary": "Publishes the JWKS and the OpenID configuration so neighbours and external relying parties can verify tokens. Off by default; a monolith verifies its own tokens."
     }
   },
   "surface_roots": [

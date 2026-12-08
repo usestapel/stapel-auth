@@ -68,6 +68,17 @@ def pytest_configure(config):
     _unshadow()
     django.setup()
 
+    # The suite is written against the whole surface: a test that overrides
+    # STAPEL_AUTH with a partial dict keeps reading every door as open, as it
+    # did before 0.55 flipped the defaults closed. The product defaults are
+    # untouched (``stapel_auth.conf.DEFAULTS``; tests/test_surface_by_config.py
+    # and test_conf_defaults read them) — only this process's settings object
+    # is overlaid.
+    from stapel_auth._codegen_settings import SUITE_OPEN_DEFAULTS
+    from stapel_auth.conf import auth_settings
+
+    auth_settings.defaults.update(SUITE_OPEN_DEFAULTS)
+
 
 import pytest  # noqa: E402
 

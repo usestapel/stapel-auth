@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stapel-auth"
-version = "0.54.1"
+version = "0.55.0"
 description = "Full-featured authentication Django app for the Stapel framework"
 readme = "README.md"
 license = { text = "MIT" }
@@ -59,7 +59,9 @@ dependencies = [
     # lockout and audit row here reads, and checks W005/W006 judge.
     # 0.100.0: docs/errors.json and the username pattern in docs/schema*.json
     # are core's, and the drift gate compares them with the installed core.
-    "stapel-core>=0.100.0,<1.0",
+    # 0.101.0: stapel_core.django.surface (gated_urls + the SURFACE_REGISTRY the
+    # boot checks read) — the one mechanism the URL blocks below go through.
+    "stapel-core>=0.101.0,<1.0",
     "pyotp>=2.10",
     "webauthn>=2.8",
     "phonenumbers>=8.13",

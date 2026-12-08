@@ -1,23 +1,26 @@
-# stapel-auth 0.54.1
+# stapel-auth 0.55.0
 
 User authentication and account access: sign-up and sign-in with email or phone one-time codes, passwords, social (OAuth) accounts, corporate SSO (SAML/OIDC), magic links, QR hand-off and passkeys; guest (anonymous) access; two-factor authentication and step-up verification; session and device management with a security audit trail.
 
-Contract: axes 33 · surface 18 · extension points 8 · operations 122 · error codes 147 · flows 4.
+Contract: axes 37 · surface 18 · extension points 8 · operations 122 · error codes 147 · flows 4.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
 Settings keys; `default` is what you get by saying nothing. Turning an axis off unmounts the operations it gates.
-- AUTH_ANONYMOUS [bool, default true] — Guest access without an account
+- AUTH_ADMIN_API [bool, default false] — Admin user broker and staff roles
+  Staff can create accounts on someone's behalf, read the admin audit log and assign staff roles over the API. Off by default — the admin site covers a single deployment.
+  gates 5 operation(s)
+- AUTH_ANONYMOUS [bool, default false] — Guest access without an account
   Visitors get a temporary anonymous account (e.g. to browse or fill a cart) that can later be upgraded to a full account; guest data merges on upgrade.
   gates 1 operation(s)
 - AUTH_EMAIL_LOGIN [bool, default true] — Sign-in with an email code
   Existing users sign in by receiving a one-time code by email.
-  gates 21 operation(s); kept mounted by AUTH_EMAIL_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION
+  gates 12 operation(s); kept mounted by AUTH_EMAIL_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION
 - AUTH_EMAIL_PLACEMENT [enum, default "main"] — Where the email sign-in method appears
   Controls whether the email one-time-code method renders inline in the primary sign-in tabs, behind the "more" menu, or in the bottom button row. Purely presentational.
 - AUTH_EMAIL_REGISTRATION [bool, default true] — Sign-up with an email address
   New users can create an account by confirming their email with a one-time code.
-  gates 21 operation(s); kept mounted by AUTH_EMAIL_LOGIN, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION
+  gates 12 operation(s); kept mounted by AUTH_EMAIL_LOGIN, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION
 - AUTH_LEGACY_TOKEN_LOGIN [bool, default false] — Sign-in through the legacy token endpoint
   Deprecated alias of password sign-in for clients pinned to the old token-pair response. Off by default; needs password sign-in on as well.
   gates 1 operation(s)
@@ -26,22 +29,24 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   gates 1 operation(s)
 - AUTH_LOGIN_GRANT_EXISTING_ACCOUNTS [enum, default "login"] — What a login grant may do to an address that already has an account
   A grant is a passwordless sign-in minted by a trusted module. This decides what happens when its address already owns a full account: sign it in ('login', the default), turn the grant down and let the person use their own sign-in ('refuse'), or sign in only after the account's second factor answers ('step_up').
-- AUTH_MAGIC_LINK_LOGIN [bool, default true] — Sign-in via a one-time email link
+- AUTH_MAGIC_LINK_LOGIN [bool, default false] — Sign-in via a one-time email link
   Users sign in by clicking a short-lived link sent to their email — no code entry.
   gates 2 operation(s)
 - AUTH_MAGIC_LINK_PLACEMENT [enum, default "overflow"] — Where the email-link sign-in method appears
   Controls whether the one-time email-link method renders inline in the primary sign-in tabs, behind the "more" menu, or in the bottom button row. Purely presentational.
-- AUTH_OAUTH_LOGIN [bool, default true] — Sign-in with a social account
+- AUTH_OAUTH_LOGIN [bool, default false] — Sign-in with a social account
   Existing users sign in through the configured OAuth providers.
   gates 7 operation(s); kept mounted by AUTH_OAUTH_REGISTRATION
 - AUTH_OAUTH_PLACEMENT [enum, default "bottom"] — Where social sign-in appears
   Controls whether social (OAuth) sign-in renders inline in the primary sign-in tabs, behind the "more" menu, or in the bottom button row. Purely presentational.
-- AUTH_OAUTH_REGISTRATION [bool, default true] — Sign-up with a social account
+- AUTH_OAUTH_REGISTRATION [bool, default false] — Sign-up with a social account
   New users can create an account through Google, GitHub, Apple and other configured OAuth providers.
   gates 7 operation(s); kept mounted by AUTH_OAUTH_LOGIN
 - AUTH_OAUTH_SERVER [bool, default false] — Act as an OAuth authorization server for third-party apps
   Third-party clients get user-consented, resource-bound tokens over OAuth 2.1 (code + PKCE, rotating refresh, metadata-document clients from allowlisted hosts). Needs the oauth-server extra. Off by default.
-- AUTH_PASSKEY_LOGIN [bool, default true] — Sign-in with passkeys
+- AUTH_OPENID_DISCOVERY [bool, default false] — Public signing keys and OpenID discovery
+  Publishes the JWKS and the OpenID configuration so neighbours and external relying parties can verify tokens. Off by default; a monolith verifies its own tokens.
+- AUTH_PASSKEY_LOGIN [bool, default false] — Sign-in with passkeys
   Users sign in with platform passkeys (Face ID, fingerprint, hardware security keys) via WebAuthn; also usable as a second factor.
   gates 8 operation(s); kept mounted by AUTH_TOTP
 - AUTH_PASSKEY_PLACEMENT [enum, default "bottom"] — Where passkey sign-in appears
@@ -56,31 +61,37 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
 - AUTH_PASSWORD_REGISTRATION [bool, default false] — Classic sign-up with a password
   New users can register with a login and password. Off by default — passwordless methods are the house default.
   gates 11 operation(s); kept mounted by AUTH_PASSWORD_LOGIN
-- AUTH_PHONE_LOGIN [bool, default true] — Sign-in with a phone number
+- AUTH_PHONE_LOGIN [bool, default false] — Sign-in with a phone number
   Existing users sign in by receiving a one-time SMS code.
-  gates 21 operation(s); kept mounted by AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_PHONE_REGISTRATION
+  gates 12 operation(s); kept mounted by AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_PHONE_REGISTRATION
 - AUTH_PHONE_PLACEMENT [enum, default "main"] — Where the phone sign-in method appears
   Controls whether the phone one-time-code method renders inline in the primary sign-in tabs, behind the "more" menu, or in the bottom button row. Purely presentational.
-- AUTH_PHONE_REGISTRATION [bool, default true] — Sign-up with a phone number
+- AUTH_PHONE_REGISTRATION [bool, default false] — Sign-up with a phone number
   New users can create an account by confirming their phone number with a one-time SMS code.
-  gates 21 operation(s); kept mounted by AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_PHONE_LOGIN
-- AUTH_QR_LOGIN [bool, default true] — Sign-in by QR code from another device
+  gates 12 operation(s); kept mounted by AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_PHONE_LOGIN
+- AUTH_QR_LOGIN [bool, default false] — Sign-in by QR code from another device
   A signed-in device shows a QR code; scanning it signs the user in on the new device.
   gates 5 operation(s)
 - AUTH_QR_PLACEMENT [enum, default "bottom"] — Where QR sign-in appears
   Controls whether QR hand-off sign-in renders inline in the primary sign-in tabs, behind the "more" menu, or in the bottom button row. Purely presentational.
 - AUTH_REGISTRATION_CLOSED_BEHAVIOR [enum, default "silent"] — What a stranger sees when sign-up is closed
   How the sign-in-by-code screens answer somebody whose address has no account while sign-up is off. 'silent' (default) answers everyone identically and simply never sends the stranger a code — nobody can probe the endpoint to learn who works here, at the price that a mistyped address waits for a letter that will not come. 'request' says 'sign-up is closed' immediately, which is the friendliest message and also lets anyone enumerate your member list. 'verify' still sends the code and refuses at the last step — enumerable AND it mails strangers.
+- AUTH_SERVICE_API_KEYS [bool, default false] — Service API keys for other services
+  Administrators can mint and revoke the keys other services present to call this one. Off by default — a single deployment with no neighbours has no use for the routes.
+  gates 6 operation(s)
 - AUTH_SIGNUP_ATTRIBUTION [bool, default true] — Remember which ad a new account came from
   When a sign-up request carries the advertising click identifier the visitor arrived on, store it against the new account. Nothing is collected here on its own: a row exists only if your own front end sends it, which the shipped capture code does only after the visitor accepted analytics. It is what later lets you report a real conversion — the account that started paying weeks after it registered — back to the ad platform, which is impossible from the browser alone. Switch it off and the field is ignored rather than refused, so an already-deployed front end keeps registering people.
-- AUTH_SSO_LOGIN [bool, default true] — Corporate single sign-on
+- AUTH_SSO_LOGIN [bool, default false] — Corporate single sign-on
   Users of onboarded organizations sign in through their company identity provider (SAML/OIDC), configured per organization in the database.
   gates 12 operation(s); kept mounted by AUTH_SSO_REGISTRATION
 - AUTH_SSO_PLACEMENT [enum, default "bottom"] — Where corporate SSO sign-in appears
   Controls whether corporate SSO renders inline in the primary sign-in tabs, behind the "more" menu, or in the bottom button row. Purely presentational.
-- AUTH_SSO_REGISTRATION [bool, default true] — Automatic accounts for corporate SSO users
+- AUTH_SSO_REGISTRATION [bool, default false] — Automatic accounts for corporate SSO users
   Employees signing in through their company identity provider (SAML/OIDC) get an account provisioned on first login.
   gates 12 operation(s); kept mounted by AUTH_SSO_LOGIN
+- AUTH_TOKEN_INTROSPECTION [bool, default false] — Token introspection for neighbouring services
+  Other services can ask whether a token is still live. Off by default; the auth service of a split deployment turns it on.
+  gates 1 operation(s)
 - AUTH_TOTP [bool, default true] — Two-factor authentication with an authenticator app
   Users can protect their account with time-based one-time codes (Google Authenticator etc.); also the factor behind step-up checks on sensitive actions.
   gates 9 operation(s); kept mounted by AUTH_PASSKEY_LOGIN
