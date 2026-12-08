@@ -308,6 +308,24 @@ Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface g
   emits a deployment without an axis (the test asserts the difference is
   exactly the two paths and four components).
 
+### Added — the new-connection notification (same unreleased slice)
+
+- `OAUTH_SERVER["CONNECTION_NOTIFICATION_TYPE"]` (None): when set, a
+  connection that becomes active requests one notification through
+  `stapel_core.notifications.request_notification` after the commit
+  (idempotency key the connection id, the consent's language, the
+  application's name and host, scopes with descriptions, read-only flag,
+  time, approving address, `manage_url`; no token material). At most 10 per
+  user per 24 hours, the rest counted and logged. A failing request never
+  fails the token response.
+- `stapel_auth.E031`: the type is not a type name, or is set without
+  `CONNECTIONS_URL`.
+
+### Changed — `CONNECTIONS_URL` must be on the issuer's origin
+
+- `E030` now also refuses an absolute URL whose scheme, host or port is not
+  the `ISSUER`'s, or that carries userinfo (the rule of `LOGIN_URL`, `E025`).
+
 ## [0.55.0] — 2026-12-07
 
 Minor, **breaking defaults**. No migration. Requires stapel-core 0.101.0

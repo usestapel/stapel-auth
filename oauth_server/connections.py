@@ -188,6 +188,109 @@ def activate(connection: Connection, *, token_family, access_token_checksum: str
         ]
     )
     _emit_created(connection)
+    schedule_notification(connection)
+
+
+# ---------------------------------------------------------------- notification
+
+#: New-connection notifications requested per user in 24 hours, at most. The
+#: rest are counted and logged, never queued: the list is the record.
+NOTIFICATIONS_PER_DAY = 10
+NOTIFICATION_WINDOW = timedelta(hours=24)
+
+
+def schedule_notification(connection: Connection) -> None:
+    """After the activation commits, request the new-connection notification
+    (:func:`notify_created`). An activation rolled back requests nothing."""
+    if not _config()["CONNECTION_NOTIFICATION_TYPE"]:
+        return
+    pk = connection.pk
+    transaction.on_commit(lambda: notify_created(pk), using=_db())
+
+
+def notify_created(pk) -> bool:
+    """Request the new-connection notification for connection *pk*, once.
+    True when this call requested it. Never raises: the consent and token
+    flows never depend on it."""
+    try:
+        return _notify_created(pk)
+    except Exception:
+        log.exception("oauth_server: the new-connection notification for connection %s failed", pk)
+        return False
+
+
+def _notify_created(pk) -> bool:
+    from stapel_core.notifications import request_notification
+
+    config = _config()
+    notification_type = config["CONNECTION_NOTIFICATION_TYPE"]
+    if not notification_type:
+        return False
+    now = timezone.now()
+    with transaction.atomic(using=_db()):
+        row = Connection.objects.select_related("user").filter(pk=pk, activated_at__isnull=False).first()
+        if row is None or row.notified_at is not None:
+            return False
+        # Serialises the count and the claim per user: two activations at
+        # once cannot both see room under the cap.
+        lock_user(row.user_id)
+        recent = Connection.objects.filter(user_id=row.user_id, notified_at__gt=now - NOTIFICATION_WINDOW).count()
+        if recent >= NOTIFICATIONS_PER_DAY:
+            from stapel_auth.counters import bump
+
+            suppressed = bump(
+                f"stapel_auth:oauth_server:notice_suppressed:{row.user_id}",
+                int(NOTIFICATION_WINDOW.total_seconds()),
+            )
+            log.warning(
+                "oauth_server: new-connection notification for connection %s not requested: user %s "
+                "reached %d in 24 h (%d suppressed in this window)",
+                pk, row.user_id, NOTIFICATIONS_PER_DAY, suppressed,
+            )
+            return False
+        if not Connection.objects.filter(pk=pk, notified_at__isnull=True).update(notified_at=now):
+            return False
+    sent = False
+    try:
+        sent = request_notification(
+            notification_type=notification_type,
+            user_id=str(row.user_id),
+            email=getattr(row.user, "email", None) or None,
+            variables=notification_variables(row, config),
+            language=row.language or None,
+            source_service="auth",
+            dedup_key=f"oauth_connection:{row.pk}",
+        )
+    finally:
+        if not sent:
+            Connection.objects.filter(pk=pk, notified_at=now).update(notified_at=None)
+    return bool(sent)
+
+
+def notification_variables(connection: Connection, config: dict) -> dict:
+    """What the new-connection message may say: the application as it named
+    itself (and whether an operator vouches for the name), what it may do in
+    the user's language, when and from where it was approved, and where to
+    disconnect. Never a token, a code, a checksum or a family."""
+    from . import consent
+    from .config import manage_url
+
+    scopes = list(connection.scopes or [])
+    texts = consent.Texts(connection.language or "en")
+    return {
+        "connection_id": str(connection.pk),
+        "client_name": connection.client_name,
+        "client_host": connection.client_host,
+        "client_verified": connection.client_verified,
+        "scopes": [
+            {"name": name, "description": description}
+            for name, description in consent.scope_descriptions(scopes, texts, config)
+        ],
+        "read_only": consent.grant_is_read_only(scopes, config),
+        "connected_at": connection.activated_at.isoformat(),
+        "ip_address": connection.approved_ip or "",
+        "manage_url": manage_url(config),
+    }
 
 
 def touch(connection: Connection, now=None) -> None:

@@ -369,7 +369,9 @@ def test_cap_page_names_a_way_out(server, browser, app, settings):
     [
         (None, False),
         ("/account/connections/", False),
-        ("https://accounts.example.com/connections", False),
+        # On the ISSUER's origin only (the LOGIN_URL rule).
+        ("https://auth.example.com/connections", False),
+        ("https://accounts.example.com/connections", True),
         ("http://accounts.example.com/connections", True),
         ("//evil.example.com/x", True),
         ("javascript:alert(1)", True),

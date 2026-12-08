@@ -121,8 +121,13 @@ CONFIG_DEFAULTS: dict = {
     "DELEGATION_LIFETIME_SECONDS": 300,
     # Where a user lists and disconnects their connections (the page at the
     # cap links to it): an absolute path on this site or an absolute https
-    # URL. None: the cap page tells the user to sign out everywhere.
+    # URL on the issuer's origin. None: the cap page tells the user to sign
+    # out everywhere.
     "CONNECTIONS_URL": None,
+    # The notification type requested (stapel_core.notifications) when a
+    # connection becomes active, once per connection. None: no notification.
+    # Needs CONNECTIONS_URL (E031): the message says where to disconnect.
+    "CONNECTION_NOTIFICATION_TYPE": None,
 }
 
 VALIDATOR_CLASS = "stapel_auth.oauth_server.validators.StapelOAuth2Validator"
@@ -282,6 +287,7 @@ CONFIG_TYPES: dict = {
     "DELEGATION_SCOPES": ("a dict of str to str", _is_str_mapping),
     "DELEGATION_LIFETIME_SECONDS": ("an int (not a bool)", _is_int),
     "CONNECTIONS_URL": ("None or a str", lambda v: v is None or isinstance(v, str)),
+    "CONNECTION_NOTIFICATION_TYPE": ("None or a str", lambda v: v is None or isinstance(v, str)),
 }
 
 #: Keys holding a dotted path (or a callable) that must import (E015).
@@ -489,11 +495,14 @@ def resource_server_problems(config: dict) -> list[str]:
 
 def connections_url_problems(config: dict) -> list[str]:
     """``CONNECTIONS_URL`` that is neither an absolute path on this site nor
-    an absolute https URL (E030); a link the cap page renders must not be a
-    script, another scheme or a scheme-relative ``//host``."""
+    an https URL on the ISSUER's origin (E030; the rule of ``LOGIN_URL``,
+    E025). The cap page and the new-connection notification link to it: it
+    must not be a script, another scheme, a scheme-relative ``//host`` or a
+    site that is not this one."""
     from urllib.parse import urlsplit
 
-    url = resolve_config(config)["CONNECTIONS_URL"]
+    resolved = resolve_config(config)
+    url = resolved["CONNECTIONS_URL"]
     if url is None or not isinstance(url, str):
         return []
     if not url or any(ord(char) < 0x21 or char == "\\" for char in url):
@@ -503,9 +512,53 @@ def connections_url_problems(config: dict) -> list[str]:
         if url.startswith("/") and not url.startswith("//"):
             return []
         return [f"CONNECTIONS_URL {url!r} is not an absolute path"]
-    if parts.scheme == "https" and parts.hostname:
+    issuer = urlsplit(resolved["ISSUER"] if isinstance(resolved["ISSUER"], str) else "")
+    try:
+        same = (parts.scheme, parts.hostname, parts.port or 443) == (
+            issuer.scheme,
+            issuer.hostname,
+            issuer.port or 443,
+        )
+    except ValueError:
+        same = False
+    if parts.scheme == "https" and same and not parts.username and not parts.password:
         return []
-    return [f"CONNECTIONS_URL {url!r} is not an https URL"]
+    return [f"CONNECTIONS_URL {url!r} is not an https URL on the ISSUER's origin"]
+
+
+#: A notification type name (stapel-notifications registers types by name).
+NOTIFICATION_TYPE_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+
+
+def notification_problems(config: dict) -> list[str]:
+    """``CONNECTION_NOTIFICATION_TYPE`` set to something that is not a type
+    name, or set without ``CONNECTIONS_URL`` (E031): the message exists to
+    say where to disconnect."""
+    resolved = resolve_config(config)
+    name = resolved["CONNECTION_NOTIFICATION_TYPE"]
+    if name is None:
+        return []
+    if not isinstance(name, str) or not NOTIFICATION_TYPE_PATTERN.fullmatch(name):
+        return [f"CONNECTION_NOTIFICATION_TYPE {name!r} is not a notification type name ([A-Za-z0-9_.:-]{{1,64}})"]
+    if not resolved["CONNECTIONS_URL"]:
+        return [
+            "CONNECTION_NOTIFICATION_TYPE is set but CONNECTIONS_URL is not: "
+            "the notification must say where to disconnect"
+        ]
+    return []
+
+
+def manage_url(config: dict) -> str:
+    """``CONNECTIONS_URL`` as an absolute URL on the ISSUER's origin ("" when
+    unset): a message read outside the site needs the whole address."""
+    from urllib.parse import urlsplit
+
+    resolved = resolve_config(config)
+    url = resolved["CONNECTIONS_URL"] or ""
+    if not url or urlsplit(url).scheme:
+        return url
+    issuer = urlsplit(resolved["ISSUER"])
+    return f"{issuer.scheme}://{issuer.netloc}{url}"
 
 
 def default_scope_problems(config: dict) -> list[str]:

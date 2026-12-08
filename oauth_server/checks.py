@@ -67,11 +67,13 @@
   client that asks for none) while a configured scope is outside
   ``READ_ONLY_SCOPES``.
 - ``stapel_auth.E030`` — ``CONNECTIONS_URL`` is neither an absolute path
-  nor an absolute https URL.
+  nor an https URL on the issuer's origin.
+- ``stapel_auth.E031`` — ``CONNECTION_NOTIFICATION_TYPE`` is not a type
+  name, or is set without ``CONNECTIONS_URL``.
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 
-E009–E018, E020, E022–E024 and E026–E030 are also verified when ``get_oauth_server_urls()`` builds the URL
+E009–E018, E020, E022–E024 and E026–E031 are also verified when ``get_oauth_server_urls()`` builds the URL
 patterns (:func:`mount_refusal`): Django runs no system checks at WSGI/ASGI
 boot, so the factory refuses to mount a server whose posture is not the
 builder's.
@@ -91,6 +93,7 @@ from .config import (
     build_oauth2_provider_settings,
     connection_lifetime_problems,
     connections_url_problems,
+    notification_problems,
     default_scope_problems,
     delegation_problems,
     host_problems,
@@ -188,7 +191,7 @@ def settings_drift() -> list[str]:
 
 
 def posture_errors() -> list:
-    """E009–E018, E020, E022–E024 and E026–E030 for a server whose gate is on. Settings only: no URLconf."""
+    """E009–E018, E020, E022–E024 and E026–E031 for a server whose gate is on. Settings only: no URLconf."""
     if not _installed():
         return [
             checks.Error(
@@ -278,6 +281,8 @@ def posture_errors() -> list:
         )
     for message in connections_url_problems(config):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E030"))
+    for message in notification_problems(config):
+        errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E031"))
     for message in connection_lifetime_problems(config):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E027"))
     if _accepts_delegated():

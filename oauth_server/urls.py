@@ -54,7 +54,7 @@ def _patterns() -> list:
 
 def urlpatterns_for_mount() -> list:
     """The namespaced include, or ``ImproperlyConfigured`` unless
-    AUTH_OAUTH_SERVER is on and E009-E018, E020, E022-E024 and E026-E030 are clean."""
+    AUTH_OAUTH_SERVER is on and E009-E018, E020, E022-E024 and E026-E031 are clean."""
     refusal = mount_refusal()
     if refusal:
         raise ImproperlyConfigured(
