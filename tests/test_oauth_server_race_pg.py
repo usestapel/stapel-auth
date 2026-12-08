@@ -244,7 +244,7 @@ def test_concurrent_double_code_exchange(oauth_server, owner, monkeypatch):
         winners = [r.json() for r in results if r.status_code == 200]
         for winner in winners:
             assert _family_alive(winner["refresh_token"]) == (0, 0), round_
-        assert not get_access_token_model().objects.filter(token_checksum=checksum(winner["access_token"])).exists()
+            assert not get_access_token_model().objects.filter(token_checksum=checksum(winner["access_token"])).exists()
 
 
 # ---------------------------------------------- family revocation vs rotation
