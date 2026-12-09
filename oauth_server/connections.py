@@ -265,7 +265,7 @@ def _notify_created(pk) -> bool:
         # that ended meanwhile (a code redeemed twice at once).
         claimed = Connection.objects.filter(
             pk=pk, status=ACTIVE, notified_at__isnull=True, notice_suppressed_at__isnull=True
-        ).update(notified_at=now)
+        ).update(notified_at=now, notice_attempted_at=now)
         if not claimed:
             return False
     sent = False
@@ -292,8 +292,12 @@ NOTIFICATION_RETRY_LIMIT = 10
 def retry_notifications(now=None) -> int:
     """Request again the notification of active connections activated in
     the last 24 hours that have none (a refused or failed request), unless
-    the cap suppressed it. The idempotency key makes a repeat safe. Called
+    the cap suppressed it, the ones attempted longest ago first (never
+    attempted before any), so connections whose request keeps failing
+    cannot hold every slot. The idempotency key makes a repeat safe. Called
     by :func:`sweep`; returns how many were requested."""
+    from django.db.models import F
+
     if not _config()["CONNECTION_NOTIFICATION_TYPE"]:
         return 0
     now = now or timezone.now()
@@ -302,7 +306,7 @@ def retry_notifications(now=None) -> int:
         activated_at__gt=now - NOTIFICATION_WINDOW,
         notified_at__isnull=True,
         notice_suppressed_at__isnull=True,
-    ).order_by("activated_at")
+    ).order_by(F("notice_attempted_at").asc(nulls_first=True), "activated_at", "pk")
     return sum(notify_created(pk) for pk in list(due.values_list("pk", flat=True)[:NOTIFICATION_RETRY_LIMIT]))
 
 

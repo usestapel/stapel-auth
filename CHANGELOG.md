@@ -431,6 +431,9 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   costs one call, not one per `jti`, and never holds the user's or the
   connection's lock. The connection list retries a user's pending ids at
   most once per 30 s.
+- The new-connection notification retry takes the connections attempted
+  longest ago first (`notice_attempted_at`, migration `0008`): requests that
+  keep failing no longer hold all ten slots of every sweep.
 
 ## [0.55.0] — 2026-12-07
 

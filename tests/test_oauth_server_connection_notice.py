@@ -261,6 +261,27 @@ def test_the_sweep_does_not_retry_old_ended_or_suppressed_connections(notifying,
     assert calls == []
 
 
+def test_failing_notices_never_starve_the_newer_ones(notifying, browser, app, user, monkeypatch, django_capture_on_commit_callbacks):
+    """The retry takes the connections attempted longest ago first: the
+    oldest ones failing on every attempt cannot hold the retry's slots."""
+    from stapel_auth.oauth_server import connections
+
+    monkeypatch.setattr(connections, "NOTIFICATION_RETRY_LIMIT", 2)
+    monkeypatch.setattr("stapel_core.notifications.request_notification", lambda **kwargs: False)
+    with django_capture_on_commit_callbacks(execute=True):
+        for _ in range(4):
+            full_flow(browser, app)
+    rows = list(connections.Connection.objects.filter(user=user).order_by("activated_at"))
+    poisoned = {f"oauth_connection:{row.pk}" for row in rows[:2]}
+    monkeypatch.setattr(
+        "stapel_core.notifications.request_notification", lambda **kwargs: kwargs["dedup_key"] not in poisoned
+    )
+    for _ in range(3):
+        connections.retry_notifications()
+    notified = {row.pk for row in connections.Connection.objects.filter(user=user, notified_at__isnull=False)}
+    assert notified == {rows[2].pk, rows[3].pk}
+
+
 def test_no_notice_for_a_connection_ended_before_the_hook(notifying, browser, app, user, sent, django_capture_on_commit_callbacks):
     from stapel_auth.oauth_server.connections import end_connection
 

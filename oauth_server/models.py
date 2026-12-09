@@ -127,6 +127,9 @@ class Connection(models.Model):
     notified_at = models.DateTimeField(null=True, blank=True)
     # The per-user cap suppressed the notification: never requested later.
     notice_suppressed_at = models.DateTimeField(null=True, blank=True)
+    # The last request of the notification, sent or not: the retry takes the
+    # ones attempted longest ago first, so failing ones never starve the rest.
+    notice_attempted_at = models.DateTimeField(null=True, blank=True)
     # Activity rows the per-connection cap trimmed, and the latest time one
     # of them recorded: what the activity API says is missing.
     activity_trimmed = models.PositiveIntegerField(default=0)
