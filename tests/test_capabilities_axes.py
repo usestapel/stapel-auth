@@ -35,9 +35,13 @@ REPORTED = {
     "AUTH_PASSKEY_LOGIN": "login.passkey",
     "AUTH_MAGIC_LINK_LOGIN": "login.magic_link",
     "AUTH_PASSWORD_MANAGEMENT": "password.management",
-    # The effective state: reset is there while a password door or this axis
-    # opens it.
-    "AUTH_PASSWORD_RESET": "password.reset",
+}
+
+#: Keys that report a block with no axis of its own: dotted path -> the axes
+#: whose blocks mount it.
+DERIVED = {
+    # Reset is part of password authentication: there while a password door is.
+    "password.reset": ("AUTH_PASSWORD_LOGIN", "AUTH_PASSWORD_REGISTRATION"),
 }
 
 #: Axes that gate routes but have no key, and why.
@@ -66,7 +70,6 @@ _ALL_OFF = {
     "AUTH_EMAIL_LOGIN": False, "AUTH_OAUTH_LOGIN": False, "AUTH_SSO_LOGIN": False,
     "AUTH_PASSWORD_LOGIN": False, "AUTH_QR_LOGIN": False, "AUTH_PASSKEY_LOGIN": False,
     "AUTH_MAGIC_LINK_LOGIN": False, "AUTH_PASSWORD_MANAGEMENT": False,
-    "AUTH_PASSWORD_RESET": False,
 }
 
 
@@ -123,11 +126,24 @@ def test_the_reported_key_follows_its_axis(axis):
     ({}, {"management": True, "reset": False}),
     ({"AUTH_PASSWORD_LOGIN": True}, {"management": True, "reset": True}),
     ({"AUTH_PASSWORD_REGISTRATION": True}, {"management": True, "reset": True}),
-    ({"AUTH_PASSWORD_RESET": True}, {"management": True, "reset": True}),
     ({"AUTH_PASSWORD_MANAGEMENT": False}, {"management": False, "reset": False}),
 ])
 def test_password_capabilities_report_what_is_mounted(config, expected):
     assert dict(_answer(config)["password"]) == expected
+
+
+@pytest.mark.parametrize("path,axes", sorted(DERIVED.items()))
+def test_a_derived_key_follows_each_axis_that_mounts_it(path, axes):
+    assert _at(_answer(dict(_ALL_OFF)), path) is False
+    for axis in axes:
+        assert _at(_answer({**_ALL_OFF, axis: True}), path) is True
+
+
+def test_reset_is_reported_with_the_same_condition_that_mounts_it():
+    from stapel_auth import urls_v1
+
+    assert urls_v1.PASSWORD_RESET_FLAGS == DERIVED["password.reset"]
+    assert urls_v1.GATE_REGISTRY["password.reset"].flags == DERIVED["password.reset"]
 
 
 @pytest.mark.parametrize("axis", sorted(NOT_REPORTED))

@@ -15,9 +15,8 @@ The blocks now:
   route needs an existing session; ``AUTH_PASSWORD_MANAGEMENT``, on by
   default;
 * ``password.reset`` (``reset/*``) — public, and the two ``verify`` routes
-  issue a session, so reset is a sign-in by OTP. Mounted while a password door
-  is on, as in 0.55.0, or when ``AUTH_PASSWORD_RESET`` opens it on its own
-  (off by default);
+  issue a session, so reset is a sign-in by OTP. Part of password
+  authentication: mounted exactly while a password door is on, as in 0.55.0;
 * ``password.forced_change`` — the resolver of the first-login challenge.
   Every sign-in door, not only the password ones, answers a flagged account
   with that challenge, so the resolver is always on.
@@ -134,16 +133,23 @@ def test_management_axis_off_unmounts_exactly_the_manage_block():
     assert mounted == LOGIN + RESET + FORCED
 
 
-def test_reset_axis_opens_reset_with_password_login_off():
-    mounted = _mounted({**NO_OTHER_DOOR, "AUTH_PASSWORD_RESET": True})
-    assert mounted == MANAGE + RESET + FORCED
+@pytest.mark.parametrize("config", [
+    {**NO_OTHER_DOOR, "AUTH_LEGACY_TOKEN_LOGIN": True},
+    {**NO_OTHER_DOOR, "AUTH_PASSWORD_MANAGEMENT": True},
+    {"AUTH_EMAIL_LOGIN": True, "AUTH_MAGIC_LINK_LOGIN": True, "AUTH_OAUTH_LOGIN": True},
+])
+def test_reset_is_never_mounted_without_a_password_door(config):
+    """``/token/`` refuses unless AUTH_PASSWORD_LOGIN is on, so it is not a
+    password door of its own."""
+    urlconf = _build(config)
+    assert [r for r in RESET if _resolves(urlconf, r)] == []
 
 
-def test_reset_axis_does_not_open_the_password_doors():
+def test_an_unknown_reset_flag_opens_nothing():
+    """Reset has no axis of its own: a stray key does not open it."""
     urlconf = _build({**NO_OTHER_DOOR, "AUTH_PASSWORD_RESET": True})
+    assert [r for r in RESET if _resolves(urlconf, r)] == []
     assert not _resolves(urlconf, "password/login/")
-    assert not _resolves(urlconf, "password/register/")
-    assert not _resolves(urlconf, "token/")
 
 
 def test_management_off_and_no_password_door_leave_only_the_challenge_resolver():
@@ -295,7 +301,6 @@ def _auth_findings():
     dict(NO_OTHER_DOOR),
     {"AUTH_PASSWORD_LOGIN": True},
     {"AUTH_PASSWORD_REGISTRATION": True},
-    {**NO_OTHER_DOOR, "AUTH_PASSWORD_RESET": True},
     {"AUTH_PASSWORD_MANAGEMENT": False},
 ])
 def test_no_surface_finding_on_any_flag_driven_mount(config):

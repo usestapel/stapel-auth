@@ -41,8 +41,6 @@ AXIS_GROUP = axis_group_rules(
         # Same group, same reason: what a grant may do to an address that
         # already has a full account (security audit 2026-09-11, M-4).
         "AUTH_LOGIN_GRANT_EXISTING_ACCOUNTS": "auth.login",
-        # Reset verify issues a session, so reset is a login surface.
-        "AUTH_PASSWORD_RESET": "auth.login",
         # What a signed-in account may do to its own password.
         "AUTH_PASSWORD_MANAGEMENT": "auth.account",
         # Registration-policy axis (no *_REGISTRATION suffix to ride):

@@ -9066,7 +9066,7 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "True when the forgot-password routes are mounted (reset/*; password sign-in or registration on, or AUTH_PASSWORD_RESET)",
+            "description": "True when the forgot-password routes are mounted (reset/*; mounted while password sign-in or password registration is on)",
             "example": false
           }
         },

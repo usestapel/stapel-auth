@@ -226,9 +226,9 @@ _EXPECTED_AXES = {
     # staff admin API, RFC 7662 introspection, OpenID discovery.
     "AUTH_SERVICE_API_KEYS", "AUTH_ADMIN_API", "AUTH_TOKEN_INTROSPECTION",
     "AUTH_OPENID_DISCOVERY",
-    # The password routes beside the password doors (0.55.1): management for
-    # a signed-in account (on by default) and reset opened on its own (off).
-    "AUTH_PASSWORD_MANAGEMENT", "AUTH_PASSWORD_RESET",
+    # A signed-in account's own password routes, beside the password doors
+    # (0.55.1, on by default).
+    "AUTH_PASSWORD_MANAGEMENT",
 }
 
 #: Placement axes are enum-kind (string default) and gate no operations —
@@ -248,10 +248,10 @@ def test_capabilities_axes_inventory():
     """13 method gates + anonymous + totp + 3 step-up + 8 placement +
     password-deanonymizes, closed-registration-behavior and
     login-grant-existing-accounts policy + four surface doors + password
-    management and reset, all grouped."""
+    management, all grouped."""
     doc = _capabilities()
     assert {a["key"] for a in doc["axes"]} == _EXPECTED_AXES
-    assert len(doc["axes"]) == 38
+    assert len(doc["axes"]) == 37
     for axis in doc["axes"]:
         expected_kind = "enum" if axis["key"] in _ENUM_AXES else "bool"
         assert axis["kind"] == expected_kind, axis["key"]
@@ -278,8 +278,8 @@ def test_capabilities_password_axis_gates_password_operations():
         "auth_api_v1_password_reset_phone_request_create",
         "auth_api_v1_password_reset_phone_verify_create",
     ]
-    # Co-gated with registration (both blocks) and the reset axis.
-    assert axis["gates"]["co_gates"] == ["AUTH_PASSWORD_REGISTRATION", "AUTH_PASSWORD_RESET"]
+    # Co-gated with registration in both blocks: reset has no flag of its own.
+    assert axis["gates"]["co_gates"] == ["AUTH_PASSWORD_REGISTRATION"]
 
 
 def test_capabilities_password_management_and_reset_axes():
@@ -293,10 +293,8 @@ def test_capabilities_password_management_and_reset_axes():
         "auth_api_v1_password_methods_retrieve",
     ]
     assert manage["gates"]["co_gates"] == []
-    reset = next(a for a in doc["axes"] if a["key"] == "AUTH_PASSWORD_RESET")
-    assert reset["default"] is False
-    assert all(op.startswith("auth_api_v1_password_reset_") for op in reset["gates"]["operations"])
-    assert len(reset["gates"]["operations"]) == 4
+    # Reset is part of password authentication: no axis of its own.
+    assert "AUTH_PASSWORD_RESET" not in {a["key"] for a in doc["axes"]}
     # The first-login challenge resolver is always on: no axis gates it.
     for axis in doc["axes"]:
         assert "auth_api_v1_password_forced_change_create" not in axis["gates"].get("operations", [])

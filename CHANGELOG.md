@@ -28,28 +28,24 @@ login or registration on, the URL map is what 0.55.0 served, and
 `password/change/`, `password/change/otp/{request,verify}/` and
 `password/forced-change/`. Every one of the manage routes needs a session.
 
-`password/reset/*` keeps its 0.55.0 behaviour: mounted only while a password
-door is on. Reset verify issues a session to whoever proves the e-mail or
-phone, so it is not reopened by default.
+`password/reset/*` keeps its 0.55.0 behaviour exactly: it is part of password
+authentication, mounted only while password sign-in or password registration
+is on, with no flag of its own. Reset verify issues a session to whoever
+proves the e-mail or phone, so it is never mounted without a password door.
+The block is sensitive: forcing it open with `get_password_urls(enabled=True)`
+while both are off is the boot error `stapel_core.surface.E001`.
 
-### Added — two axes
+### Added — `AUTH_PASSWORD_MANAGEMENT`
 
-- `AUTH_PASSWORD_MANAGEMENT` (default `True`) — the four manage routes. Off:
-  they are not mounted.
-- `AUTH_PASSWORD_RESET` (default `False`) — opens `password/reset/*` while
-  password login and registration are off. Reset verify signs the caller in,
-  so this is a one-time-code sign-in door; the block is sensitive, and forcing
-  it open with `get_password_urls(enabled=True)` against its flags is the boot
-  error `stapel_core.surface.E001`.
+Default `True`: the four manage routes. Off: they are not mounted.
 
 ### Added — `GET capabilities/` reports the password routes
 
 A new required object, `password: {management: bool, reset: bool}`, says
 whether the account's own password routes (`methods`, `change`,
 `change/otp/*`) and the forgot-password routes (`reset/*`) are mounted. `reset`
-is the effective state — on while password sign-in, password registration or
-`AUTH_PASSWORD_RESET` opens it — read through the same flag tuples that gate
-the blocks. The answer stays public and unauthenticated. Additive: the only
+is on exactly while password sign-in or password registration is on — read
+through the same flag tuples that gate the blocks. The answer stays public and unauthenticated. Additive: the only
 schema change in this release.
 
 `tests/test_capabilities_axes.py` walks every axis that gates operations and
@@ -60,7 +56,7 @@ purpose: `AUTH_LOGIN_GRANT` (entered through an issued link),
 `AUTH_SERVICE_API_KEYS` — the endpoint authenticates nobody, so reporting
 them would tell an anonymous caller whether an admin surface exists.
 
-`llms.txt` budget raised to 8600 tokens for the two axes.
+`llms.txt` budget raised to 8600 tokens for the new axis and block.
 
 ## [0.55.0] — 2026-12-07
 

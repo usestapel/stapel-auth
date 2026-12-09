@@ -112,11 +112,6 @@
       "business_label": "Change your own password",
       "summary": "A signed-in user sees which ways to change the password exist and changes it, by the current password or a one-time code. Needs a session, whatever the sign-in method. On by default."
     },
-    "AUTH_PASSWORD_RESET": {
-      "business_label": "Password reset without password sign-in",
-      "summary": "Opens the forgotten-password flow while password sign-in and registration are off. Off by default; password sign-in or registration already opens it.",
-      "behavior": "Reset verify signs the caller in: whoever proves the e-mail or phone gets a session, so on its own this is a one-time-code sign-in door."
-    },
     "AUTH_LEGACY_TOKEN_LOGIN": {
       "business_label": "Sign-in through the legacy token endpoint",
       "summary": "Deprecated alias of password sign-in for clients pinned to the old token-pair response. Off by default; needs password sign-in on as well.",

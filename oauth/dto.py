@@ -246,7 +246,7 @@ class PasswordCapabilities:
 
     Attributes:
         management: True when the account's own password routes are mounted (methods, change, change/otp/*; AUTH_PASSWORD_MANAGEMENT). Example: true
-        reset: True when the forgot-password routes are mounted (reset/*; password sign-in or registration on, or AUTH_PASSWORD_RESET). Example: false
+        reset: True when the forgot-password routes are mounted (reset/*; mounted while password sign-in or password registration is on). Example: false
     """
     management: bool
     reset: bool

@@ -232,14 +232,14 @@ def get_oauth_urls(enabled=None):
     ])
 
 
-#: The password doors. Reset rides them by default: a deployment that signs
-#: users in with a password lets them recover it.
+#: The password doors. Reset rides them: a deployment that signs users in
+#: with a password lets them recover it, and only such a deployment does.
 _PASSWORD_DOORS = ('AUTH_PASSWORD_LOGIN', 'AUTH_PASSWORD_REGISTRATION')
 
 #: The gates of the manage and reset blocks. ``GET capabilities/`` reports
 #: them from these same tuples, so the answer is what is mounted.
 PASSWORD_MANAGEMENT_FLAGS = ('AUTH_PASSWORD_MANAGEMENT',)
-PASSWORD_RESET_FLAGS = (*_PASSWORD_DOORS, 'AUTH_PASSWORD_RESET')
+PASSWORD_RESET_FLAGS = _PASSWORD_DOORS
 
 
 def get_password_urls(enabled=None):
@@ -252,8 +252,9 @@ def get_password_urls(enabled=None):
       route needs a session, so it serves whoever signed in by any method:
       ``AUTH_PASSWORD_MANAGEMENT``, on by default.
     * ``password.reset`` — public, and ``reset/{email,phone}/verify/`` issue a
-      session: a reset is a sign-in by one-time code. Mounted while a password
-      door is on, or when ``AUTH_PASSWORD_RESET`` opens it on its own.
+      session: a reset is a sign-in by one-time code. Part of password
+      authentication: mounted exactly while a password door is on.
+      (``/token/`` needs ``AUTH_PASSWORD_LOGIN`` too, so it adds no door.)
     * ``password.forced_change`` — resolves the first-login challenge. Always
       on: every sign-in door, not only the password ones, answers a flagged
       account with a ``requires=password_change`` challenge
