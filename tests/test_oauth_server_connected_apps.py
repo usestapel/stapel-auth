@@ -192,12 +192,13 @@ def test_expired_connection_not_listed_as_active(server, browser, app, user, mon
 # ---------------------------------------------------------------- disconnect
 
 
-def test_delete_is_immediate(server, browser, app, user, settings):
+def test_delete_is_immediate(server, browser, app, user, settings, django_capture_on_commit_callbacks):
     tokens = full_flow(browser, app)
     minted = _mint(tokens)
     assert resource_service_status(minted, settings) == 200
     row = _connection(user=user)
-    response = browser.delete(_detail(row.pk))
+    with django_capture_on_commit_callbacks(execute=True):
+        response = browser.delete(_detail(row.pk))
     assert response.status_code == 204, response.content
     row.refresh_from_db()
     assert row.status == "ended" and row.end_reason == "user_revoked"

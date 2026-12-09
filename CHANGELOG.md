@@ -422,6 +422,13 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   counter counts each record); the in-process subscriber never waits for a
   connection lock (`busy`); the consumer forgets consumed ids and rows past
   the retention itself, in batches, without consent-page traffic.
+- Ending a connection no longer calls the revocation store inside its
+  transaction: every unexpired delegated `jti` is recorded as pending with
+  the end, and written after the commit (`connections.flush_pending`); the
+  first store exception stops a flush or a retry, so a store that is down
+  costs one call, not one per `jti`, and never holds the user's or the
+  connection's lock. The connection list retries a user's pending ids at
+  most once per 30 s.
 
 ## [0.55.0] — 2026-12-07
 

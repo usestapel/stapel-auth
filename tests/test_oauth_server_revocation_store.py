@@ -1,0 +1,193 @@
+"""The revocation store and the end of a connection, in transactions that
+really commit (``on_commit`` runs, as in production).
+
+- No store call runs inside the end's transaction: the ids are recorded as
+  pending with the end and written after the commit.
+- A store that raises costs one call per flush or retry, not one per id.
+- The connection list retries the user's pending ids at most once per
+  ``LIST_RETRY_INTERVAL_SECONDS``.
+- The exposure bound with the store down: refresh, introspection and the
+  exchange die at the end; a delegated token already minted is admitted
+  until the store takes its id (a retry after it recovers), never past its
+  own lifetime.
+"""
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("oauth2_provider")
+
+from django.db import connection as db  # noqa: E402
+from django.test import Client  # noqa: E402
+
+from stapel_auth.tests import oauth_server_support as support  # noqa: E402
+from stapel_auth.tests.oauth_server_support import full_flow, make_application, refresh  # noqa: E402
+from stapel_auth.tests.test_oauth_server_connected_apps import LIST, _browser, _detail, server  # noqa: E402
+from stapel_auth.tests.test_oauth_server_connections import (  # noqa: E402
+    _exchange,
+    _introspect,
+    _mint,
+    resource_service_status,
+)
+
+user = support.user
+__all__ = ["server", "user"]
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+@pytest.fixture
+def owner(user, server):
+    return _browser(user)
+
+
+@pytest.fixture
+def store(monkeypatch):
+    """The revocation store under test control: ``mode`` is ``ok``,
+    ``refuse`` (answers no) or ``raise`` (unreachable); ``calls`` records,
+    per write, whether a transaction was open on the default database."""
+    from stapel_core.core.token_blacklist import TokenBlacklist
+
+    real = TokenBlacklist.blacklist_token
+
+    class Store:
+        mode = "ok"
+        calls: list = []
+
+        def write(self, blacklist, jti, ttl):
+            self.calls.append(db.in_atomic_block)
+            if self.mode == "refuse":
+                return False
+            if self.mode == "raise":
+                raise ConnectionError("store unreachable")
+            return real(blacklist, jti, ttl)
+
+    controlled = Store()
+    controlled.calls = []
+    monkeypatch.setattr(TokenBlacklist, "blacklist_token", lambda blacklist, jti, ttl: controlled.write(blacklist, jti, ttl))
+    return controlled
+
+
+@pytest.fixture(autouse=True)
+def _fresh_retry_marks():
+    from django.core.cache import cache
+
+    cache.clear()
+    yield
+    cache.clear()
+
+
+def _row(user):
+    from stapel_auth.oauth_server.models import Connection
+
+    return Connection.objects.get(user=user)
+
+
+def _pending():
+    from stapel_auth.oauth_server.models import PendingRevocation
+
+    return PendingRevocation.objects.count()
+
+
+def _interval_passed(user):
+    from django.core.cache import cache
+
+    from stapel_auth.oauth_server.connections import list_retry_key
+
+    cache.delete(list_retry_key(user.pk))
+
+
+@pytest.mark.parametrize("how", ["disconnect", "sign_out_everywhere"])
+def test_the_store_is_written_only_after_the_end_committed(server, owner, user, settings, store, how):
+    from stapel_auth.oauth_server import connections as lib
+
+    tokens = full_flow(owner, make_application())
+    minted = [_mint(tokens) for _ in range(3)]
+    if how == "disconnect":
+        assert owner.delete(_detail(_row(user).pk)).status_code == 204
+    else:
+        lib.end_for_user(user.pk, lib.REVOKE_ALL)
+    assert store.calls == [False, False, False], "a store write ran inside the end's transaction"
+    assert [resource_service_status(token, settings) for token in minted] == [401, 401, 401]
+    assert _pending() == 0
+
+
+def test_a_store_that_raises_costs_one_call_per_flush(server, owner, user, settings, store, caplog):
+    from stapel_auth.oauth_server import connections as lib
+
+    tokens = full_flow(owner, make_application())
+    for _ in range(5):
+        _mint(tokens)
+    store.mode = "raise"
+    lib.end_for_user(user.pk, lib.REVOKE_ALL)
+    assert len(store.calls) == 1
+    assert _pending() == 5
+    errors = [r for r in caplog.records if r.levelname == "ERROR" and "not blacklisted" in r.getMessage()]
+    assert len(errors) == 1 and "5 of 5" in errors[0].getMessage()
+    assert _row(user).status == "ended"
+
+
+def test_the_list_retries_pending_ids_at_most_once_per_interval(server, owner, user, settings, store):
+    tokens = full_flow(owner, make_application())
+    minted = [_mint(tokens) for _ in range(4)]
+    store.mode = "refuse"
+    assert owner.delete(_detail(_row(user).pk)).status_code == 204
+    writes = []
+    for _ in range(3):
+        before = len(store.calls)
+        assert owner.get(LIST, {"include": "ended"}).status_code == 200
+        writes.append(len(store.calls) - before)
+    assert writes == [4, 0, 0]
+    store.mode = "ok"
+    owner.get(LIST)
+    assert [resource_service_status(token, settings) for token in minted] == [200] * 4, "still inside the interval"
+    _interval_passed(user)
+    owner.get(LIST)
+    assert [resource_service_status(token, settings) for token in minted] == [401] * 4
+    assert _pending() == 0
+
+
+@pytest.mark.parametrize("mode", ["refuse", "raise"])
+def test_the_exposure_bound_with_the_store_down(server, owner, user, settings, store, mode):
+    """What stays usable after an end while the store is down, and what
+    makes it stop."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from stapel_auth.oauth_server.connections import retry_pending_revocations
+
+    app = make_application()
+    tokens = full_flow(owner, app)
+    minted = [_mint(tokens) for _ in range(3)]
+    store.mode = mode
+    assert owner.delete(_detail(_row(user).pk)).status_code == 204
+    # Dead at once, whatever the store does.
+    assert refresh(Client(), app, tokens["refresh_token"]).status_code == 400
+    assert _introspect(tokens["access_token"]) == {"active": False}
+    assert _exchange(tokens["access_token"]).status_code == 400
+    # Already minted: admitted while the store holds nothing, and recorded.
+    assert [resource_service_status(token, settings) for token in minted] == [200, 200, 200]
+    assert _pending() == 3
+    listed = owner.get(LIST, {"include": "ended"}).json()["connections"][0]
+    assert (listed["status"], listed["revocation_pending"]) == ("ended", True)
+    # The store recovers: the next retry (sweep, exchange or list after the
+    # interval) writes every pending id.
+    store.mode = "ok"
+    _interval_passed(user)
+    owner.get(LIST)
+    assert [resource_service_status(token, settings) for token in minted] == [401, 401, 401]
+    assert _pending() == 0
+    # Never recovering: nothing stays pending past the tokens' own lifetime.
+    store.mode = mode
+    later = full_flow(owner, app)
+    _mint(later)
+    assert owner.delete(_detail(_row_of_family(later).pk)).status_code == 204
+    assert _pending() == 1
+    assert retry_pending_revocations(now=timezone.now() + timedelta(seconds=301)) == 0
+    assert _pending() == 0
+
+
+def _row_of_family(tokens):
+    from stapel_auth.oauth_server.models import Connection
+
+    return Connection.objects.filter(status="active").get()

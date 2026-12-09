@@ -16,10 +16,10 @@ cannot list or disconnect connections, its own included.
 Disconnect ends the connection through ``connections.end_connection`` only
 (reason ``user_revoked``, the user as actor): refresh, introspection and the
 token exchange refuse at once and every delegated token minted for it is
-blacklisted. The end never depends on the revocation store: a ``jti`` it
-refuses is recorded and retried (on this list, the next disconnect, the
-sweeps) until written or expired, and the list item says
-``revocation_pending`` meanwhile. Every answer is ``Cache-Control: no-store``.
+blacklisted once the end commits. The end never depends on the revocation
+store: a ``jti`` it does not take stays pending and is retried (by the
+sweeps, and by this list at most once per user per 30 s) until written or
+expired, and the list item says ``revocation_pending`` meanwhile. Every answer is ``Cache-Control: no-store``.
 """
 from __future__ import annotations
 
@@ -190,13 +190,13 @@ class ConnectionViewSet(_ConnectedApplicationsAPI):
     )
     def list_connections(self, request):
         from . import consent
-        from .connections import listing, pending_revocation_ids, retry_pending_revocations
+        from .connections import listing, pending_revocation_ids, retry_pending_for_list
         from .dto import ConnectedApplicationList
         from .validators import server_config
 
         query = self.get_list_query_serializer_class()(data=request.query_params)
         query.is_valid(raise_exception=True)
-        retry_pending_revocations(user_id=request.user.pk)
+        retry_pending_for_list(request.user.pk)
         rows, truncated = listing(request.user, include_ended=query.validated_data.get("include") == "ended")
         pending = pending_revocation_ids(row.pk for row in rows if row.status == row.ENDED)
         texts = consent.texts_for(request)

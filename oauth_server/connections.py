@@ -34,10 +34,13 @@ that session approved), ``account_deactivated`` (``is_active`` flips off),
 one transaction it locks the row, marks it ended, clears the approving
 address and user agent, revokes its token family and its access token, and
 emits ``user.connection_ended`` (only for a connection that was active)
-and blacklists every unexpired delegated ``jti`` minted for it in
-stapel-core's revocation store. The end never depends on the store: a
-``jti`` it refuses is recorded (``PendingRevocation``) in the same commit
-and retried (:func:`retry_pending_revocations`) until written or expired.
+and records every unexpired delegated ``jti`` minted for it as pending
+(``PendingRevocation``). No call to the revocation store runs inside that
+transaction: once it commits, the pending ids are written to stapel-core's
+revocation store (:func:`flush_pending`), the ones it takes deleted; the
+rest are retried (:func:`retry_pending_revocations`) until written or
+expired. The end never depends on the store, and the store never holds a
+lock of the end.
 
 **Lock order: the connection row first, then the token family.** Every
 path that holds both takes them in that order (:func:`end_connection`, the
@@ -424,7 +427,6 @@ def disconnect(user, connection_id) -> bool:
     if pk is None:
         return False
     end_connection(pk, USER_REVOKED, actor=user)
-    retry_pending_revocations(user_id=user.pk)
     return True
 
 
@@ -475,9 +477,11 @@ def end_connection(connection, reason: str, actor=None) -> bool:
     it ended, clear the approving address and user agent, revoke its
     refresh-token family (rotated descendants included) and its access
     token, emit ``user.connection_ended`` when it had been active, and
-    blacklist every unexpired delegated ``jti`` minted for it; the ones the
-    revocation store refuses are recorded as pending, never a reason not to
-    end. *actor* (a user, an id, or None for the system) rides on the event.
+    record every unexpired delegated ``jti`` minted for it as pending. After
+    the commit (of the outermost transaction) :func:`flush_pending` writes
+    them to the revocation store; what it does not take stays pending, never
+    a reason not to end. *actor* (a user, an id, or None for the system)
+    rides on the event.
     """
     if reason not in END_REASONS:
         raise ValueError(f"unknown connection end reason {reason!r}")
@@ -503,18 +507,16 @@ def end_connection(connection, reason: str, actor=None) -> bool:
         )
         if was_active:
             _emit_ended(row, actor)
-        # Inside the transaction: the row lock makes the list complete (an
-        # exchange inserts its mint under the same lock), and what the store
-        # refused is recorded in the same commit as the end. The end never
-        # depends on the store.
-        refused = blacklist_mints(minted)
-        if refused:
-            record_pending(row.pk, refused, now)
+        # The row lock makes the list complete (an exchange inserts its mint
+        # under the same lock), and the pending ids commit with the end. The
+        # store is written only after the commit: never under these locks.
+        if minted:
+            record_pending(row.pk, minted, now)
+            jtis = [jti for jti, _ in minted]
+            transaction.on_commit(lambda: flush_pending(row.pk, jtis), using=_db(), robust=True)
     if isinstance(connection, Connection):
         for field in ("status", "ended_at", "end_reason", "code_checksum", "approved_ip", "approved_user_agent"):
             setattr(connection, field, getattr(row, field))
-    if refused:
-        _report_refused(row.pk, len(refused), len(minted))
     log.info("oauth_server: connection %s ended (%s)", row.pk, reason)
     return True
 
@@ -533,53 +535,85 @@ def _revoke_credentials(row: Connection) -> None:
 
 def blacklist_mints(minted, now=None) -> list:
     """Put every ``(jti, expires_at)`` into stapel-core's revocation store
-    for the rest of its lifetime: every service that admits delegated tokens
-    refuses them from then on. Returns the ``(jti, expires_at)`` the store
-    did not take (refused or raised); never raises."""
+    for the rest of its lifetime, in order: every service that admits
+    delegated tokens refuses them from then on. Returns the ``(jti,
+    expires_at)`` the store did not take. A refusal (the store answered no)
+    moves on to the next; the first exception (the store unreachable, a
+    timeout) stops, and every id not yet written is returned, so a store
+    that is down costs one failed call, not one per id. Never raises."""
     if not minted:
         return []
     now = now or timezone.now()
+    live_ones = [(jti, expires_at) for jti, expires_at in minted if expires_at > now]
     try:
         from stapel_core.core.token_blacklist import TokenBlacklist
 
         blacklist = TokenBlacklist()
     except Exception:
         log.debug("oauth_server: the revocation store is unavailable", exc_info=True)
-        return [(jti, expires_at) for jti, expires_at in minted if expires_at > now]
+        return live_ones
     refused = []
-    for jti, expires_at in minted:
-        ttl = expires_at - now
-        if ttl.total_seconds() <= 0:
-            continue
+    for index, (jti, expires_at) in enumerate(live_ones):
         try:
-            written = blacklist.blacklist_token(jti, ttl + timedelta(seconds=1))
+            written = blacklist.blacklist_token(jti, expires_at - now + timedelta(seconds=1))
         except Exception:
             log.debug("oauth_server: the revocation store raised on a write", exc_info=True)
-            written = False
+            return refused + live_ones[index:]
         if not written:
             refused.append((jti, expires_at))
     return refused
 
 
-def record_pending(connection_pk, refused, now) -> None:
-    """Record the ``(jti, expires_at)`` the store refused for the connection
-    *connection_pk* (inside the end's transaction)."""
+def record_pending(connection_pk, minted, now) -> None:
+    """Record the ``(jti, expires_at)`` of the connection *connection_pk* as
+    pending (inside the end's transaction)."""
     from .models import PendingRevocation
 
     PendingRevocation.objects.bulk_create(
         [
             PendingRevocation(jti=jti, expires_at=expires_at, connection_id=connection_pk, recorded_at=now)
-            for jti, expires_at in refused
+            for jti, expires_at in minted
         ],
         ignore_conflicts=True,
     )
+
+
+def flush_pending(connection_pk, jtis) -> int:
+    """After an end commits: write its pending *jtis* to the revocation store
+    and delete the ones it took. Returns how many stay pending; one ERROR
+    (counts, no jti) when any does. Never raises: the end is committed."""
+    from .models import PendingRevocation
+
+    try:
+        now = timezone.now()
+        rows = list(PendingRevocation.objects.filter(jti__in=list(jtis)).order_by("expires_at", "pk").values_list(
+            "pk", "jti", "expires_at"))
+        refused = _write_pending(rows, now)
+    except Exception:
+        log.exception("oauth_server: the pending revocations of connection %s could not be written", connection_pk)
+        return len(jtis)
+    if refused:
+        _report_refused(connection_pk, refused, len(jtis))
+    return refused
+
+
+def _write_pending(rows, now) -> int:
+    """Write the pending ``(pk, jti, expires_at)`` *rows*; delete what the
+    store took and what has expired. Returns how many are still pending."""
+    from .models import PendingRevocation
+
+    refused = {jti for jti, _ in blacklist_mints([(jti, expires_at) for _, jti, expires_at in rows], now)}
+    done = [pk for pk, jti, _ in rows if jti not in refused]
+    if done:
+        PendingRevocation.objects.filter(pk__in=done).delete()
+    return len(refused)
 
 
 def _report_refused(connection_pk, refused: int, minted: int) -> None:
     """One ERROR per end, with counts and no jti, and a counter."""
     log.error(
         "oauth_server: connection %s ended, but %d of %d delegated tokens were not blacklisted "
-        "(the revocation store refused): recorded, retried until written or expired (at most %d s)",
+        "(the revocation store refused or failed): pending, retried until written or expired (at most %d s)",
         connection_pk, refused, minted, MINTED_LIFETIME_CEILING,
     )
     try:
@@ -608,14 +642,38 @@ def retry_pending_revocations(now=None, *, user_id=None) -> int:
     queryset = PendingRevocation.objects.filter(expires_at__gt=now)
     if user_id is not None:
         queryset = queryset.filter(connection__user_id=user_id)
-    rows = list(queryset.values_list("pk", "jti", "expires_at")[:SWEEP_LIMIT])
+    rows = list(queryset.order_by("expires_at", "pk").values_list("pk", "jti", "expires_at")[:SWEEP_LIMIT])
     if not rows:
         return 0
-    refused = {jti for jti, _ in blacklist_mints([(jti, expires_at) for _, jti, expires_at in rows], now)}
-    written = [pk for pk, jti, _ in rows if jti not in refused]
-    if written:
-        PendingRevocation.objects.filter(pk__in=written).delete()
-    return len(refused)
+    return _write_pending(rows, now)
+
+
+#: The connection list retries the user's pending revocations at most once
+#: per this many seconds (a GET never turns into a stream of store writes).
+LIST_RETRY_INTERVAL_SECONDS = 30
+
+
+def list_retry_key(user_id) -> str:
+    return f"stapel_auth:oauth_server:pending_retry:{user_id}"
+
+
+def retry_pending_for_list(user_id) -> int | None:
+    """The connection list's retry of the user's pending revocations, at
+    most once per :data:`LIST_RETRY_INTERVAL_SECONDS` per user (``None`` when
+    skipped). The sweep and the token exchange retry without this limit."""
+    from django.core.cache import cache
+
+    from .models import PendingRevocation
+
+    if not PendingRevocation.objects.filter(connection__user_id=user_id).exists():
+        return 0
+    try:
+        due = cache.add(list_retry_key(user_id), 1, LIST_RETRY_INTERVAL_SECONDS)
+    except Exception:
+        due = True
+    if not due:
+        return None
+    return retry_pending_revocations(user_id=user_id)
 
 
 def pending_revocation_ids(connection_pks, now=None) -> set:
@@ -693,7 +751,6 @@ def end_for_user(user_id, reason: str, *, approved_sid=None, actor=None) -> int:
         lock_user(user_id)
         for pk in list(queryset.values_list("pk", flat=True)):
             ended += end_connection(pk, reason, actor)
-    retry_pending_revocations(user_id=user_id)
     return ended
 
 

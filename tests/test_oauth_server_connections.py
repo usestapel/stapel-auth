@@ -690,7 +690,9 @@ def _jti(token):
 
 
 @pytest.mark.parametrize("failure", [False, ConnectionError("store unreachable")], ids=["refused", "raises"])
-def test_a_store_refusing_writes_never_keeps_a_connection_alive(server, browser, app, user, settings, monkeypatch, caplog, failure):
+def test_a_store_refusing_writes_never_keeps_a_connection_alive(
+    server, browser, app, user, settings, monkeypatch, caplog, failure, django_capture_on_commit_callbacks
+):
     """The end commits whatever the store does: refresh, introspection and
     the exchange die at once; the jti the store did not take is recorded as
     pending (an ERROR is logged with counts, no jti)."""
@@ -699,7 +701,8 @@ def test_a_store_refusing_writes_never_keeps_a_connection_alive(server, browser,
     tokens = _connect(browser, app)
     minted = _mint(tokens)
     recover = _store_writes(monkeypatch, [failure])
-    assert end_connection(_only_connection(), "user_revoked") is True
+    with django_capture_on_commit_callbacks(execute=True):
+        assert end_connection(_only_connection(), "user_revoked") is True
     assert _only_connection().status == "ended"
     _assert_db_side_dead(tokens, app)
     assert _pending() == [_jti(minted)]
@@ -708,13 +711,14 @@ def test_a_store_refusing_writes_never_keeps_a_connection_alive(server, browser,
     recover()
 
 
-def test_a_store_failing_half_way_records_only_what_it_refused(server, browser, app, user, settings, monkeypatch):
+def test_a_store_failing_half_way_records_only_what_it_refused(server, browser, app, user, settings, monkeypatch, django_capture_on_commit_callbacks):
     from stapel_auth.oauth_server.connections import end_connection, retry_pending_revocations
 
     tokens = _connect(browser, app)
     first, second = _mint(tokens), _mint(tokens)
     recover = _store_writes(monkeypatch, [True, False])
-    end_connection(_only_connection(), "user_revoked")
+    with django_capture_on_commit_callbacks(execute=True):
+        end_connection(_only_connection(), "user_revoked")
     statuses = sorted([resource_service_status(first, settings), resource_service_status(second, settings)])
     assert statuses == [200, 401]
     assert len(_pending()) == 1
@@ -773,13 +777,14 @@ def _assert_db_side_dead(tokens, app):
     assert _exchange(tokens["access_token"]).status_code == 400
 
 
-def test_end_blacklists_minted_jti(server, browser, app, settings):
+def test_end_blacklists_minted_jti(server, browser, app, settings, django_capture_on_commit_callbacks):
     from stapel_auth.oauth_server.connections import end_connection
 
     tokens = _connect(browser, app)
     minted = _mint(tokens)
     assert resource_service_status(minted, settings) == 200
-    end_connection(_only_connection(), "user_revoked")
+    with django_capture_on_commit_callbacks(execute=True):
+        end_connection(_only_connection(), "user_revoked")
     assert resource_service_status(minted, settings) == 401
     _assert_dead(tokens, app, settings)
     connection = _only_connection()
@@ -824,12 +829,13 @@ def test_single_logout_keeps_connection(server, browser, app, settings):
     assert refresh(Client(), app, tokens["refresh_token"]).status_code == 200
 
 
-def test_revoke_all_ends_connections(server, browser, app, user, settings):
+def test_revoke_all_ends_connections(server, browser, app, user, settings, django_capture_on_commit_callbacks):
     from stapel_auth.sessions.services import SessionService
 
     tokens = _connect(browser, app)
     minted = _mint(tokens)
-    SessionService.revoke_all(user)
+    with django_capture_on_commit_callbacks(execute=True):
+        SessionService.revoke_all(user)
     assert _only_connection().end_reason == "revoke_all"
     _assert_dead(tokens, app, settings, minted)
 
@@ -902,12 +908,13 @@ def test_deactivation_ends_connections(server, browser, app, user, settings, dja
     _assert_dead(tokens, app, settings, minted)
 
 
-def test_erasure_deletes_connections(server, browser, app, user, settings):
+def test_erasure_deletes_connections(server, browser, app, user, settings, django_capture_on_commit_callbacks):
     from stapel_auth.erasure import erase_subject
 
     tokens = _connect(browser, app)
     minted = _mint(tokens)
-    erase_subject("account", user.pk)
+    with django_capture_on_commit_callbacks(execute=True):
+        erase_subject("account", user.pk)
     assert _connections().count() == 0
     assert resource_service_status(minted, settings) == 401
     from oauth2_provider.models import get_refresh_token_model
@@ -915,10 +922,13 @@ def test_erasure_deletes_connections(server, browser, app, user, settings):
     assert not get_refresh_token_model().objects.filter(revoked__isnull=True).exists()
 
 
-def test_user_delete_blacklists_minted_tokens(server, browser, app, user, settings):
+def test_user_delete_blacklists_minted_tokens(server, browser, app, user, settings, django_capture_on_commit_callbacks):
+    """The ids are written after the deletion commits, when the connection
+    rows are already gone: the flush works from the ids, not the rows."""
     tokens = _connect(browser, app)
     minted = _mint(tokens)
-    user.delete()
+    with django_capture_on_commit_callbacks(execute=True):
+        user.delete()
     assert _connections().count() == 0
     assert resource_service_status(minted, settings) == 401
     from stapel_core.core.token_blacklist import TokenBlacklist
@@ -1211,12 +1221,14 @@ def test_a_refused_code_never_redeemed_ends_nothing(server, browser, app):
     assert _only_connection().status == "active"
 
 
-def test_revocation_endpoint_ends_the_connection(server, browser, app, settings):
+def test_revocation_endpoint_ends_the_connection(server, browser, app, settings, django_capture_on_commit_callbacks):
     tokens = _connect(browser, app)
     minted = _mint(tokens)
-    response = Client().post(
-        "/revoke_token/", {"token": tokens["refresh_token"], "token_type_hint": "refresh_token", "client_id": app.client_id}
-    )
+    with django_capture_on_commit_callbacks(execute=True):
+        response = Client().post(
+            "/revoke_token/",
+            {"token": tokens["refresh_token"], "token_type_hint": "refresh_token", "client_id": app.client_id},
+        )
     assert response.status_code == 200
     assert _only_connection().end_reason == "client_revoked"
     _assert_dead(tokens, app, settings, minted)
@@ -1684,3 +1696,4 @@ def test_read_only_only_when_every_granted_scope_is_read_only(server, browser, a
     assert marker, sorted(TEXTS)
     assert marker not in both.content.decode()
     assert marker in only_read.content.decode()
+
