@@ -434,7 +434,7 @@ def test_gate_off_not_mounted():
     assert patterns == []
     with override_settings(STAPEL_AUTH={"AUTH_OAUTH_SERVER": True}):
         patterns = urls_v1.get_oauth_connections_urls()
-    assert {p.name for p in patterns} == {"oauth_connections", "oauth_connection_disconnect"}
+    assert {p.name for p in patterns} == {"oauth_connections", "oauth_connection_activity", "oauth_connection_disconnect"}
     import types
 
     module = types.ModuleType("_off")

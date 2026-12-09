@@ -329,7 +329,7 @@
     "/auth/api/v1/connections/": {
       "get": {
         "operationId": "auth_api_v1_connections_retrieve",
-        "description": "Active connections of the signed-in user. include=ended adds the ended ones still kept (30 days). Refused (403) to a connected application itself.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser, FirstPartyPrincipalOnly`",
+        "description": "Active connections of the signed-in user. include=ended adds the ended ones still kept (RETENTION_DAYS, 30 by default). Refused (403) to a connected application itself.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser, FirstPartyPrincipalOnly`",
         "summary": "List the applications connected to the account",
         "parameters": [
           {
@@ -342,7 +342,7 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "ended: also list the ended connections still kept (30 days).\n\n* `ended` - ended"
+            "description": "ended: also list the ended connections still kept (RETENTION_DAYS, 30 by default).\n\n* `ended` - ended"
           }
         ],
         "tags": [
@@ -458,6 +458,137 @@
               "error.404.not_found"
             ]
           }
+        }
+      }
+    },
+    "/auth/api/v1/connections/activity/": {
+      "get": {
+        "operationId": "auth_api_v1_connections_activity_retrieve",
+        "description": "What connected applications read with the account's delegated access, newest first, counted per minute, service, route, object and outcome. Recent activity, not an audit trail: a record a service could not deliver is missing. connection= narrows it to one connection the user holds (404 otherwise). Refused (403) to a connected application itself.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser, FirstPartyPrincipalOnly`",
+        "summary": "Recent activity of connected applications",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "anchor",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "description": "next_anchor or prev_anchor of a previous page, unchanged."
+          },
+          {
+            "in": "query",
+            "name": "connection",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Only this connection's activity (one the user holds; 404 otherwise)."
+          },
+          {
+            "in": "query",
+            "name": "direction",
+            "schema": {
+              "enum": [
+                "next",
+                "prev"
+              ],
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "next (older, the default) or prev (newer).\n\n* `next` - next\n* `prev` - prev"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "description": "Rows per page (50 by default)."
+          }
+        ],
+        "tags": [
+          "auth"
+        ],
+        "security": [
+          {
+            "JWTCookieAuth": []
+          },
+          {
+            "JWTBearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionActivityPage"
+                },
+                "examples": {
+                  "ConnectionActivityPage": {
+                    "value": {
+                      "next_anchor": null,
+                      "prev_anchor": null,
+                      "has_next": false,
+                      "has_prev": false,
+                      "count": 1
+                    }
+                  }
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": ""
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.403.first_party_session_required",
+              "error.403.mfa_enrollment_required"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.404.not_found"
+            ]
+          }
+        },
+        "x-stapel-pagination": {
+          "style": "anchor",
+          "items": "items",
+          "params": [
+            "anchor",
+            "direction",
+            "limit"
+          ]
         }
       }
     },
@@ -12002,13 +12133,112 @@
             "items": {
               "$ref": "#/components/schemas/ConnectedApplication"
             },
-            "description": "Active connections, newest first; with include=ended, then the ended ones still kept (30 days), newest end first"
+            "description": "Active connections, newest first; with include=ended, then the ended ones still kept (RETENTION_DAYS, 30 by default), newest end first"
           },
           "ended_truncated": {
             "type": "boolean",
             "description": "True when more ended connections are kept than the list carries",
             "example": false
           }
+        }
+      },
+      "ConnectionActivityItem": {
+        "type": "object",
+        "description": "Reads of one connected application in one minute, counted: one service, route, object and outcome.",
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "description": "The connection that read",
+            "example": "550e8400-e29b-41d4-a716-446655440000"
+          },
+          "service": {
+            "type": "string",
+            "description": "The service that answered (its service name)",
+            "example": "recordings"
+          },
+          "route": {
+            "type": "string",
+            "description": "The service's name for what was read (a route name, never a path or a query); the screen maps it to a label, an unknown one reads as \"read data\"",
+            "example": "recording-transcript"
+          },
+          "object_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "The object read (the first identifier of the request's path), null for a list",
+            "example": "7d1f3c2e-8a4b-4c6d-9e0f-1a2b3c4d5e6f"
+          },
+          "workspace_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "The workspace the request named, null when it named none"
+          },
+          "outcome": {
+            "type": "string",
+            "description": "ok (answered), refused (outside the granted access) or error",
+            "example": "ok"
+          },
+          "count": {
+            "type": "integer",
+            "description": "Reads of this kind in this minute",
+            "example": 3
+          },
+          "first_at": {
+            "type": "string",
+            "description": "The first of them",
+            "example": "2026-12-02T08:30:04Z"
+          },
+          "last_at": {
+            "type": "string",
+            "description": "The last of them",
+            "example": "2026-12-02T08:30:41Z"
+          }
+        },
+        "required": [
+          "connection_id",
+          "route",
+          "service"
+        ]
+      },
+      "ConnectionActivityPage": {
+        "type": "object",
+        "description": "One page of the activity log, newest first.",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionActivityItem"
+            },
+            "description": "Activity rows of this page"
+          },
+          "next_anchor": {
+            "type": "string",
+            "nullable": true,
+            "description": "Pass back as anchor for the next (older) page; null on the last one"
+          },
+          "prev_anchor": {
+            "type": "string",
+            "nullable": true,
+            "description": "Pass back as anchor with direction=prev for the previous (newer) page; null on the first one"
+          },
+          "has_next": {
+            "type": "boolean",
+            "description": "Whether older rows exist",
+            "example": false
+          },
+          "has_prev": {
+            "type": "boolean",
+            "description": "Whether newer rows exist",
+            "example": false
+          },
+          "count": {
+            "type": "integer",
+            "description": "Rows in this page",
+            "example": 1
+          }
+        },
+        "x-stapel-pagination": {
+          "style": "anchor",
+          "items": "items"
         }
       },
       "ConnectionResource": {

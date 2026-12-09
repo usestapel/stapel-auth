@@ -26,7 +26,7 @@ pip install stapel-auth
 |---|---|
 | Version | `0.55.0` |
 | Python | `>=3.11` (3.11, 3.12, 3.13, 3.14) |
-| HTTP operations | 124 |
+| HTTP operations | 125 |
 | Config axes | 37 |
 | Usage surface | 18 |
 | Extension points | 8 |

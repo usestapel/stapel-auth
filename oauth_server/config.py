@@ -128,6 +128,21 @@ CONFIG_DEFAULTS: dict = {
     # connection becomes active, once per connection. None: no notification.
     # Needs CONNECTIONS_URL (E031): the message says where to disconnect.
     "CONNECTION_NOTIFICATION_TYPE": None,
+    # Activity log: the bus topic the resource services publish stapel-core's
+    # access records to (their STAPEL_DELEGATION["ACCESS_TOPIC"]). None:
+    # nothing is consumed and nothing is written.
+    "ACTIVITY_TOPIC": None,
+    # Resource service name (the record's "service", the publisher's
+    # SERVICE_NAME) -> the resources (of RESOURCES) whose delegated tokens it
+    # serves. A record from a service not listed here, or for a token minted
+    # for another resource, is dropped. Needed with ACTIVITY_TOPIC (E032).
+    "ACTIVITY_SERVICES": {},
+    # Activity rows one connection keeps at most; the oldest go first.
+    # Bounds ACTIVITY_ROWS_BOUNDS.
+    "ACTIVITY_MAX_ROWS_PER_CONNECTION": 2000,
+    # Days an ended connection, and any activity row, is kept before the
+    # sweep deletes it. Bounds RETENTION_DAYS_BOUNDS.
+    "RETENTION_DAYS": 30,
 }
 
 VALIDATOR_CLASS = "stapel_auth.oauth_server.validators.StapelOAuth2Validator"
@@ -147,6 +162,8 @@ FRESH_LOGIN_BOUNDS = (60, 24 * 3600)
 CONNECTION_ABSOLUTE_BOUNDS = (24 * 3600, 366 * 24 * 3600)
 CONNECTION_CAP_BOUNDS = (1, 100)
 DELEGATION_LIFETIME_BOUNDS = (30, 300)
+ACTIVITY_ROWS_BOUNDS = (100, 100_000)
+RETENTION_DAYS_BOUNDS = (7, 365)
 
 #: The only grants the token endpoint serves, for every client.
 SERVED_GRANT_TYPES = frozenset({"authorization_code", "refresh_token"})
@@ -288,6 +305,12 @@ CONFIG_TYPES: dict = {
     "DELEGATION_LIFETIME_SECONDS": ("an int (not a bool)", _is_int),
     "CONNECTIONS_URL": ("None or a str", lambda v: v is None or isinstance(v, str)),
     "CONNECTION_NOTIFICATION_TYPE": ("None or a str", lambda v: v is None or isinstance(v, str)),
+    "ACTIVITY_TOPIC": ("None or a str", lambda v: v is None or isinstance(v, str)),
+    "ACTIVITY_SERVICES": ("a dict of str to a list or tuple of str", lambda v: isinstance(v, dict) and all(
+        isinstance(k, str) and _is_str_sequence(r) for k, r in v.items()
+    )),
+    "ACTIVITY_MAX_ROWS_PER_CONNECTION": ("an int (not a bool)", _is_int),
+    "RETENTION_DAYS": ("an int (not a bool)", _is_int),
 }
 
 #: Keys holding a dotted path (or a callable) that must import (E015).
@@ -468,10 +491,14 @@ def lifetime_problems(config: dict) -> list[str]:
         ("CONNECTION_ABSOLUTE_SECONDS", CONNECTION_ABSOLUTE_BOUNDS),
         ("CONNECTION_MAX_PER_USER", CONNECTION_CAP_BOUNDS),
         ("DELEGATION_LIFETIME_SECONDS", DELEGATION_LIFETIME_BOUNDS),
+        ("ACTIVITY_MAX_ROWS_PER_CONNECTION", ACTIVITY_ROWS_BOUNDS),
+        ("RETENTION_DAYS", RETENTION_DAYS_BOUNDS),
     ):
         value = resolved[key]
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-            unit = "" if key == "CONNECTION_MAX_PER_USER" else " seconds"
+            unit = {"CONNECTION_MAX_PER_USER": "", "ACTIVITY_MAX_ROWS_PER_CONNECTION": " rows", "RETENTION_DAYS": " days"}.get(
+                key, " seconds"
+            )
             problems.append(f"{key}={value!r} is outside {low}..{high}{unit}")
     fresh = resolved["CONSENT_FRESH_LOGIN_SECONDS"]
     low, high = FRESH_LOGIN_BOUNDS
@@ -639,3 +666,34 @@ def cimd_client_id_problem(client_id: str) -> str | None:
     if ":" in parts.netloc.rsplit("]", 1)[-1] and port is None:
         return "client_id URL has an empty port"
     return None
+
+
+#: A bus topic name, and a service name as stapel-core publishes it.
+TOPIC_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,249}")
+SERVICE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
+def activity_problems(config: dict) -> list[str]:
+    """The activity log cannot be served as configured (E032): a topic that
+    is not one topic name, a topic with no service bound, a service name
+    stapel-core would not publish, or a bound resource outside RESOURCES."""
+    resolved = resolve_config(config)
+    topic = resolved["ACTIVITY_TOPIC"]
+    if topic is None:
+        return []
+    if not TOPIC_PATTERN.fullmatch(topic):
+        return [f"ACTIVITY_TOPIC {topic!r} is not a topic name ([A-Za-z0-9._-]{{1,249}})"]
+    services = resolved["ACTIVITY_SERVICES"]
+    if not services:
+        return ["ACTIVITY_TOPIC is set but ACTIVITY_SERVICES is empty: every access record would be dropped"]
+    resources = resolved["RESOURCES"] if isinstance(resolved["RESOURCES"], (list, tuple)) else []
+    problems = []
+    for name, bound in sorted(services.items()):
+        if not SERVICE_PATTERN.fullmatch(name):
+            problems.append(f"ACTIVITY_SERVICES names {name!r}, which is not a service name ([A-Za-z0-9_.-]{{1,64}})")
+        if not bound:
+            problems.append(f"ACTIVITY_SERVICES[{name!r}] binds no resource")
+        for resource in bound:
+            if resource not in resources:
+                problems.append(f"ACTIVITY_SERVICES[{name!r}] binds {resource!r}, which is not one of RESOURCES")
+    return problems

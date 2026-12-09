@@ -61,7 +61,9 @@ dependencies = [
     # are core's, and the drift gate compares them with the installed core.
     # 0.101.0: stapel_core.django.surface (gated_urls + the SURFACE_REGISTRY the
     # boot checks read) — the one mechanism the URL blocks below go through.
-    "stapel-core>=0.101.0,<1.0",
+    # 0.103.0: DelegationAccessMiddleware's access records (the activity log
+    # consumes them) and AnchorPagination's page_state.
+    "stapel-core>=0.103.0,<1.0",
     "pyotp>=2.10",
     "webauthn>=2.8",
     "phonenumbers>=8.13",

@@ -511,11 +511,11 @@ def test_sweep_ends_expired_connections_on_the_next_consent_page(server, browser
 
 
 def test_ended_connections_are_purged_after_retention(server, browser, app, clock):
-    from stapel_auth.oauth_server.connections import ENDED_RETENTION, end_connection
+    from stapel_auth.oauth_server.connections import end_connection
 
     _connect(browser, app)
     end_connection(_only_connection(), "user_revoked")
-    clock.advance(ENDED_RETENTION + DAY)
+    clock.advance(timedelta(days=30) + DAY)  # RETENTION_DAYS' default
     sign_in_tracked(browser, browser.first_party_session.user)
     _, challenge = pkce_pair()
     browser.get("/authorize/", authorize_params(app, challenge=challenge))
@@ -1150,10 +1150,11 @@ def test_the_only_writer_of_ended(server):
     """No code but ``end_connection`` writes the ended status, and stapel-core's
     ``create_delegated_token`` has exactly one caller outside core."""
     root = Path(__file__).resolve().parent.parent
-    writers, minters = [], []
+    writers, minters, scanned = [], [], set()
     for path in root.rglob("*.py"):
         if {"tests", "migrations", ".venv", "build"} & set(path.parts):
             continue
+        scanned.add(path.relative_to(root).as_posix())
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.FunctionDef):
                 for inner in ast.walk(node):
@@ -1161,6 +1162,7 @@ def test_the_only_writer_of_ended(server):
                         minters.append(f"{path.name}:{node.name}")
                     if _writes_ended(inner):
                         writers.append(f"{path.name}:{node.name}")
+    assert {"oauth_server/connections.py", "oauth_server/activity.py", "oauth_server/api.py"} <= scanned
     assert sorted(set(writers)) == ["connections.py:end_connection"], writers
     assert minters == ["views.py:_mint_delegated"], minters
 

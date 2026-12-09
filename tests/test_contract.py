@@ -118,8 +118,19 @@ def test_emission_is_deterministic(tmp_path):
 
 #: What AUTH_OAUTH_SERVER adds to the contract: the connected-applications
 #: API and its components. Nothing else of the module moves with the axis.
-OAUTH_SERVER_PATHS = {"/auth/api/v1/connections/", "/auth/api/v1/connections/{connection_id}/"}
-OAUTH_SERVER_COMPONENTS = {"ConnectedApplication", "ConnectedApplicationList", "ConnectionResource", "ConnectionScope"}
+OAUTH_SERVER_PATHS = {
+    "/auth/api/v1/connections/",
+    "/auth/api/v1/connections/activity/",
+    "/auth/api/v1/connections/{connection_id}/",
+}
+OAUTH_SERVER_COMPONENTS = {
+    "ConnectedApplication",
+    "ConnectedApplicationList",
+    "ConnectionActivityItem",
+    "ConnectionActivityPage",
+    "ConnectionResource",
+    "ConnectionScope",
+}
 
 
 def test_oauth_server_axis_off_is_absent_from_the_contract(tmp_path):

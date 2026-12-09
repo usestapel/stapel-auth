@@ -6,9 +6,9 @@ Minor. One additive migration of the `stapel_auth` app (`0031`, label
 `authentication`): a nullable `user_sessions.authenticated_at` column, no
 data rewrite; it applies whether or not the authorization server is on. The `oauth-server` extra brings
 django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
-`stapel_auth.oauth_server` (label `stapel_auth_oauth_server`, `0001`,
-`0002` and `0003`, four new tables), installed only by hosts that turn the server on.
-Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface gating). Inert unless
+`stapel_auth.oauth_server` (label `stapel_auth_oauth_server`, `0001`
+to `0005`, seven new tables, all additive), installed only by hosts that turn the server on.
+Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0; delegated tokens since 0.100.0; 0.55.0's surface gating). Inert unless
 `AUTH_OAUTH_SERVER` is on.
 
 ### Added — OAuth 2.1 authorization server (`stapel_auth.oauth_server`)
@@ -333,6 +333,48 @@ Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface g
   of host-looking words become U+2024, in every place it is shown.
 - `stapel_auth.E031`: the type is not a type name, or is set without
   `CONNECTIONS_URL`.
+
+### Added — the activity log of connected applications (same unreleased slice)
+
+- `GET <auth api>/v1/connections/activity/` (`oauth_connection_activity`,
+  mounted before the detail route, in the same gated block): what the user's
+  connected applications read with delegated access, newest first, one row
+  per minute, service, route name, object id, workspace id and outcome
+  (`ok` below 400, `refused` for 401/403, `error`), with a count and first
+  and last times. Anchor pages (50, at most 200; a constant query count);
+  `connection=` narrows to one connection the user holds, any other id is
+  404 exactly like an unknown one. Same callers as the list (the user's own
+  first-party session; no connected application, service key or admin),
+  the same 404 while the axis is off, `Cache-Control: no-store`, no write.
+- Fed by stapel-core's `delegation.access` records
+  (`DelegationAccessMiddleware`) from the topic `OAUTH_SERVER["ACTIVITY_TOPIC"]`
+  (None: nothing consumed, nothing written): subscribed in-process from
+  `ready()` only with the axis on, the app installed and a topic; on a
+  broker, `manage.py consume_oauth_activity`. A record counts only when its
+  connection exists, belongs to the record's user and client, its `jti` was
+  minted for that connection and its service is bound
+  (`ACTIVITY_SERVICES`, service to resources) to the resource the token was
+  minted for; anything else is dropped and counted
+  (`stapel_auth_oauth_activity_total{outcome}`). Idempotent on `event_id`
+  for one day (records older are not accepted). An `ok` read later than
+  the end plus the delegated lifetime is not stored: ERROR log and
+  `outcome="after_end"`, an alarm. Stored: identifiers only, never query
+  text, titles, addresses, user agents, methods, tokens or token ids.
+- At most `ACTIVITY_MAX_ROWS_PER_CONNECTION` (2000; 100..100000) rows per
+  connection, the oldest trimmed on insert. `E032` refuses an unservable
+  topic or binding.
+- Migration `0005` (additive: `ConnectionActivity`, `ConsumedAccessRecord`).
+
+### Changed — one retention period, one owner (same unreleased slice)
+
+- `RETENTION_DAYS` (30; 7..365) replaces the fixed 30 days ended
+  connections were kept, and is also how long an activity row is kept.
+  `connections.purge_retained` (run by the existing sweep) is the only
+  age-based deletion: ended connections past the period with their mints
+  and activity, activity rows opened before it, consumed record ids past
+  the accept window. It never ends a connection.
+- Erasure and the user's deletion delete the user's activity under the
+  connection locks before the cascade.
 
 ### Fixed — a second redemption of one code is a replay whatever refuses it
 

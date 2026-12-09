@@ -2,7 +2,7 @@
 
 User authentication and account access: sign-up and sign-in with email or phone one-time codes, passwords, social (OAuth) accounts, corporate SSO (SAML/OIDC), magic links, QR hand-off and passkeys; guest (anonymous) access; two-factor authentication and step-up verification; session and device management with a security audit trail.
 
-Contract: axes 37 · surface 18 · extension points 8 · operations 124 · error codes 148 · flows 4.
+Contract: axes 37 · surface 18 · extension points 8 · operations 125 · error codes 148 · flows 4.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -44,7 +44,7 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   gates 7 operation(s); kept mounted by AUTH_OAUTH_LOGIN
 - AUTH_OAUTH_SERVER [bool, default false] — Act as an OAuth authorization server for third-party apps
   Third-party clients get user-consented, resource-bound tokens over OAuth 2.1 (code + PKCE, rotating refresh, metadata-document clients from allowlisted hosts). Needs the oauth-server extra. Off by default.
-  gates 2 operation(s)
+  gates 3 operation(s)
 - AUTH_OPENID_DISCOVERY [bool, default false] — Public signing keys and OpenID discovery
   Publishes the JWKS and the OpenID configuration so neighbours and external relying parties can verify tokens. Off by default; a monolith verifies its own tokens.
 - AUTH_PASSKEY_LOGIN [bool, default false] — Sign-in with passkeys
@@ -184,7 +184,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - stapel-gdpr (optional) — default REREGISTRATION_MODEL target (lazy dotted path); co-mounted under /auth/api/ in the contract harness
 - stapel-notifications (optional) — delivers the OTP / magic-link / security emails and SMS this module requests via notification.requested
 
-## HTTP operations (124) — call by operationId, never by a typed path
+## HTTP operations (125) — call by operationId, never by a typed path
 Paths are relative to `/auth/api/v1/`.
 ### API Keys
 - POST /service-keys — auth_api_v1_service_keys_create
@@ -313,6 +313,7 @@ Paths are relative to `/auth/api/v1/`.
 ### User
 - GET /me/ — auth_api_v1_me_retrieve
 ### auth
+- GET /connections/activity/ — auth_api_v1_connections_activity_retrieve
 - DELETE /connections/{connection_id}/ — auth_api_v1_connections_destroy
 - GET /connections/ — auth_api_v1_connections_retrieve
 - GET /gdpr/schema/ — auth_api_v1_gdpr_schema_retrieve

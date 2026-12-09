@@ -390,10 +390,16 @@ GATE_REGISTRY['oauth_server'] = GateEntry('oauth_server', ('AUTH_OAUTH_SERVER',)
 def oauth_connections_patterns():
     """The connected-applications routes, unregistered (for a test harness
     that mounts them by hand; hosts use :func:`get_oauth_connections_urls`)."""
-    from .oauth_server.api import ConnectionViewSet
+    from .oauth_server.api import ConnectionActivityViewSet, ConnectionViewSet
 
     return [
         path('connections/', ConnectionViewSet.as_view({'get': 'list_connections'}), name='oauth_connections'),
+        # Before the detail route, which would read "activity" as an id.
+        path(
+            'connections/activity/',
+            ConnectionActivityViewSet.as_view({'get': 'list_activity'}),
+            name='oauth_connection_activity',
+        ),
         path(
             'connections/<str:connection_id>/',
             ConnectionViewSet.as_view({'delete': 'disconnect'}),
@@ -404,7 +410,8 @@ def oauth_connections_patterns():
 
 def get_oauth_connections_urls(enabled=None):
     """The signed-in user's connected applications: ``GET connections/``
-    lists them, ``DELETE connections/<id>/`` disconnects one. Gated by
+    lists them, ``DELETE connections/<id>/`` disconnects one,
+    ``GET connections/activity/`` reads what they did. Gated by
     AUTH_OAUTH_SERVER with the server itself (off: not mounted, not in the
     schema). Part of this module's ``v1/`` set; DRF views importing neither
     django-oauth-toolkit nor the server's models until a request arrives."""

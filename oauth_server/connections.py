@@ -94,9 +94,6 @@ END_REASONS = frozenset(
     }
 )
 
-#: Ended connections are kept this long (the user's list shows them), then
-#: deleted by the next consent page. Their delegated-mint rows go with them.
-ENDED_RETENTION = timedelta(days=30)
 #: A delegated-mint row is kept this long past its token's expiry, then
 #: deleted by the next token exchange.
 MINT_RETENTION = timedelta(days=1)
@@ -117,6 +114,13 @@ def _config() -> dict:
 
 def _db():
     return router.db_for_write(Connection)
+
+
+def retention() -> timedelta:
+    """How long an ended connection (the user's list shows it) and any
+    activity row are kept: ``RETENTION_DAYS``. One period for both, owned by
+    :func:`purge_retained`."""
+    return timedelta(days=_config()["RETENTION_DAYS"])
 
 
 # ---------------------------------------------------------------- creation
@@ -387,7 +391,7 @@ def listing(user, *, include_ended: bool, now=None) -> tuple[list, bool]:
     """``(connections, ended_truncated)`` for the user's own list: active
     connections still inside their absolute and idle lifetimes, newest
     first; with *include_ended*, then the ended ones that had been active
-    and are still kept (:data:`ENDED_RETENTION`), newest end first, at most
+    and are still kept (:func:`retention`), newest end first, at most
     :data:`ENDED_LIST_LIMIT`. Pending connections (a code not yet
     redeemed) are not listed. A read: nothing is ended here."""
     now = now or timezone.now()
@@ -401,7 +405,7 @@ def listing(user, *, include_ended: bool, now=None) -> tuple[list, bool]:
     if not include_ended:
         return active, False
     ended = list(
-        own.filter(status=ENDED, activated_at__isnull=False, ended_at__gt=now - ENDED_RETENTION).order_by(
+        own.filter(status=ENDED, activated_at__isnull=False, ended_at__gt=now - retention()).order_by(
             "-ended_at", "-pk"
         )[: ENDED_LIST_LIMIT + 1]
     )
@@ -693,10 +697,25 @@ def end_for_user(user_id, reason: str, *, approved_sid=None, actor=None) -> int:
 
 def erase_for_user(user_id) -> int:
     """Erasure: end every connection of the user (so what they minted is
-    blacklisted), then delete the rows with their mints."""
+    blacklisted), then delete the rows with their mints and activity."""
     end_for_user(user_id, ACCOUNT_ERASED)
-    deleted, _ = Connection.objects.filter(user_id=user_id).delete()
+    with transaction.atomic(using=_db()):
+        clear_activity_locked(user_id)
+        deleted, _ = Connection.objects.filter(user_id=user_id).delete()
     return deleted
+
+
+def clear_activity_locked(user_id) -> None:
+    """Lock every connection of the user, whatever its status, then delete
+    their activity rows (inside the caller's transaction). The activity
+    consumer writes only under a connection lock, so once these are held no
+    row can appear that a cascade collected earlier would miss (a row it
+    missed would fail the deletion of its connection on the foreign key)."""
+    from .models import ConnectionActivity
+
+    pks = list(Connection.objects.select_for_update().filter(user_id=user_id).order_by("pk").values_list("pk", flat=True))
+    if pks:
+        ConnectionActivity.objects.filter(connection_id__in=pks).delete()
 
 
 # ---------------------------------------------------------------- sweeps
@@ -705,7 +724,8 @@ def erase_for_user(user_id) -> int:
 def sweep(now=None) -> None:
     """Run on every consent page: end pending connections whose code can no
     longer be redeemed (``not_redeemed``) and active ones past a limit, and
-    delete ended ones past :data:`ENDED_RETENTION`. Bounded per call."""
+    delete what is past :func:`retention` (:func:`purge_retained`). Bounded
+    per call."""
     from oauth2_provider.settings import oauth2_settings
 
     now = now or timezone.now()
@@ -720,12 +740,42 @@ def sweep(now=None) -> None:
     unused = Connection.objects.filter(status=ACTIVE, last_used_at__lte=now - idle)
     for pk in list(unused.values_list("pk", flat=True)[:SWEEP_LIMIT]):
         end_connection(pk, IDLE_EXPIRED)
-    old = Connection.objects.filter(status=ENDED, ended_at__lte=now - ENDED_RETENTION)
-    old_pks = list(old.values_list("pk", flat=True)[:SWEEP_LIMIT])
-    if old_pks:
-        Connection.objects.filter(pk__in=old_pks).delete()
+    purge_retained(now)
     retry_pending_revocations(now)
     retry_notifications(now)
+
+
+def purge_retained(now=None) -> None:
+    """THE retention owner, one period (:func:`retention`): delete ended
+    connections whose end is older than it (their mints and activity go
+    with them) and activity rows opened before it, and forget consumed
+    access-record ids past the accept window. Deletes only rows already
+    ended: never a way to end a connection. Bounded per call; locks the
+    connections before their cascade is collected and skips activity rows
+    the consumer holds."""
+    from .activity import forget_consumed
+    from .models import ConnectionActivity
+
+    now = now or timezone.now()
+    cutoff = now - retention()
+    with transaction.atomic(using=_db()):
+        old = list(
+            Connection.objects.select_for_update()
+            .filter(status=ENDED, ended_at__lte=cutoff)
+            .order_by("pk")
+            .values_list("pk", flat=True)[:SWEEP_LIMIT]
+        )
+        if old:
+            Connection.objects.filter(pk__in=old, status=ENDED).delete()
+    with transaction.atomic(using=_db()):
+        stale = list(
+            ConnectionActivity.objects.select_for_update(skip_locked=True)
+            .filter(bucket__lt=cutoff)
+            .values_list("pk", flat=True)[:SWEEP_LIMIT]
+        )
+        if stale:
+            ConnectionActivity.objects.filter(pk__in=stale).delete()
+    forget_consumed(now)
 
 
 def purge_mints(now=None) -> None:
@@ -817,6 +867,7 @@ def on_user_delete(sender, instance, **kwargs) -> None:
     delegated tokens blacklisted) before the cascade removes the rows."""
     if instance.pk is not None:
         end_for_user(instance.pk, ACCOUNT_ERASED)
+        clear_activity_locked(instance.pk)
 
 
 def record_mint(connection: Connection, *, jti: str, resource_server: str, issued_at, expires_at) -> None:

@@ -15,7 +15,9 @@ class OAuthServerConfig(AppConfig):
     their user's sessions are revoked everywhere, a refresh token of the
     approving session is reused, the account is deactivated or erased, and
     a ``pre_delete`` receiver that ends them before a user row is deleted
-    (so their delegated tokens are blacklisted, not merely cascaded away).
+    (so their delegated tokens are blacklisted, not merely cascaded away),
+    and, when ``OAUTH_SERVER["ACTIVITY_TOPIC"]`` is set with the axis on,
+    the activity log's in-process subscriber (:mod:`.activity`).
     """
 
     name = "stapel_auth.oauth_server"
@@ -32,6 +34,12 @@ class OAuthServerConfig(AppConfig):
         from .connections import on_account_event, on_user_delete
 
         register_account_listener(on_account_event)
+        # The activity log's in-process consumer: only with the axis on and
+        # ACTIVITY_TOPIC set (inert on a broker, where consume_oauth_activity
+        # reads the topic).
+        from .activity import ensure_in_process_consumer
+
+        ensure_in_process_consumer()
         pre_delete.connect(
             on_user_delete,
             sender=settings.AUTH_USER_MODEL,

@@ -1,5 +1,6 @@
 """Connected applications: the signed-in user lists and disconnects their own
-connections (``GET connections/``, ``DELETE connections/<id>/``).
+connections (``GET connections/``, ``DELETE connections/<id>/``) and reads
+what they did (``GET connections/activity/``, :mod:`.activity`).
 
 First-party DRF views under the auth API mount, in the ``oauth_server.connections``
 block of ``AUTH_OAUTH_SERVER`` (not mounted, and absent from the schema, while
@@ -29,6 +30,7 @@ from datetime import timedelta
 from django.http import Http404
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import permissions, viewsets
+from stapel_core.django.api.pagination import AnchorPagination
 from stapel_core.django.api.permissions import ANONYMOUS_DENIED, IsNotAnonymousUser
 from stapel_core.django.errors import StapelErrorResponse, StapelResponse
 from stapel_core.django.openapi import StapelErrorSerializer
@@ -40,7 +42,12 @@ from stapel_auth.errors import (
 from stapel_auth.permissions import DenyEnrollOnly
 from stapel_auth.utils import SerializerSeamsMixin
 
-from .serializers import ConnectedApplicationListSerializer, ConnectionListQuerySerializer
+from .serializers import (
+    ConnectedApplicationListSerializer,
+    ConnectionActivityPageSerializer,
+    ConnectionActivityQuerySerializer,
+    ConnectionListQuerySerializer,
+)
 
 APP_LABEL = "stapel_auth.oauth_server"
 
@@ -140,19 +147,15 @@ def _item(connection, texts, config, pending=frozenset()):
     )
 
 
-@extend_schema_view(
-    list_connections=extend_schema(tags=["Connected applications"]),
-    disconnect=extend_schema(tags=["Connected applications"]),
-)
-class ConnectionViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
+class _ConnectedApplicationsAPI(SerializerSeamsMixin, viewsets.GenericViewSet):
+    """What every connected-applications view shares: who may call, the
+    serving rule (404 while the axis is off or the server's apps are not
+    installed) and ``Cache-Control: no-store`` on every answer."""
+
     permission_classes = [permissions.IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser, FirstPartyPrincipalOnly]
 
     # A guest cannot pass the consent floor, so it never holds a connection.
     stapel_anonymous_access = ANONYMOUS_DENIED
-
-    # Overridable serializer seams (see SerializerSeamsMixin).
-    list_response_serializer_class = ConnectedApplicationListSerializer
-    list_query_serializer_class = ConnectionListQuerySerializer
 
     def initial(self, request, *args, **kwargs):
         # Negotiate first, so the refusal leaves as a rendered 404.
@@ -166,11 +169,21 @@ class ConnectionViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         response["Cache-Control"] = "no-store"
         return response
 
+
+@extend_schema_view(
+    list_connections=extend_schema(tags=["Connected applications"]),
+    disconnect=extend_schema(tags=["Connected applications"]),
+)
+class ConnectionViewSet(_ConnectedApplicationsAPI):
+    # Overridable serializer seams (see SerializerSeamsMixin).
+    list_response_serializer_class = ConnectedApplicationListSerializer
+    list_query_serializer_class = ConnectionListQuerySerializer
+
     @extend_schema(
         summary="List the applications connected to the account",
         description=(
             "Active connections of the signed-in user. include=ended adds the ended ones "
-            "still kept (30 days). Refused (403) to a connected application itself."
+            "still kept (RETENTION_DAYS, 30 by default). Refused (403) to a connected application itself."
         ),
         parameters=[ConnectionListQuerySerializer],
         responses={200: ConnectedApplicationListSerializer, 400: StapelErrorSerializer, 403: StapelErrorSerializer},
@@ -216,3 +229,83 @@ class ConnectionViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         if not found:
             return StapelErrorResponse(404, ERR_404_NOT_FOUND)
         return StapelResponse(status=204)
+
+
+class ActivityPagination(AnchorPagination):
+    """Newest minute first, tie-safe on the row id. The minute a row was
+    opened never moves, so a page boundary is stable while rows are counted.
+    Bounded: at most ``max_page_size`` rows; a limit below 1 is 1."""
+
+    anchor_field = "bucket"
+    ordering = "-bucket"
+    tie_safe = True
+    page_size = 50
+    max_page_size = 200
+
+    def _get_limit(self, request) -> int:
+        return max(1, super()._get_limit(request))
+
+
+@extend_schema_view(list_activity=extend_schema(tags=["Connected applications"]))
+class ConnectionActivityViewSet(_ConnectedApplicationsAPI):
+    """``GET connections/activity/``: what the user's connected applications
+    read, newest first, from this server's activity log. Own rows only,
+    selected through ``Connection.user``; never a write."""
+
+    list_response_serializer_class = ConnectionActivityPageSerializer
+    list_query_serializer_class = ConnectionActivityQuerySerializer
+    pagination_class = ActivityPagination
+
+    @extend_schema(
+        summary="Recent activity of connected applications",
+        description=(
+            "What connected applications read with the account's delegated access, newest first, "
+            "counted per minute, service, route, object and outcome. Recent activity, not an audit "
+            "trail: a record a service could not deliver is missing. connection= narrows it to one "
+            "connection the user holds (404 otherwise). Refused (403) to a connected application itself."
+        ),
+        parameters=[ConnectionActivityQuerySerializer],
+        responses={
+            200: ConnectionActivityPageSerializer,
+            400: StapelErrorSerializer,
+            403: StapelErrorSerializer,
+            404: StapelErrorSerializer,
+        },
+    )
+    def list_activity(self, request):
+        from .dto import ConnectionActivityItem, ConnectionActivityPage
+        from .models import Connection, ConnectionActivity
+
+        query = self.get_list_query_serializer_class()(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        rows = ConnectionActivity.objects.filter(connection__user=request.user)
+        connection_id = query.validated_data.get("connection")
+        if connection_id is not None:
+            if not Connection.objects.filter(pk=connection_id, user=request.user).exists():
+                return StapelErrorResponse(404, ERR_404_NOT_FOUND)
+            rows = rows.filter(connection_id=connection_id)
+        paginator = self.pagination_class()
+        paginator.paginate_queryset(rows, request, view=self)
+        state = paginator.page_state()
+        body = ConnectionActivityPage(
+            items=[
+                ConnectionActivityItem(
+                    connection_id=str(row.connection_id),
+                    service=row.service,
+                    route=row.route,
+                    object_id=row.object_id or None,
+                    workspace_id=row.workspace_id or None,
+                    outcome=row.outcome,
+                    count=row.count,
+                    first_at=row.first_at.isoformat(),
+                    last_at=row.last_at.isoformat(),
+                )
+                for row in paginator.page_items
+            ],
+            next_anchor=state.next_anchor,
+            prev_anchor=state.prev_anchor,
+            has_next=state.has_next,
+            has_prev=state.has_prev,
+            count=len(paginator.page_items),
+        )
+        return StapelResponse(self.get_list_response_serializer_class()(body))

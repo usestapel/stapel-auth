@@ -89,8 +89,56 @@ class ConnectedApplicationList:
     The signed-in user's connected applications.
 
     Attributes:
-        connections: Active connections, newest first; with include=ended, then the ended ones still kept (30 days), newest end first.
+        connections: Active connections, newest first; with include=ended, then the ended ones still kept (RETENTION_DAYS, 30 by default), newest end first.
         ended_truncated: True when more ended connections are kept than the list carries. Example: false
     """
     connections: list[ConnectedApplication] = field(default_factory=list)
     ended_truncated: bool = field(default=False, metadata={'example': False})
+
+
+@dataclass
+class ConnectionActivityItem:
+    """
+    Reads of one connected application in one minute, counted: one service, route, object and outcome.
+
+    Attributes:
+        connection_id: The connection that read. Example: 550e8400-e29b-41d4-a716-446655440000
+        service: The service that answered (its service name). Example: recordings
+        route: The service's name for what was read (a route name, never a path or a query); the screen maps it to a label, an unknown one reads as "read data". Example: recording-transcript
+        object_id: The object read (the first identifier of the request's path), null for a list. Example: 7d1f3c2e-8a4b-4c6d-9e0f-1a2b3c4d5e6f
+        workspace_id: The workspace the request named, null when it named none. Example: null
+        outcome: ok (answered), refused (outside the granted access) or error. Example: ok
+        count: Reads of this kind in this minute. Example: 3
+        first_at: The first of them. Example: 2026-12-02T08:30:04Z
+        last_at: The last of them. Example: 2026-12-02T08:30:41Z
+    """
+    connection_id: str
+    service: str
+    route: str
+    object_id: Optional[str] = None
+    workspace_id: Optional[str] = None
+    outcome: str = "ok"
+    count: int = 1
+    first_at: str = ""
+    last_at: str = ""
+
+
+@dataclass
+class ConnectionActivityPage:
+    """
+    One page of the activity log, newest first.
+
+    Attributes:
+        items: Activity rows of this page.
+        next_anchor: Pass back as anchor for the next (older) page; null on the last one. Example: null
+        prev_anchor: Pass back as anchor with direction=prev for the previous (newer) page; null on the first one. Example: null
+        has_next: Whether older rows exist. Example: false
+        has_prev: Whether newer rows exist. Example: false
+        count: Rows in this page. Example: 1
+    """
+    items: list[ConnectionActivityItem] = field(default_factory=list)
+    next_anchor: Optional[str] = None
+    prev_anchor: Optional[str] = None
+    has_next: bool = field(default=False, metadata={'example': False})
+    has_prev: bool = field(default=False, metadata={'example': False})
+    count: int = 0

@@ -178,3 +178,61 @@ class PendingRevocation(models.Model):
 
     class Meta:
         verbose_name = "pending delegated-token revocation"
+
+
+class ConnectionActivity(models.Model):
+    """What a connected application read through a connection: one row per
+    minute, service, route, object, workspace and outcome, with a count.
+
+    Written only by :mod:`.activity` from stapel-core's access records,
+    after the record is tied to this connection (its user, its client, a
+    delegated token minted for it, a service bound to one of its resources).
+    Never holds query text, titles, addresses, user agents, tokens or token
+    ids. Goes with the connection (cascade); kept for ``RETENTION_DAYS``.
+    """
+
+    OK = "ok"
+    REFUSED = "refused"
+    ERROR = "error"
+    OUTCOMES = ((OK, "ok"), (REFUSED, "refused"), (ERROR, "error"))
+
+    # Indexed by the unique constraint, whose leading column it is.
+    connection = models.ForeignKey(Connection, on_delete=models.CASCADE, related_name="activity", db_index=False)
+    # The minute the first record of this row happened in.
+    bucket = models.DateTimeField()
+    service = models.CharField(max_length=64)
+    # The resource service's URL name (resolver view_name), never a path.
+    route = models.CharField(max_length=128, blank=True, default="")
+    # The first UUID path parameter that is not the workspace, else empty.
+    object_id = models.CharField(max_length=36, blank=True, default="")
+    # The workspace the request named, else empty.
+    workspace_id = models.CharField(max_length=36, blank=True, default="")
+    outcome = models.CharField(max_length=8, choices=OUTCOMES)
+    count = models.PositiveIntegerField(default=1)
+    first_at = models.DateTimeField()
+    last_at = models.DateTimeField()
+
+    class Meta:
+        verbose_name = "connection activity"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["connection", "bucket", "service", "route", "object_id", "workspace_id", "outcome"],
+                name="stapel_oas_activity_row",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["bucket"], name="stapel_oas_activity_bucket"),
+        ]
+
+
+class ConsumedAccessRecord(models.Model):
+    """The id of an access record already counted, so a redelivery is not
+    counted twice. Kept as long as a record is accepted at all
+    (:data:`.activity.ACCEPT_WINDOW`), then deleted. Holds nothing but the
+    id and when it was consumed."""
+
+    event_id = models.UUIDField(unique=True)
+    consumed_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        verbose_name = "consumed access record"

@@ -1,0 +1,1099 @@
+"""Activity log: what a connected application read through a connection.
+
+The records are real: a resource service next to the auth service admits the
+delegated token this server minted (stapel-core's ``JWTCookieAuthentication``)
+and stapel-core's ``DelegationAccessMiddleware`` publishes the access record
+on the in-process bus, which delivers it to the consumer this package
+subscribes. Ownership comes from ``Connection.user`` and the mint, never
+from the record.
+"""
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import timedelta
+
+import pytest
+
+pytest.importorskip("oauth2_provider")
+
+from django.db import connection as db_connection  # noqa: E402
+from django.test import Client, override_settings  # noqa: E402
+from django.test.utils import CaptureQueriesContext  # noqa: E402
+from django.utils import timezone  # noqa: E402
+
+from stapel_auth.tests import oauth_server_support as support  # noqa: E402
+from stapel_auth.tests.oauth_server_support import (  # noqa: E402
+    RESOURCE,
+    RESOURCE_SERVER_ID,
+    SECOND_RESOURCE,
+    full_flow,
+    make_application,
+    provider_settings,
+    sign_in_tracked,
+)
+from stapel_auth.tests.test_oauth_server_connections import (  # noqa: E402
+    DELEGATED_SCOPE,
+    EXCHANGE_CONFIG,
+    OTHER_RS,
+    OTHER_RS_SECRET,
+    RS_SECRET,
+    _mint,
+)
+
+user = support.user
+
+pytestmark = pytest.mark.django_db
+
+URLCONF = "stapel_auth.tests.oauth_server_activity_urls"
+ACTIVITY = "/auth/api/v1/connections/activity/"
+SERVICE = "docs-service"
+TOPIC = "auth.delegation-access"
+ACTIVITY_CONFIG = {**EXCHANGE_CONFIG, "ACTIVITY_TOPIC": TOPIC, "ACTIVITY_SERVICES": {SERVICE: [RESOURCE]}}
+MIDDLEWARE = "stapel_core.django.jwt.delegation_access.DelegationAccessMiddleware"
+#: What the resource service admits delegated tokens on.
+RESOURCE_SIDE = {
+    "ACCEPT": True,
+    "SCOPES": {DELEGATED_SCOPE: {"paths": [r"/docs/.*"]}},
+    "ACCESS_TOPIC": TOPIC,
+    "ACCESS_QUERY_KEYS": ["workspace_id", "q"],
+}
+MARKER = "secret-marker-7f3a"
+
+
+def _configure(settings, config):
+    settings.STAPEL_AUTH = {
+        **(getattr(settings, "STAPEL_AUTH", None) or {}),
+        "AUTH_OAUTH_SERVER": True,
+        "OAUTH_SERVER": dict(config),
+    }
+    settings.OAUTH2_PROVIDER = provider_settings(config)
+
+
+@pytest.fixture
+def server(settings):
+    from stapel_core.bus import unsubscribe_in_process
+
+    from stapel_auth.oauth_server import activity
+
+    _configure(settings, ACTIVITY_CONFIG)
+    settings.ROOT_URLCONF = URLCONF
+    settings.LOGIN_URL = "/signin/"
+    settings.SERVICE_NAME = SERVICE
+    settings.MIDDLEWARE = [*settings.MIDDLEWARE, MIDDLEWARE]
+    make_application(client_id=RESOURCE_SERVER_ID, confidential=True, secret=RS_SECRET, redirect_uris=())
+    make_application(client_id=OTHER_RS, confidential=True, secret=OTHER_RS_SECRET, redirect_uris=())
+    assert activity.ensure_in_process_consumer() is True
+    yield settings
+    unsubscribe_in_process(TOPIC, activity.handle_in_process)
+
+
+@pytest.fixture
+def published(server):
+    """Every access record published on the topic, as the consumer got it."""
+    from stapel_core.bus import subscribe_in_process, unsubscribe_in_process
+
+    seen = []
+    subscribe_in_process(TOPIC, seen.append)
+    yield seen
+    unsubscribe_in_process(TOPIC, seen.append)
+
+
+def _browser(person):
+    jar = Client()
+    jar.first_party_session = sign_in_tracked(jar, person)
+    return jar
+
+
+@pytest.fixture
+def browser(user, server):
+    return _browser(user)
+
+
+@pytest.fixture
+def app(db):
+    return make_application()
+
+
+@pytest.fixture
+def other(db):
+    from django.contrib.auth import get_user_model
+
+    return get_user_model().objects.create_user(username="other-owner", email="other@example.com", password="x" * 16)
+
+
+def _read(token, path, **query):
+    """A delegated read on the resource service."""
+    with override_settings(STAPEL_DELEGATION=RESOURCE_SIDE):
+        return Client(HTTP_AUTHORIZATION=f"Bearer {token}", HTTP_USER_AGENT=f"agent-{MARKER}").get(path, query)
+
+
+def _connection(person):
+    from stapel_auth.oauth_server.models import Connection
+
+    return Connection.objects.get(user=person, status="active")
+
+
+def _rows(**filters):
+    from stapel_auth.oauth_server.models import ConnectionActivity
+
+    return list(ConnectionActivity.objects.filter(**filters).order_by("pk"))
+
+
+def _connected(browser, app):
+    """A live connection and a delegated token minted for it."""
+    return _mint(full_flow(browser, app))
+
+
+def _forge(event, **payload):
+    """The same record with *payload* changed and a fresh event id."""
+    from stapel_core.bus import Event
+
+    body = {**event.payload, "event_id": str(uuid.uuid4()), **payload}
+    body = {key: value for key, value in body.items() if value is not _DROP}
+    return Event(event_type=event.event_type, service=event.service, payload=body, event_id=body.get("event_id"))
+
+
+_DROP = object()
+
+
+@pytest.fixture
+def record(server, browser, app, user, published):
+    """One real access record for the user's connection, consumed."""
+    token = _connected(browser, app)
+    document = uuid.uuid4()
+    response = _read(token, f"/docs/{document}/")
+    assert response.status_code == 200, response.content
+    assert len(published) == 1
+    return published[0]
+
+
+@pytest.fixture
+def counter(monkeypatch):
+    from stapel_core.observability import metrics
+
+    seen = []
+    real = metrics.counter
+
+    def spy(name, value=1, labels=None, **kwargs):
+        seen.append((name, (labels or {}).get("outcome")))
+        return real(name, value, labels=labels, **kwargs)
+
+    monkeypatch.setattr(metrics, "counter", spy)
+    return lambda: [outcome for name, outcome in seen if name == "stapel_auth_oauth_activity_total"]
+
+
+# ---------------------------------------------------------------- a real record
+
+
+def test_a_real_access_record_is_counted(server, browser, app, user, published):
+    from stapel_auth.oauth_server.models import ConnectionActivity
+
+    token = _connected(browser, app)
+    document, workspace = uuid.uuid4(), uuid.uuid4()
+    response = _read(token, f"/docs/{document}/", workspace_id=str(workspace), q=MARKER)
+    assert response.status_code == 200, response.content
+    [event] = published
+    assert event.event_type == "delegation.access"
+    assert event.payload["service"] == SERVICE
+    assert event.payload["connection_id"] == str(_connection(user).pk)
+    [row] = _rows()
+    assert (row.connection_id, row.service, row.route, row.object_id, row.workspace_id, row.outcome, row.count) == (
+        _connection(user).pk, SERVICE, "docs-detail", str(document), str(workspace), ConnectionActivity.OK, 1
+    )
+    assert row.bucket == row.first_at.replace(second=0, microsecond=0)
+
+
+def test_reads_in_one_minute_are_one_row(server, browser, app, user, published):
+    token = _connected(browser, app)
+    document = uuid.uuid4()
+    for _ in range(3):
+        assert _read(token, f"/docs/{document}/").status_code == 200
+    assert _read(token, f"/docs/{uuid.uuid4()}/").status_code == 200
+    rows = _rows()
+    assert sorted(row.count for row in rows) == [1, 3]
+    assert len(published) == 4
+
+
+def test_a_scope_refusal_and_an_error_are_counted_as_such(server, browser, app, user, published):
+    token = _connected(browser, app)
+    assert _read(token, f"/private/{uuid.uuid4()}/").status_code == 403
+    assert _read(token, f"/docs/{uuid.uuid4()}/broken/").status_code == 500
+    assert {(row.route, row.outcome) for row in _rows()} == {("private-detail", "refused"), ("docs-broken", "error")}
+
+
+def test_nothing_but_identifiers_is_stored(server, browser, app, user, published):
+    """Query text, the method, the token id, the user agent: none of it is a
+    column, and none of it is in any stored value."""
+    from stapel_auth.oauth_server.models import ConnectionActivity, ConsumedAccessRecord
+
+    token = _connected(browser, app)
+    _read(token, f"/docs/{uuid.uuid4()}/", q=MARKER)
+    _read(token, "/docs/", q=MARKER, workspace_id=MARKER)
+    [first, second] = published
+    assert first.payload["query"] == {}, "core never sends text; the next record carries it anyway"
+    from stapel_auth.oauth_server.activity import consume
+
+    forged = _forge(
+        first,
+        query={"q": MARKER, "workspace_id": MARKER},
+        path_params={"title": MARKER, "document_id": first.payload["path_params"]["document_id"]},
+        title=MARKER,
+        ip="203.0.113.7",
+        user_agent=MARKER,
+    )
+    assert consume(forged) == "stored"
+    assert {f.name for f in ConnectionActivity._meta.get_fields()} == {
+        "id", "connection", "bucket", "service", "route", "object_id", "workspace_id", "outcome", "count",
+        "first_at", "last_at",
+    }
+    assert {f.name for f in ConsumedAccessRecord._meta.get_fields()} == {"id", "event_id", "consumed_at"}
+    stored = [str(value) for row in ConnectionActivity.objects.values() for value in row.values()]
+    stored += [str(value) for row in ConsumedAccessRecord.objects.values() for value in row.values()]
+    for secret in (MARKER, first.payload["jti"], "GET", "203.0.113.7"):
+        assert not any(secret in value for value in stored), secret
+    assert second.payload["route"] == "docs-list"
+
+
+# ---------------------------------------------------------------- idempotence
+
+
+def test_a_redelivered_record_is_counted_once(record, counter):
+    from stapel_auth.oauth_server.activity import consume
+
+    assert consume(record) == "duplicate"
+    assert consume(record) == "duplicate"
+    assert [row.count for row in _rows()] == [1]
+    assert counter() == ["duplicate", "duplicate"]
+
+
+def test_the_event_id_is_what_dedupes(record):
+    """Inversion: the same record under a fresh event id is counted."""
+    from stapel_auth.oauth_server.activity import consume
+
+    assert consume(_forge(record)) == "stored"
+    assert [row.count for row in _rows()] == [2]
+
+
+# ---------------------------------------------------------------- ownership
+
+
+def _second_connection(other, app):
+    """Another user's live connection and a token minted for it."""
+    token = _connected(_browser(other), app)
+    return _connection(other), token
+
+
+def test_a_record_naming_another_users_connection_is_dropped(record, other, app, user, counter):
+    from stapel_auth.oauth_server.activity import consume
+
+    theirs, _ = _second_connection(other, app)
+    assert consume(_forge(record, connection_id=str(theirs.pk))) == "foreign_user"
+    assert consume(_forge(record, connection_id=str(uuid.uuid4()))) == "unknown_connection"
+    assert consume(_forge(record, user_id=str(other.pk))) == "foreign_user"
+    assert [(row.connection_id, row.count) for row in _rows()] == [(_connection(user).pk, 1)]
+    assert counter() == ["foreign_user", "unknown_connection", "foreign_user"]
+
+
+def test_a_record_with_the_owners_claims_on_their_connection_is_counted(record, other, app):
+    """Inversion: the other user's own record, with their token, is counted
+    on their connection (the drops above are the ownership rule's)."""
+    from stapel_auth.oauth_server.activity import consume
+
+    theirs, _ = _second_connection(other, app)
+    jti = _jti(theirs)
+    assert consume(_forge(record, connection_id=str(theirs.pk), user_id=str(other.pk), jti=jti)) == "stored"
+    assert {row.connection_id for row in _rows()} == {_connection(record_user(record)).pk, theirs.pk}
+
+
+def record_user(record):
+    from django.contrib.auth import get_user_model
+
+    return get_user_model().objects.get(pk=record.payload["user_id"])
+
+
+def _jti(connection):
+    from stapel_auth.oauth_server.models import DelegatedMint
+
+    return DelegatedMint.objects.get(connection=connection).jti
+
+
+def test_a_record_from_another_client_is_dropped(record):
+    from stapel_auth.oauth_server.activity import consume
+
+    assert consume(_forge(record, actor="some-other-client")) == "foreign_client"
+    assert [row.count for row in _rows()] == [1]
+
+
+def test_a_token_not_minted_for_the_connection_is_dropped(record, other, app):
+    from stapel_auth.oauth_server.activity import consume
+
+    theirs, _ = _second_connection(other, app)
+    assert consume(_forge(record, jti=_jti(theirs))) == "unknown_token"
+    assert consume(_forge(record, jti="never-minted")) == "unknown_token"
+    assert [row.count for row in _rows()] == [1]
+
+
+def test_a_service_not_bound_to_the_tokens_resource_is_dropped(record, settings, user):
+    from stapel_auth.oauth_server.activity import consume
+    from stapel_auth.oauth_server.models import DelegatedMint
+
+    assert consume(_forge(record, service="files-service")) == "foreign_service"
+    _configure(settings, {**ACTIVITY_CONFIG, "ACTIVITY_SERVICES": {SERVICE: [SECOND_RESOURCE]}})
+    assert consume(_forge(record)) == "foreign_service"
+    _configure(settings, ACTIVITY_CONFIG)
+    mint = DelegatedMint.objects.get(jti=record.payload["jti"])
+    mint.resource_server = OTHER_RS  # serves SECOND_RESOURCE, which the connection never granted
+    mint.save()
+    _configure(settings, {**ACTIVITY_CONFIG, "ACTIVITY_SERVICES": {SERVICE: [RESOURCE, SECOND_RESOURCE]}})
+    assert consume(_forge(record)) == "foreign_service"
+    assert [row.count for row in _rows()] == [1]
+
+
+def test_a_bound_service_is_counted(record, settings):
+    """Inversion of the binding: a second service bound to the same resource."""
+    from stapel_auth.oauth_server.activity import consume
+
+    _configure(settings, {**ACTIVITY_CONFIG, "ACTIVITY_SERVICES": {SERVICE: [RESOURCE], "files-service": [RESOURCE]}})
+    assert consume(_forge(record, service="files-service")) == "stored"
+    assert sorted(row.service for row in _rows()) == ["docs-service", "files-service"]
+
+
+def test_a_record_before_its_token_is_dropped(record):
+    from stapel_auth.oauth_server.activity import consume
+    from stapel_auth.oauth_server.models import DelegatedMint
+
+    issued = DelegatedMint.objects.get(jti=record.payload["jti"]).issued_at
+    assert consume(_forge(record, occurred_at=(issued - timedelta(minutes=2)).isoformat())) == "before_token"
+    assert consume(_forge(record, occurred_at=(issued - timedelta(seconds=10)).isoformat())) == "stored"
+
+
+def test_the_consumer_never_creates_or_changes_a_connection(record, user):
+    from stapel_auth.oauth_server.activity import consume
+    from stapel_auth.oauth_server.models import Connection
+
+    before = list(Connection.objects.values())
+    consume(_forge(record))
+    consume(_forge(record, connection_id=str(uuid.uuid4())))
+    assert list(Connection.objects.values()) == before
+
+
+# ---------------------------------------------------------------- untrusted input
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"event_id": "not-a-uuid"},
+        {"event_id": _DROP},
+        {"connection_id": "x" * 40},
+        {"connection_id": 7},
+        {"service": "a" * 65},
+        {"service": "docs service"},
+        {"service": None},
+        {"occurred_at": "2026-12-09T10:00:00"},
+        {"occurred_at": "yesterday"},
+        {"occurred_at": "9" * 100},
+        {"status": "200"},
+        {"status": True},
+        {"status": 99},
+        {"jti": "j" * 65},
+        {"actor": None},
+        {"user_id": True},
+        {"user_id": "u\x00"},
+    ],
+    ids=lambda change: next(iter(change)) + "=" + repr(next(iter(change.values())))[:12],
+)
+def test_a_malformed_record_is_dropped(record, change):
+    from stapel_auth.oauth_server.activity import consume
+
+    assert consume(_forge(record, **change)) == "malformed"
+    assert [row.count for row in _rows()] == [1]
+
+
+@pytest.mark.parametrize(
+    "change, route, object_id, workspace_id",
+    [
+        ({"route": "r" * 129}, "", "<doc>", ""),
+        ({"route": "<script>"}, "", "<doc>", ""),
+        ({"route": None}, "", "<doc>", ""),
+        ({"path_params": {"document_id": "<b>not-a-uuid</b>"}}, "docs-detail", "", ""),
+        ({"path_params": None, "query": None}, "docs-detail", "", ""),
+        ({"path_params": ["x"], "query": "workspace_id=1"}, "docs-detail", "", ""),
+        ({"path_params": {"document_id": 42}}, "docs-detail", "", ""),
+        ({"path_params": {"workspace_id": "<ws>", "document_id": "<doc>"}}, "docs-detail", "<doc>", "<ws>"),
+        ({"query": {"workspace_id": "<ws>"}}, "docs-detail", "<doc>", "<ws>"),
+        ({"query": {"workspace_id": "W" * 36}}, "docs-detail", "<doc>", ""),
+    ],
+)
+def test_untrusted_parts_are_bounded_or_left_out(record, change, route, object_id, workspace_id):
+    from stapel_auth.oauth_server.activity import consume
+
+    document = record.payload["path_params"]["document_id"]
+    workspace = str(uuid.uuid4())
+
+    def fill(value):
+        if isinstance(value, dict):
+            return {key: fill(item) for key, item in value.items()}
+        return {"<doc>": document, "<ws>": workspace}.get(value, value) if isinstance(value, str) else value
+
+    assert consume(_forge(record, **fill(change))) == "stored"
+    newest = _rows()[-1] if len(_rows()) > 1 else _rows()[0]
+    assert (newest.route, newest.object_id, newest.workspace_id) == tuple(fill(v) for v in (route, object_id, workspace_id))
+
+
+@pytest.mark.parametrize(
+    "status, outcome",
+    [(200, "ok"), (204, "ok"), (302, "ok"), (304, "ok"), (401, "refused"), (403, "refused"), (400, "error"),
+     (404, "error"), (429, "error"), (500, "error"), (503, "error")],
+)
+def test_the_outcome_follows_the_status(record, status, outcome):
+    from stapel_auth.oauth_server.activity import consume
+
+    assert consume(_forge(record, status=status, path_params={"document_id": str(uuid.uuid4())})) == "stored"
+    assert _rows()[-1].outcome == outcome
+
+
+def test_a_record_of_another_type_is_dropped(record):
+    from stapel_core.bus import Event
+
+    from stapel_auth.oauth_server.activity import consume
+
+    assert consume(Event(event_type="delegation.other", service=SERVICE, payload=dict(record.payload))) == "malformed"
+    assert consume(Event(event_type="delegation.access", service=SERVICE, payload=["x"])) == "malformed"
+    assert consume(object()) == "malformed"
+
+
+def test_a_record_from_the_future_or_too_old_is_dropped(record):
+    from stapel_auth.oauth_server.activity import ACCEPT_WINDOW, FUTURE_SKEW, consume
+
+    now = timezone.now()
+    assert consume(_forge(record, occurred_at=(now + FUTURE_SKEW + timedelta(minutes=1)).isoformat()), now=now) == "future"
+    assert consume(_forge(record), now=now + ACCEPT_WINDOW + timedelta(minutes=1)) == "too_old"
+    assert consume(_forge(record), now=now + FUTURE_SKEW) == "stored"
+
+
+# ---------------------------------------------------------------- after the end
+
+
+def _end(person, reason="user_revoked"):
+    from stapel_auth.oauth_server.connections import end_connection
+
+    row = _connection(person)
+    end_connection(row, reason)
+    row.refresh_from_db()
+    return row
+
+
+def test_a_read_made_before_the_end_and_delivered_after_it_is_counted(record, user):
+    from stapel_auth.oauth_server.activity import consume
+
+    ended = _end(user)
+    within = ended.ended_at + timedelta(seconds=ACTIVITY_CONFIG.get("DELEGATION_LIFETIME_SECONDS", 300))
+    assert consume(_forge(record, occurred_at=(ended.ended_at - timedelta(seconds=5)).isoformat())) == "stored"
+    assert consume(_forge(record, occurred_at=within.isoformat()), now=within) == "stored"
+    assert sum(row.count for row in _rows()) == 3
+
+
+def test_an_admitted_read_after_the_end_is_an_alarm(record, user, caplog, counter):
+    from stapel_auth.oauth_server.activity import CLOCK_SKEW, consume
+
+    ended = _end(user)
+    late = ended.ended_at + timedelta(seconds=300) + CLOCK_SKEW + timedelta(seconds=1)
+    with caplog.at_level(logging.INFO, logger="stapel_auth.oauth_server.activity"):
+        assert consume(_forge(record, occurred_at=late.isoformat()), now=late) == "after_end"
+        assert consume(_forge(record, occurred_at=late.isoformat(), status=403), now=late) == "late"
+    alarms = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(alarms) == 1 and "ALARM" in alarms[0].getMessage()
+    assert counter() == ["after_end", "late"]
+    assert sum(row.count for row in _rows()) == 1
+    assert _connection_row(ended.pk).status == "ended"
+
+
+def _connection_row(pk):
+    from stapel_auth.oauth_server.models import Connection
+
+    return Connection.objects.get(pk=pk)
+
+
+def test_the_alarm_follows_the_delegated_lifetime(record, user, settings):
+    """Inversion: with a shorter delegated lifetime the same read is late."""
+    from stapel_auth.oauth_server.activity import CLOCK_SKEW, consume
+
+    ended = _end(user)
+    at = ended.ended_at + timedelta(seconds=60) + CLOCK_SKEW + timedelta(seconds=1)
+    assert consume(_forge(record, occurred_at=at.isoformat()), now=at) == "stored"
+    _configure(settings, {**ACTIVITY_CONFIG, "DELEGATION_LIFETIME_SECONDS": 60})
+    assert consume(_forge(record, occurred_at=at.isoformat()), now=at) == "after_end"
+
+
+# ---------------------------------------------------------------- erasure
+
+
+def test_erasure_takes_the_activity_and_a_late_record_recreates_nothing(record, user):
+    from stapel_auth.oauth_server.activity import consume
+    from stapel_auth.oauth_server.connections import erase_for_user
+    from stapel_auth.oauth_server.models import Connection, ConnectionActivity
+
+    assert ConnectionActivity.objects.count() == 1
+    erase_for_user(user.pk)
+    assert ConnectionActivity.objects.count() == 0
+    assert consume(_forge(record)) == "unknown_connection"
+    assert consume(record) == "unknown_connection"
+    assert (Connection.objects.count(), ConnectionActivity.objects.count()) == (0, 0)
+
+
+def test_deleting_the_user_takes_the_activity(record, user):
+    from stapel_auth.oauth_server.activity import consume
+    from stapel_auth.oauth_server.models import Connection, ConnectionActivity
+
+    user.delete()
+    assert (Connection.objects.count(), ConnectionActivity.objects.count()) == (0, 0)
+    assert consume(_forge(record)) == "unknown_connection"
+    assert ConnectionActivity.objects.count() == 0
+
+
+def test_an_erased_connection_still_present_takes_no_record(record, user):
+    """Between the end and the deletion of an erasure the row is there,
+    ended ``account_erased``: no record is written for it."""
+    from stapel_auth.oauth_server.activity import consume
+
+    ended = _end(user, "account_erased")
+    assert consume(_forge(record, occurred_at=ended.ended_at.isoformat())) == "erased"
+    assert sum(row.count for row in _rows()) == 1
+
+
+# ---------------------------------------------------------------- retention
+
+
+def _old_rows(connection, days, n=1):
+    from stapel_auth.oauth_server.models import ConnectionActivity
+
+    at = (timezone.now() - timedelta(days=days)).replace(second=0, microsecond=0)
+    return ConnectionActivity.objects.bulk_create(
+        ConnectionActivity(
+            connection=connection, bucket=at - timedelta(minutes=i), service=SERVICE, outcome="ok",
+            object_id=str(uuid.uuid4()),
+            first_at=at, last_at=at,
+        )
+        for i in range(n)
+    )
+
+
+def test_the_purge_deletes_old_activity_and_never_ends_a_connection(record, user, other, app):
+    from stapel_auth.oauth_server.connections import purge_retained
+    from stapel_auth.oauth_server.models import Connection
+
+    mine = _connection(user)
+    _old_rows(mine, 31)
+    _old_rows(mine, 29)
+    pending_before = list(Connection.objects.filter(status="pending").values())
+    before = list(Connection.objects.values())
+    purge_retained()
+    assert sorted(row.count for row in _rows(connection=mine)) == [1, 1]
+    assert len(_rows(bucket__lt=timezone.now() - timedelta(days=30))) == 0
+    assert list(Connection.objects.values()) == before
+    assert list(Connection.objects.filter(status="pending").values()) == pending_before
+
+
+def test_the_purge_deletes_only_what_is_ended(record, user):
+    """An old end time on a row that is not ended (pending or active) is
+    never a reason to delete it: only ``end_connection`` ends."""
+    from stapel_auth.oauth_server.connections import purge_retained
+    from stapel_auth.oauth_server.models import Connection
+
+    mine = _connection(user)
+    old = timezone.now() - timedelta(days=400)
+    Connection.objects.filter(pk=mine.pk).update(ended_at=old)
+    purge_retained()
+    assert Connection.objects.filter(pk=mine.pk, status="active").exists()
+
+
+def test_the_purge_deletes_ended_connections_past_the_period_with_their_activity(record, user, settings):
+    from stapel_auth.oauth_server.connections import purge_retained
+    from stapel_auth.oauth_server.models import Connection, ConnectionActivity
+
+    ended = _end(user)
+    Connection.objects.filter(pk=ended.pk).update(ended_at=timezone.now() - timedelta(days=8))
+    purge_retained()
+    assert Connection.objects.filter(pk=ended.pk).exists(), "30 days by default"
+    _configure(settings, {**ACTIVITY_CONFIG, "RETENTION_DAYS": 7})
+    purge_retained()
+    assert not Connection.objects.filter(pk=ended.pk).exists()
+    assert ConnectionActivity.objects.count() == 0
+
+
+def test_one_period_governs_activity_too(record, user, settings):
+    from stapel_auth.oauth_server.connections import purge_retained
+
+    mine = _connection(user)
+    _old_rows(mine, 8)
+    purge_retained()
+    assert len(_rows()) == 2
+    _configure(settings, {**ACTIVITY_CONFIG, "RETENTION_DAYS": 7})
+    purge_retained()
+    assert len(_rows()) == 1
+
+
+def test_the_purge_forgets_consumed_ids_after_the_window(record):
+    from stapel_auth.oauth_server.activity import ACCEPT_WINDOW, FUTURE_SKEW, consume
+    from stapel_auth.oauth_server.connections import purge_retained
+    from stapel_auth.oauth_server.models import ConsumedAccessRecord
+
+    within = timezone.now() + ACCEPT_WINDOW - timedelta(minutes=1)
+    purge_retained(within + FUTURE_SKEW)
+    assert ConsumedAccessRecord.objects.count() == 1
+    assert consume(record, now=within) == "duplicate"
+    after = timezone.now() + ACCEPT_WINDOW + FUTURE_SKEW + timedelta(minutes=1)
+    purge_retained(after)
+    assert ConsumedAccessRecord.objects.count() == 0
+    assert consume(record, now=after) == "too_old", "a forgotten id is never accepted again"
+    assert [row.count for row in _rows()] == [1]
+
+
+def test_the_sweep_runs_the_purge(record, user, monkeypatch):
+    from stapel_auth.oauth_server import connections
+
+    calls = []
+    monkeypatch.setattr(connections, "purge_retained", lambda now=None: calls.append(now))
+    connections.sweep()
+    assert len(calls) == 1
+
+
+# ---------------------------------------------------------------- volume
+
+
+def test_rows_per_connection_are_capped_oldest_first(record, user, settings):
+    from stapel_auth.oauth_server.activity import consume
+
+    _configure(settings, {**ACTIVITY_CONFIG, "ACTIVITY_MAX_ROWS_PER_CONNECTION": 100})
+    mine = _connection(user)
+    oldest = _old_rows(mine, 2, n=100)
+    assert len(_rows()) == 101
+    assert consume(_forge(record, path_params={"document_id": str(uuid.uuid4())})) == "stored"
+    rows = _rows()
+    assert len(rows) == 100
+    gone = {row.pk for row in oldest} - {row.pk for row in rows}
+    assert gone == {min(oldest, key=lambda row: row.bucket).pk, sorted(oldest, key=lambda r: r.bucket)[1].pk}
+
+
+def test_a_count_on_an_existing_row_trims_nothing(record, user, settings):
+    """The trim runs when a row is added, not when one is counted."""
+    from stapel_auth.oauth_server.activity import consume
+
+    _configure(settings, {**ACTIVITY_CONFIG, "ACTIVITY_MAX_ROWS_PER_CONNECTION": 100})
+    _old_rows(_connection(user), 2, n=100)
+    assert consume(_forge(record)) == "stored"
+    assert len(_rows()) == 101
+
+
+# ---------------------------------------------------------------- outages
+
+
+def test_a_failing_consumer_never_fails_the_read(server, browser, app, user, published, monkeypatch, counter):
+    from stapel_auth.oauth_server import activity
+
+    def broken(event, now=None):
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(activity, "consume", broken)
+    token = _connected(browser, app)
+    assert _read(token, f"/docs/{uuid.uuid4()}/").status_code == 200
+    assert counter() == ["failed"]
+    assert _rows() == []
+
+
+def test_the_in_process_handler_swallows_what_consume_raises(monkeypatch, counter):
+    """Inversion proxy: the handler itself (not only the bus) keeps the
+    failure from the publisher."""
+    from stapel_auth.oauth_server import activity
+
+    monkeypatch.setattr(activity, "consume", lambda event, now=None: (_ for _ in ()).throw(RuntimeError("x")))
+    activity.handle_in_process(object())
+    assert counter() == ["failed"]
+
+
+def test_a_failing_bus_never_fails_the_read_or_the_token_endpoint(server, browser, app, user, monkeypatch):
+    import stapel_core.bus as bus
+
+    tokens = full_flow(browser, app)
+
+    class Down:
+        in_process = True
+
+        def publish(self, topic, event):
+            raise ConnectionError("bus down")
+
+    from stapel_core.observability import metrics
+
+    dropped = []
+    real = metrics.counter
+    monkeypatch.setattr(
+        metrics, "counter",
+        lambda name, value=1, labels=None, **kw: dropped.append((name, (labels or {}).get("outcome")))
+        or real(name, value, labels=labels, **kw),
+    )
+    monkeypatch.setattr(bus, "get_bus", lambda: Down())
+    token = _mint(tokens)
+    assert _read(token, f"/docs/{uuid.uuid4()}/").status_code == 200
+    assert _rows() == []
+    assert ("stapel_delegation_access_total", "dropped") in dropped
+
+
+# ---------------------------------------------------------------- registration
+
+
+def test_the_consumer_is_registered_only_with_topic_axis_and_app(server, settings, monkeypatch):
+    from django.apps import apps
+    from stapel_core.bus import in_process_subscribers, unsubscribe_in_process
+
+    from stapel_auth.oauth_server import activity
+
+    assert activity.handle_in_process in in_process_subscribers(TOPIC)
+    unsubscribe_in_process(TOPIC, activity.handle_in_process)
+
+    _configure(settings, EXCHANGE_CONFIG)
+    assert activity.ensure_in_process_consumer() is False
+    _configure(settings, ACTIVITY_CONFIG)
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, "AUTH_OAUTH_SERVER": False}
+    assert activity.ensure_in_process_consumer() is False
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, "AUTH_OAUTH_SERVER": True}
+    real = apps.is_installed
+    monkeypatch.setattr(apps, "is_installed", lambda label: False if label == "stapel_auth.oauth_server" else real(label))
+    assert activity.ensure_in_process_consumer() is False
+    assert activity.handle_in_process not in in_process_subscribers(TOPIC)
+    monkeypatch.setattr(apps, "is_installed", real)
+    assert activity.ensure_in_process_consumer() is True
+    assert activity.handle_in_process in in_process_subscribers(TOPIC)
+
+
+def test_no_topic_means_no_writes_even_where_a_subscription_survived(record, settings):
+    from stapel_auth.oauth_server.activity import consume
+
+    _configure(settings, EXCHANGE_CONFIG)
+    assert consume(_forge(record)) == "not_served"
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, "AUTH_OAUTH_SERVER": False, "OAUTH_SERVER": ACTIVITY_CONFIG}
+    assert consume(_forge(record)) == "not_served"
+    assert [row.count for row in _rows()] == [1]
+
+
+def test_the_app_ready_subscribes_through_the_same_gate(server, monkeypatch):
+    from django.apps import apps
+
+    from stapel_auth.oauth_server import activity
+
+    calls = []
+    monkeypatch.setattr(activity, "ensure_in_process_consumer", lambda: calls.append(1) or True)
+    apps.get_app_config("stapel_auth_oauth_server").ready()
+    assert calls == [1]
+
+
+def test_the_broker_command_reads_the_topic_and_refuses_without_one(server, settings):
+    from django.core.management.base import CommandError
+
+    from stapel_auth.management.commands.consume_oauth_activity import Command
+
+    command = Command()
+    assert list(command.get_topics()) == [TOPIC]
+    _configure(settings, EXCHANGE_CONFIG)
+    with pytest.raises(CommandError):
+        command.get_topics()
+
+
+# ---------------------------------------------------------------- the API
+
+
+def test_the_user_reads_their_activity(record, browser, user):
+    response = browser.get(ACTIVITY)
+    assert response.status_code == 200, response.content
+    body = response.json()
+    [item] = body["items"]
+    assert item["connection_id"] == str(_connection(user).pk)
+    assert (item["service"], item["route"], item["outcome"], item["count"]) == (SERVICE, "docs-detail", "ok", 1)
+    assert item["object_id"] == record.payload["path_params"]["document_id"]
+    assert item["workspace_id"] is None
+    assert (body["has_next"], body["has_prev"], body["count"]) == (False, False, 1)
+
+
+def test_only_own_activity_is_listed(record, other, app):
+    theirs, token = _second_connection(other, app)
+    assert _read(token, f"/docs/{uuid.uuid4()}/").status_code == 200
+    assert len(_rows()) == 2
+    for person, connection in ((record_user(record), _connection(record_user(record))), (other, theirs)):
+        items = _browser(person).get(ACTIVITY).json()["items"]
+        assert [item["connection_id"] for item in items] == [str(connection.pk)], person
+
+
+def test_a_foreign_connection_answers_like_an_unknown_one(record, other, app, browser):
+    theirs, _ = _second_connection(other, app)
+    answers = {}
+    for label, pk in (("foreign", theirs.pk), ("unknown", uuid.uuid4())):
+        with CaptureQueriesContext(db_connection) as queries:
+            response = browser.get(ACTIVITY, {"connection": str(pk)})
+        answers[label] = (response.status_code, response.content, len(queries))
+    assert answers["foreign"] == answers["unknown"]
+    assert answers["foreign"][0] == 404
+
+
+def test_the_connection_filter_narrows_to_one_held_connection(record, browser, user, app):
+    mine = _connection(user)
+    second = _connected(browser, app)
+    assert _read(second, f"/docs/{uuid.uuid4()}/").status_code == 200
+    from stapel_auth.oauth_server.models import Connection
+
+    assert Connection.objects.filter(user=user, status="active").count() == 2
+    items = browser.get(ACTIVITY, {"connection": str(mine.pk)}).json()["items"]
+    assert [item["connection_id"] for item in items] == [str(mine.pk)]
+    assert len(browser.get(ACTIVITY).json()["items"]) == 2
+
+
+@pytest.mark.parametrize(
+    "query",
+    [{"connection": "not-a-uuid"}, {"limit": "0"}, {"limit": "201"}, {"limit": "-5"}, {"direction": "up"}, {"anchor": "a" * 129}],
+)
+def test_a_malformed_query_is_400(server, browser, query):
+    assert browser.get(ACTIVITY, query).status_code == 400
+
+
+def test_a_permissive_query_seam_still_pages_from_one(record, browser, monkeypatch):
+    """A host's query serializer that does not bound ``limit``: the
+    paginator still serves at least one row instead of slicing backwards."""
+    from rest_framework import serializers
+
+    from stapel_auth.oauth_server.api import ConnectionActivityViewSet
+
+    class Permissive(serializers.Serializer):
+        connection = serializers.UUIDField(required=False)
+
+    monkeypatch.setattr(ConnectionActivityViewSet, "list_query_serializer_class", Permissive)
+    for limit in ("-5", "0"):
+        response = browser.get(ACTIVITY, {"limit": limit})
+        assert response.status_code == 200, (limit, response.content[:200])
+        assert len(response.json()["items"]) == 1
+
+
+def test_a_read_writes_nothing(record, browser, user):
+    from stapel_auth.oauth_server.connections import end_connection
+
+    _old_rows(_connection(user), 40)
+    end_connection(_connection(user), "user_revoked")
+    with CaptureQueriesContext(db_connection) as queries:
+        assert browser.get(ACTIVITY).status_code == 200
+    ours = [
+        q["sql"] for q in queries
+        if "stapel_auth_oauth_server_" in q["sql"] and q["sql"].split()[0].upper() != "SELECT"
+    ]
+    assert ours == [], ours
+    assert any("stapel_auth_oauth_server_connectionactivity" in q["sql"] for q in queries)
+    assert len(_rows()) == 2
+
+
+def test_pages_are_bounded_and_cost_the_same(record, browser, user):
+    mine = _connection(user)
+    costs = {}
+    for total in (5, 120):
+        _old_rows(mine, 1, n=total - len(_rows()))
+        with CaptureQueriesContext(db_connection) as queries:
+            body = browser.get(ACTIVITY, {"limit": 200}).json()
+        assert len(body["items"]) == total
+        costs[total] = len(queries)
+    assert costs[5] == costs[120]
+    assert len(browser.get(ACTIVITY).json()["items"]) == 50
+
+
+def test_anchor_pages_walk_every_row_once(record, browser, user):
+    _old_rows(_connection(user), 1, n=24)
+    seen, anchor, pages = [], None, 0
+    while True:
+        query = {"limit": 7, **({"anchor": anchor} if anchor else {})}
+        body = browser.get(ACTIVITY, query).json()
+        seen += [(item["first_at"], item["object_id"], item["route"]) for item in body["items"]]
+        pages += 1
+        if not body["has_next"]:
+            break
+        anchor = body["next_anchor"]
+    assert pages == 4
+    assert len(seen) == 25
+    assert [item["first_at"] for item in browser.get(ACTIVITY, {"limit": 200}).json()["items"]] == [s[0] for s in seen]
+
+
+def test_route_order_activity_is_not_an_id(record, browser):
+    """``connections/activity/`` is its own route: GET lists, DELETE is 405
+    (the detail route would read "activity" as an id and answer 404)."""
+    assert browser.get(ACTIVITY).status_code == 200
+    assert browser.delete(ACTIVITY).status_code == 405
+
+
+def test_the_activity_route_comes_before_the_detail_route():
+    from django.test import override_settings
+    from django.urls import URLResolver
+    from django.urls.resolvers import RegexPattern
+
+    from stapel_auth.urls_v1 import get_oauth_connections_urls
+
+    with override_settings(STAPEL_AUTH={"AUTH_OAUTH_SERVER": True, "OAUTH_SERVER": dict(ACTIVITY_CONFIG)}):
+        patterns = get_oauth_connections_urls()
+    names = [p.name for p in patterns]
+    assert names.index("oauth_connection_activity") < names.index("oauth_connection_disconnect")
+    resolve = lambda ordered: URLResolver(RegexPattern(r"^/"), ordered).resolve("/connections/activity/")  # noqa: E731
+    assert resolve(patterns).url_name == "oauth_connection_activity"
+    swapped = [p for p in patterns if p.name != "oauth_connection_activity"] + [
+        p for p in patterns if p.name == "oauth_connection_activity"
+    ]
+    assert resolve(swapped).url_name == "oauth_connection_disconnect", "inversion: the order is what decides"
+
+
+# ---------------------------------------------------------------- who may read
+
+
+def test_signed_out_and_guests_cannot_read(server):
+    from django.contrib.auth import get_user_model
+
+    assert Client().get(ACTIVITY).status_code == 401
+    guest = get_user_model().objects.create_user(
+        username="guest-a", password="x" * 16, is_anonymous=True, auth_type="anonymous"
+    )
+    assert _browser(guest).get(ACTIVITY).status_code == 403
+
+
+def test_a_connected_application_cannot_read_the_log(record, browser, app, settings):
+    """Its delegated token (on a service that admits it on this path) and
+    the access token this server issued it."""
+    from stapel_auth.oauth_server import api
+
+    tokens = full_flow(browser, app)
+    minted = _mint(tokens)
+    accepting = {"ACCEPT": True, "SCOPES": {DELEGATED_SCOPE: {"paths": [ACTIVITY]}}}
+    with override_settings(STAPEL_DELEGATION=accepting):
+        response = Client(HTTP_AUTHORIZATION=f"Bearer {minted}").get(ACTIVITY)
+    assert response.status_code == 403, response.content
+    assert "error.403.first_party_session_required" in response.content.decode()
+    from oauth2_provider.contrib.rest_framework import OAuth2Authentication
+    from oauth2_provider.models import AccessToken
+    from stapel_core.django.jwt.authentication import JWTCookieAuthentication
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(api.ConnectionActivityViewSet, "authentication_classes", [JWTCookieAuthentication, OAuth2Authentication])
+        patch.setattr(AccessToken, "allows_audience", lambda self, uri: True)
+        response = Client(HTTP_AUTHORIZATION=f"Bearer {tokens['access_token']}").get(ACTIVITY)
+        assert response.status_code == 403, response.content
+        patch.setattr(api.FirstPartyPrincipalOnly, "has_permission", lambda self, request, view: True)
+        assert Client(HTTP_AUTHORIZATION=f"Bearer {tokens['access_token']}").get(ACTIVITY).status_code == 200, (
+            "inversion: the guard is what refuses"
+        )
+
+
+def test_a_service_key_cannot_read_the_log(record):
+    from stapel_auth.models import ServiceAPIKey
+
+    key = ServiceAPIKey.objects.create(key="svc-activity", name="activity", is_active=True)
+    response = Client(HTTP_X_API_KEY=key.key).get(ACTIVITY)
+    assert response.status_code in (401, 403), response.content
+    assert "items" not in response.content.decode()
+
+
+def test_the_admin_has_no_activity_model():
+    from django.contrib import admin
+
+    from stapel_auth.oauth_server.models import ConnectionActivity, ConsumedAccessRecord
+
+    assert not admin.site.is_registered(ConnectionActivity)
+    assert not admin.site.is_registered(ConsumedAccessRecord)
+
+
+def test_gate_off_404(record, browser, settings):
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, "AUTH_OAUTH_SERVER": False}
+    response = browser.get(ACTIVITY)
+    assert response.status_code == 404
+    assert response["Cache-Control"] == "no-store"
+
+
+def test_no_store_on_every_answer(record, browser, user):
+    from django.contrib.auth import get_user_model
+
+    guest = get_user_model().objects.create_user(
+        username="guest-c", password="x" * 16, is_anonymous=True, auth_type="anonymous"
+    )
+    answers = {
+        "200": browser.get(ACTIVITY),
+        "200 filtered": browser.get(ACTIVITY, {"connection": str(_connection(user).pk)}),
+        "400": browser.get(ACTIVITY, {"connection": "x"}),
+        "401": Client().get(ACTIVITY),
+        "403": _browser(guest).get(ACTIVITY),
+        "404": browser.get(ACTIVITY, {"connection": str(uuid.uuid4())}),
+        "405": browser.post(ACTIVITY),
+    }
+    assert {label: (r.status_code, r.get("Cache-Control")) for label, r in answers.items()} == {
+        label: (int(label[:3]), "no-store") for label in answers
+    }
+
+
+def test_text_reaches_the_reader_as_data(record, browser, user):
+    """Route names are a closed alphabet; nothing a record says is rendered
+    as markup by this API (JSON only)."""
+    from stapel_auth.oauth_server.activity import consume
+
+    consume(_forge(record, route="<img src=x onerror=alert(1)>"))
+    response = browser.get(ACTIVITY)
+    assert response["Content-Type"].startswith("application/json")
+    assert "<img" not in response.content.decode()
+
+
+# ---------------------------------------------------------------- settings
+
+
+@pytest.mark.parametrize(
+    "change, refused",
+    [
+        ({}, False),
+        ({"ACTIVITY_TOPIC": None, "ACTIVITY_SERVICES": {}}, False),
+        ({"ACTIVITY_SERVICES": {}}, True),
+        ({"ACTIVITY_TOPIC": "two words"}, True),
+        ({"ACTIVITY_TOPIC": ""}, True),
+        ({"ACTIVITY_SERVICES": {"docs service": [RESOURCE]}}, True),
+        ({"ACTIVITY_SERVICES": {SERVICE: []}}, True),
+        ({"ACTIVITY_SERVICES": {SERVICE: ["https://elsewhere.example.net/"]}}, True),
+        ({"ACTIVITY_SERVICES": {SERVICE: [RESOURCE, SECOND_RESOURCE]}}, False),
+    ],
+)
+def test_e032_refuses_a_log_that_cannot_be_served(change, refused, settings):
+    from stapel_auth.oauth_server.checks import posture_errors
+    from stapel_auth.oauth_server.config import activity_problems
+
+    config = {**ACTIVITY_CONFIG, **change}
+    assert bool(activity_problems(config)) is refused
+    _configure(settings, config)
+    assert ("stapel_auth.E032" in {e.id for e in posture_errors()}) is refused
+
+
+@pytest.mark.parametrize(
+    "key, value, refused",
+    [
+        ("ACTIVITY_MAX_ROWS_PER_CONNECTION", 99, True),
+        ("ACTIVITY_MAX_ROWS_PER_CONNECTION", 100, False),
+        ("ACTIVITY_MAX_ROWS_PER_CONNECTION", 100_000, False),
+        ("ACTIVITY_MAX_ROWS_PER_CONNECTION", 100_001, True),
+        ("ACTIVITY_MAX_ROWS_PER_CONNECTION", True, True),
+        ("RETENTION_DAYS", 6, True),
+        ("RETENTION_DAYS", 7, False),
+        ("RETENTION_DAYS", 365, False),
+        ("RETENTION_DAYS", 366, True),
+        ("RETENTION_DAYS", "30", True),
+    ],
+)
+def test_volume_and_retention_are_bounded(key, value, refused):
+    from stapel_auth.oauth_server.config import lifetime_problems, type_problems
+
+    config = {**ACTIVITY_CONFIG, key: value}
+    assert bool(lifetime_problems(config) or type_problems(config)) is refused
+
+
+def test_the_defaults():
+    from stapel_auth.oauth_server.config import CONFIG_DEFAULTS
+
+    assert (
+        CONFIG_DEFAULTS["ACTIVITY_TOPIC"],
+        CONFIG_DEFAULTS["ACTIVITY_SERVICES"],
+        CONFIG_DEFAULTS["ACTIVITY_MAX_ROWS_PER_CONNECTION"],
+        CONFIG_DEFAULTS["RETENTION_DAYS"],
+    ) == (None, {}, 2000, 30)

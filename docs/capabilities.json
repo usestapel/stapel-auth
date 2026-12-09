@@ -474,6 +474,7 @@
       "group": "auth.oauth_server",
       "gates": {
         "operations": [
+          "auth_api_v1_connections_activity_retrieve",
           "auth_api_v1_connections_destroy",
           "auth_api_v1_connections_retrieve"
         ],
@@ -901,7 +902,7 @@
       "consumer": "frontend"
     }
   ],
-  "operations_total": 124,
+  "operations_total": 125,
   "requires": [
     {
       "module": "stapel-core",

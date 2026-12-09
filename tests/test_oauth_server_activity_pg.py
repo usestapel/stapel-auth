@@ -1,0 +1,269 @@
+"""The activity consumer racing what ends or deletes a connection, on a real
+PostgreSQL server.
+
+Skips without ``STAPEL_TEST_DATABASE_URL`` (CI's ``concurrency`` job runs it).
+Each round takes one real access record (stapel-core's middleware on a
+resource service, delivered in-process) and then releases consumers of
+fresh copies of it together with, on their own threads and connections:
+
+- the user's disconnect (``DELETE connections/<id>/``): every read made
+  before the end is counted, the connection ends once;
+- erasure (``erase_for_user``) and the user's deletion: nothing survives,
+  nothing is recreated, and no foreign-key failure: a record committed
+  between the cascade's collection and its delete (a host listening to every
+  deletion makes Django collect the rows instead of deleting by query) is
+  deleted under the connection locks, pinned deterministically and
+  inverted;
+- the retention purge: old rows go, the fresh counts are all there.
+No error, no deadlock.
+"""
+from __future__ import annotations
+
+import os
+import uuid
+from datetime import timedelta
+
+import pytest
+
+pytest.importorskip("oauth2_provider")
+
+from django.db import connection  # noqa: E402
+from django.utils import timezone  # noqa: E402
+
+from stapel_auth.tests.test_oauth_server_activity import (  # noqa: E402
+    SERVICE,
+    _browser,
+    _connected,
+    _forge,
+    _read,
+    app,
+    published,
+    server,
+)
+from stapel_auth.tests.test_oauth_server_connections_pg import _together  # noqa: E402
+
+__all__ = ["app", "published", "server"]
+
+ROUNDS = 20
+CONSUMERS = 3
+
+requires_postgres = pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="needs a real PostgreSQL: set STAPEL_TEST_DATABASE_URL",
+)
+pytestmark = [requires_postgres, pytest.mark.django_db(transaction=True)]
+
+
+def test_the_suite_honoured_the_database_url():
+    """This module cannot go green by quietly running on SQLite."""
+    assert os.environ.get("STAPEL_TEST_DATABASE_URL")
+    assert connection.vendor == "postgresql"
+
+
+def _person(n):
+    from django.contrib.auth import get_user_model
+
+    return get_user_model().objects.create_user(
+        username=f"activity-{n}-{uuid.uuid4().hex[:6]}", email=f"a{n}-{uuid.uuid4().hex[:6]}@example.com",
+        password="x" * 16,
+    )
+
+
+def _one_record(person, app, published):
+    """A live connection of *person* and one real access record for it."""
+    browser = _browser(person)
+    token = _connected(browser, app)
+    published.clear()
+    assert _read(token, f"/docs/{uuid.uuid4()}/").status_code == 200
+    [event] = published
+    return browser, event
+
+
+def _consumers(event, results):
+    from stapel_auth.oauth_server.activity import consume
+
+    # Each a new row (another object), and one more count on the first.
+    copies = [_forge(event, path_params={"document_id": str(uuid.uuid4())}) for _ in range(CONSUMERS - 1)]
+    copies.append(_forge(event))
+    return [lambda copy=copy: results.append(consume(copy)) for copy in copies]
+
+
+def _activity(**filters):
+    from stapel_auth.oauth_server.models import ConnectionActivity
+
+    return ConnectionActivity.objects.filter(**filters)
+
+
+def test_consumption_racing_the_disconnect(server, app, published):
+    from stapel_auth.oauth_server.models import Connection
+
+    for n in range(ROUNDS):
+        person = _person(n)
+        browser, event = _one_record(person, app, published)
+        row = Connection.objects.get(user=person)
+        results, answers = [], []
+        _together(*_consumers(event, results), lambda: answers.append(browser.delete(
+            f"/auth/api/v1/connections/{row.pk}/").status_code))
+        row.refresh_from_db()
+        assert answers == [204] and row.status == "ended", (n, answers)
+        assert results == ["stored"] * CONSUMERS, (n, results)
+        assert sum(_activity(connection=row).values_list("count", flat=True)) == 1 + CONSUMERS
+
+
+@pytest.mark.parametrize("erase", ["erase_for_user", "user.delete"])
+def test_consumption_racing_erasure(server, app, published, erase):
+    from stapel_auth.oauth_server.connections import erase_for_user
+    from stapel_auth.oauth_server.models import Connection
+
+    outcomes = set()
+    for n in range(ROUNDS):
+        person = _person(n)
+        _, event = _one_record(person, app, published)
+        row = Connection.objects.get(user=person)
+        results = []
+        target = (lambda: erase_for_user(person.pk)) if erase == "erase_for_user" else person.delete
+        _together(*_consumers(event, results), target)
+        outcomes |= set(results)
+        assert set(results) <= {"stored", "unknown_connection", "erased"}, (n, results)
+        assert not Connection.objects.filter(pk=row.pk).exists()
+        assert not _activity(connection_id=row.pk).exists()
+    print(f"\n{erase}: consumer outcomes seen {sorted(outcomes)}")
+
+
+def test_consumption_racing_the_retention_purge(server, app, published):
+    from stapel_auth.oauth_server.connections import end_connection, purge_retained
+    from stapel_auth.oauth_server.models import Connection, ConnectionActivity
+
+    for n in range(ROUNDS):
+        person = _person(n)
+        _, event = _one_record(person, app, published)
+        row = Connection.objects.get(user=person)
+        old = (timezone.now() - timedelta(days=40)).replace(second=0, microsecond=0)
+        ConnectionActivity.objects.bulk_create(
+            ConnectionActivity(
+                connection=row, bucket=old - timedelta(minutes=i), service=SERVICE, outcome="ok",
+                object_id=str(uuid.uuid4()), first_at=old, last_at=old,
+            )
+            for i in range(20)
+        )
+        # An ended connection of the same user, past the period, goes whole.
+        _, gone_event = _one_record(person, app, published)
+        gone = Connection.objects.get(pk=gone_event.payload["connection_id"])
+        end_connection(gone, "user_revoked")
+        Connection.objects.filter(pk=gone.pk).update(ended_at=timezone.now() - timedelta(days=40))
+        results = []
+        _together(*_consumers(event, results), lambda: purge_retained())
+        assert results == ["stored"] * CONSUMERS, (n, results)
+        row.refresh_from_db()
+        assert row.status == "active" and row.ended_at is None
+        assert not Connection.objects.filter(pk=gone.pk).exists()
+        assert not _activity(connection=row, bucket__lt=timezone.now() - timedelta(days=30)).exists()
+        assert sum(_activity(connection=row).values_list("count", flat=True)) == 1 + CONSUMERS
+
+
+def _record_lands_after_collection(monkeypatch, event, results):
+    """Deliver one more record, committed on its own connection, at the
+    moment the user's deletion has collected its cascade and is about to
+    end the connections (``on_user_delete`` calling ``end_for_user``)."""
+    from stapel_auth.oauth_server import connections
+    from stapel_auth.tests.test_oauth_server_race_pg import _run_pair
+
+    from stapel_auth.oauth_server.activity import consume
+
+    real = connections.end_for_user
+
+    def late_record_first(user_id, reason):
+        # A new row (another object), not a count on a collected one.
+        fresh = _forge(event, path_params={"document_id": str(uuid.uuid4())})
+        errors, finished = _run_pair(lambda: results.append(consume(fresh)))
+        assert finished and not errors, errors
+        return real(user_id, reason)
+
+    monkeypatch.setattr(connections, "end_for_user", late_record_first)
+
+
+@pytest.fixture
+def every_model_observed():
+    """A host listening to every deletion (an audit trail, a cache): Django
+    then collects the activity rows one by one instead of deleting them by
+    a query at delete time, so a row added after the collection is missed."""
+    from django.db.models.signals import pre_delete
+
+    def observe(sender, instance, **kwargs):
+        pass
+
+    pre_delete.connect(observe, weak=False, dispatch_uid="activity-pg-observer")
+    yield
+    pre_delete.disconnect(dispatch_uid="activity-pg-observer")
+
+
+def test_a_record_landing_after_the_cascade_was_collected(server, app, published, monkeypatch, every_model_observed):
+    from stapel_auth.oauth_server.models import Connection
+
+    person = _person(0)
+    _, event = _one_record(person, app, published)
+    row = Connection.objects.get(user=person)
+    results = []
+    _record_lands_after_collection(monkeypatch, event, results)
+    person.delete()
+    assert results == ["stored"]
+    assert not Connection.objects.filter(pk=row.pk).exists()
+    assert not _activity(connection_id=row.pk).exists()
+
+
+def test_without_the_locked_clear_that_record_fails_the_deletion(server, app, published, monkeypatch, every_model_observed):
+    """Inversion: the cascade alone misses the row and the user's deletion
+    fails on the foreign key."""
+    from django.db import IntegrityError
+
+    from stapel_auth.oauth_server import connections
+
+    person = _person(0)
+    _, event = _one_record(person, app, published)
+    results = []
+    _record_lands_after_collection(monkeypatch, event, results)
+    monkeypatch.setattr(connections, "clear_activity_locked", lambda user_id: None)
+    with pytest.raises(IntegrityError):
+        person.delete()
+    assert results == ["stored"]
+
+
+def test_a_late_record_for_an_already_ended_connection_during_erasure(server, app, published, every_model_observed):
+    """A connection the user ended earlier is not re-ended by the erasure,
+    so a late record (a read made before its end) is still counted for it.
+    Released once the erasure's delete has collected the connection (its
+    ``pre_delete``): the consumer waits on the connection lock the erasure
+    holds, then finds nothing; nothing fails the deletion."""
+    import threading
+
+    from django.db.models.signals import pre_delete
+
+    from stapel_auth.oauth_server.activity import consume
+    from stapel_auth.oauth_server.connections import end_connection, erase_for_user
+    from stapel_auth.oauth_server.models import Connection
+    from stapel_auth.tests.test_oauth_server_race_pg import _run_pair
+
+    person = _person(0)
+    _, event = _one_record(person, app, published)
+    row = Connection.objects.get(user=person)
+    end_connection(row, "user_revoked")
+    results, threads = [], []
+    fresh = _forge(event, path_params={"document_id": str(uuid.uuid4())})
+
+    def late_record(sender, instance, **kwargs):
+        if threads:
+            return
+        thread = threading.Thread(target=lambda: _run_pair(lambda: results.append(consume(fresh))))
+        threads.append(thread)
+        thread.start()
+        thread.join(2)
+
+    pre_delete.connect(late_record, sender=Connection, weak=False, dispatch_uid="activity-pg-late")
+    try:
+        erase_for_user(person.pk)
+    finally:
+        pre_delete.disconnect(sender=Connection, dispatch_uid="activity-pg-late")
+    threads[0].join(10)
+    assert results == ["unknown_connection"], results
+    assert not Connection.objects.filter(pk=row.pk).exists()
+    assert not _activity(connection_id=row.pk).exists()

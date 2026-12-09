@@ -2,7 +2,14 @@
 from rest_framework import serializers
 from stapel_core.django.api.serializers import StapelDataclassSerializer
 
-from .dto import ConnectedApplication, ConnectedApplicationList, ConnectionResource, ConnectionScope
+from .dto import (
+    ConnectedApplication,
+    ConnectedApplicationList,
+    ConnectionActivityItem,
+    ConnectionActivityPage,
+    ConnectionResource,
+    ConnectionScope,
+)
 
 
 class ConnectionScopeSerializer(StapelDataclassSerializer):
@@ -31,5 +38,30 @@ class ConnectionListQuerySerializer(serializers.Serializer):
     include = serializers.ChoiceField(
         choices=["ended"],
         required=False,
-        help_text="ended: also list the ended connections still kept (30 days).",
+        help_text="ended: also list the ended connections still kept (RETENTION_DAYS, 30 by default).",
+    )
+
+
+class ConnectionActivityItemSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = ConnectionActivityItem
+
+
+class ConnectionActivityPageSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = ConnectionActivityPage
+
+
+class ConnectionActivityQuerySerializer(serializers.Serializer):
+    """Query of the activity call."""
+
+    connection = serializers.UUIDField(
+        required=False, help_text="Only this connection's activity (one the user holds; 404 otherwise)."
+    )
+    anchor = serializers.CharField(
+        required=False, max_length=128, help_text="next_anchor or prev_anchor of a previous page, unchanged."
+    )
+    limit = serializers.IntegerField(required=False, min_value=1, max_value=200, help_text="Rows per page (50 by default).")
+    direction = serializers.ChoiceField(
+        choices=["next", "prev"], required=False, help_text="next (older, the default) or prev (newer)."
     )

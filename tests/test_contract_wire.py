@@ -460,6 +460,30 @@ def _connections_list(call):
         return call(client_for(user))
 
 
+@recipe("GET", "/connections/activity/")
+def _connections_activity(call):
+    pytest.importorskip("oauth2_provider")
+    from datetime import timedelta
+
+    from stapel_auth.oauth_server.models import Connection, ConnectionActivity
+
+    user = make_user()
+    now = timezone.now()
+    connection = Connection.objects.create(
+        user=user, client_id="https://app.example.com/client.json", client_host="app.example.com",
+        client_name="Example", redirect_uri="https://app.example.com/cb", redirect_host="app.example.com",
+        resources=["https://api.example.com/mcp"], scopes=["read"], status="active",
+        consented_at=now, activated_at=now, last_used_at=now, absolute_expires_at=now + timedelta(days=30),
+    )
+    ConnectionActivity.objects.create(
+        connection=connection, bucket=now.replace(second=0, microsecond=0), service="docs-service",
+        route="docs-detail", object_id="5b0c2f1e-8a43-4e57-9d0e-3f6a1b2c4d5e", outcome="ok",
+        first_at=now, last_at=now,
+    )
+    with oauth_server_on():
+        return call(client_for(user))
+
+
 # ── admin / capabilities ─────────────────────────────────────────────────────
 
 
