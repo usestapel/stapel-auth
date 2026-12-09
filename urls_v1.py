@@ -92,6 +92,17 @@ _BLOCK_META = {
 }
 
 
+#: Gates of the single-flag blocks that ``GET capabilities/`` reports beside
+#: the sign-in methods. The answer reads these same tuples, so it is what the
+#: URLconf mounts.
+LEGACY_TOKEN_FLAGS = ('AUTH_LEGACY_TOKEN_LOGIN',)
+LOGIN_GRANT_FLAGS = ('AUTH_LOGIN_GRANT',)
+SERVICE_API_KEYS_FLAGS = ('AUTH_SERVICE_API_KEYS',)
+ADMIN_API_FLAGS = ('AUTH_ADMIN_API',)
+OPENID_DISCOVERY_FLAGS = ('AUTH_OPENID_DISCOVERY',)
+TOKEN_INTROSPECTION_FLAGS = ('AUTH_TOKEN_INTROSPECTION',)
+
+
 def _gated(name, enabled, flags, patterns):
     """Register a gated URL block and apply its gate in one step.
 
@@ -128,7 +139,7 @@ def get_sessions_urls(enabled=None):
     password door with no gate at all. It now has its own gate entry; the
     view additionally requires AUTH_PASSWORD_LOGIN per request.
     """
-    return _gated('legacy_token', enabled, ('AUTH_LEGACY_TOKEN_LOGIN',), [
+    return _gated('legacy_token', enabled, LEGACY_TOKEN_FLAGS, [
         path('token/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
     ]) + _gated('sessions', enabled, (), [
         path('token/refresh/', CustomTokenRefreshView.as_view({'post': 'refresh_post', 'get': 'refresh_get'}), name='token_refresh'),
@@ -355,7 +366,7 @@ def get_login_grant_urls(enabled=None):
     The issuing side is the ``auth.issue_login_grant`` comm function (no HTTP
     surface); only the exchange endpoint is mounted here.
     """
-    return _gated('login_grant', enabled, ('AUTH_LOGIN_GRANT',), [
+    return _gated('login_grant', enabled, LOGIN_GRANT_FLAGS, [
         path('grant/exchange/', LoginGrantViewSet.as_view({'post': 'exchange'}), name='grant_exchange'),
     ])
 
@@ -395,10 +406,10 @@ def get_openid_urls(enabled=None):
     service of a split deployment turns both on, because its neighbours
     verify through them.
     """
-    return _gated('openid', enabled, ('AUTH_OPENID_DISCOVERY',), [
+    return _gated('openid', enabled, OPENID_DISCOVERY_FLAGS, [
         path('.well-known/jwks.json', JWKSView.as_view({'get': 'jwks'}), name='jwks'),
         path('.well-known/openid-configuration', OpenIDConfigurationView.as_view({'get': 'openid_configuration'}), name='openid-configuration'),
-    ]) + _gated('introspect', enabled, ('AUTH_TOKEN_INTROSPECTION',), [
+    ]) + _gated('introspect', enabled, TOKEN_INTROSPECTION_FLAGS, [
         path('oauth2/introspect/', TokenIntrospectView.as_view(), name='oauth2_introspect'),
     ])
 
@@ -460,9 +471,9 @@ def get_admin_api_urls(enabled=None):
     # sibling module mounted under the same prefix.
     router = SimpleRouter(trailing_slash=False)
     router.register(r'service-keys', ServiceAPIKeyViewSet, basename='service-keys')
-    return _gated('service_keys', enabled, ('AUTH_SERVICE_API_KEYS',), [
+    return _gated('service_keys', enabled, SERVICE_API_KEYS_FLAGS, [
         path('', include(router.urls)),
-    ]) + _gated('admin_api', enabled, ('AUTH_ADMIN_API',), [
+    ]) + _gated('admin_api', enabled, ADMIN_API_FLAGS, [
         # ── Admin User Broker ─────────────────────────────────────────────────
         path('admin-users/', AdminUserViewSet.as_view({'post': 'create_user'}), name='admin-users'),
 

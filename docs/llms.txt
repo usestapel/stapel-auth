@@ -2,7 +2,7 @@
 
 User authentication and account access: sign-up and sign-in with email or phone one-time codes, passwords, social (OAuth) accounts, corporate SSO (SAML/OIDC), magic links, QR hand-off and passkeys; guest (anonymous) access; two-factor authentication and step-up verification; session and device management with a security audit trail.
 
-Contract: axes 37 · surface 18 · extension points 7 · operations 122 · error codes 147 · flows 4.
+Contract: axes 37 · surface 24 · extension points 7 · operations 122 · error codes 147 · flows 4.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -112,6 +112,15 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - LoginCapabilities.email_mock — stapel_auth.oauth.dto.LoginCapabilities.email_mock
   consumer: frontend
   Published SO THAT a host frontend can render a dev-mode badge: email OTP delivery is mocked here, the code lands in the logs. Same obligation as on the registration DTO — ignoring it turns a dev deployment into a silent dead end for the user.
+- LoginCapabilities.grant — stapel_auth.oauth.dto.LoginCapabilities.grant
+  consumer: frontend
+  The grant exchange is mounted: a landing page that receives a login grant may exchange it.
+- LoginCapabilities.grant_existing_accounts — stapel_auth.oauth.dto.LoginCapabilities.grant_existing_accounts
+  consumer: frontend
+  What a grant does to an address that already has an account (login, refuse, step_up); prepare the TOTP step for step_up.
+- LoginCapabilities.legacy_token — stapel_auth.oauth.dto.LoginCapabilities.legacy_token
+  consumer: frontend
+  The deprecated POST /token/ signs in here; only a client pinned to the old token-pair shape reads it.
 - LoginCapabilities.magic_link — stapel_auth.oauth.dto.LoginCapabilities.magic_link
   consumer: frontend
   Magic-link sign-in is enabled.
@@ -139,6 +148,12 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - RegistrationCapabilities.anonymous — stapel_auth.oauth.dto.RegistrationCapabilities.anonymous
   consumer: frontend
   Guest (anonymous) sign-up is enabled, i.e. the product may let a visitor act before registering. Note the pairing with stapel-core's IsNotAnonymousUser: when this is on, the backend's write endpoints need that permission class rather than a bare IsAuthenticated.
+- RegistrationCapabilities.attribution — stapel_auth.oauth.dto.RegistrationCapabilities.attribution
+  consumer: frontend
+  Registrations store the attribution object; capture and send the click identifiers and UTM tags only when true.
+- RegistrationCapabilities.closed_behavior — stapel_auth.oauth.dto.RegistrationCapabilities.closed_behavior
+  consumer: frontend
+  How a closed registration answers a stranger (silent, request, verify); word the code-request step so a refusal at request or verify reads as intended.
 - RegistrationCapabilities.email — stapel_auth.oauth.dto.RegistrationCapabilities.email
   consumer: frontend
   Email OTP sign-up is enabled — same rule as `phone`: the sign-up form's method tabs are deployment state, not build state.
@@ -151,6 +166,9 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - RegistrationCapabilities.password — stapel_auth.oauth.dto.RegistrationCapabilities.password
   consumer: frontend
   Password sign-up is enabled. A deployment can be passwordless; a form that always shows a password field on sign-up is showing a field the backend will reject.
+- RegistrationCapabilities.password_deanonymizes — stapel_auth.oauth.dto.RegistrationCapabilities.password_deanonymizes
+  consumer: frontend
+  Setting a password on a guest session registers it; offer "set a password" to a guest as sign-up only when true.
 - RegistrationCapabilities.phone — stapel_auth.oauth.dto.RegistrationCapabilities.phone
   consumer: frontend
   Phone OTP sign-up is enabled in this deployment — render (or hide) the phone tab of the sign-up form from this, never from a build-time flag: the same frontend bundle serves deployments that differ on it.

@@ -10,8 +10,11 @@ from stapel_auth.oauth.dto import (
     MFACapabilities,
     AuthMethodInfo,
     OtpMeta,
+    AdminCapabilities,
+    OpenIDCapabilities,
     PasswordCapabilities,
     PostureInfo,
+    StepUpCapabilities,
     AuthCapabilities,
     LinkedOAuthAccountDTO,
     OAuthLinksResponse,
@@ -72,6 +75,21 @@ class PasswordCapabilitiesSerializer(StapelDataclassSerializer):
         dataclass = PasswordCapabilities
 
 
+class StepUpCapabilitiesSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = StepUpCapabilities
+
+
+class AdminCapabilitiesSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = AdminCapabilities
+
+
+class OpenIDCapabilitiesSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = OpenIDCapabilities
+
+
 class AuthCapabilitiesSerializer(StapelDataclassSerializer):
     registration = RegistrationCapabilitiesSerializer()
     login = LoginCapabilitiesSerializer()
@@ -80,6 +98,9 @@ class AuthCapabilitiesSerializer(StapelDataclassSerializer):
     otp = OtpMetaSerializer()
     posture = PostureInfoSerializer()
     password = PasswordCapabilitiesSerializer()
+    step_up = StepUpCapabilitiesSerializer()
+    admin = AdminCapabilitiesSerializer()
+    openid = OpenIDCapabilitiesSerializer()
 
     class Meta:
         dataclass = AuthCapabilities

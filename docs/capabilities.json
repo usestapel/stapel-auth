@@ -775,6 +775,27 @@
       "consumer": "frontend"
     },
     {
+      "name": "LoginCapabilities.grant",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.LoginCapabilities.grant",
+      "intent": "The grant exchange is mounted: a landing page that receives a login grant may exchange it.",
+      "consumer": "frontend"
+    },
+    {
+      "name": "LoginCapabilities.grant_existing_accounts",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.LoginCapabilities.grant_existing_accounts",
+      "intent": "What a grant does to an address that already has an account (login, refuse, step_up); prepare the TOTP step for step_up.",
+      "consumer": "frontend"
+    },
+    {
+      "name": "LoginCapabilities.legacy_token",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.LoginCapabilities.legacy_token",
+      "intent": "The deprecated POST /token/ signs in here; only a client pinned to the old token-pair shape reads it.",
+      "consumer": "frontend"
+    },
+    {
       "name": "LoginCapabilities.magic_link",
       "kind": "capability_field",
       "path": "stapel_auth.oauth.dto.LoginCapabilities.magic_link",
@@ -838,6 +859,20 @@
       "consumer": "frontend"
     },
     {
+      "name": "RegistrationCapabilities.attribution",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.RegistrationCapabilities.attribution",
+      "intent": "Registrations store the attribution object; capture and send the click identifiers and UTM tags only when true.",
+      "consumer": "frontend"
+    },
+    {
+      "name": "RegistrationCapabilities.closed_behavior",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.RegistrationCapabilities.closed_behavior",
+      "intent": "How a closed registration answers a stranger (silent, request, verify); word the code-request step so a refusal at request or verify reads as intended.",
+      "consumer": "frontend"
+    },
+    {
       "name": "RegistrationCapabilities.email",
       "kind": "capability_field",
       "path": "stapel_auth.oauth.dto.RegistrationCapabilities.email",
@@ -863,6 +898,13 @@
       "kind": "capability_field",
       "path": "stapel_auth.oauth.dto.RegistrationCapabilities.password",
       "intent": "Password sign-up is enabled. A deployment can be passwordless; a form that always shows a password field on sign-up is showing a field the backend will reject.",
+      "consumer": "frontend"
+    },
+    {
+      "name": "RegistrationCapabilities.password_deanonymizes",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.RegistrationCapabilities.password_deanonymizes",
+      "intent": "Setting a password on a guest session registers it; offer \"set a password\" to a guest as sign-up only when true.",
       "consumer": "frontend"
     },
     {

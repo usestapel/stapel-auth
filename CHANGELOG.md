@@ -23,7 +23,7 @@ token).
 The password routes are four blocks (`password`, `password.manage`,
 `password.reset`, `password.forced_change`; table in MODULE.md). With password
 login or registration on, the URL map is what 0.55.0 served, and
-`docs/schema.json` differs only by the new `password` object of the
+`docs/schema.json` differs only by the new fields of the
 `GET capabilities/` answer (below). With both off, a deployment now serves `password/methods/`,
 `password/change/`, `password/change/otp/{request,verify}/` and
 `password/forced-change/`. Every one of the manage routes needs a session.
@@ -39,24 +39,37 @@ while both are off is the boot error `stapel_core.surface.E001`.
 
 Default `True`: the four manage routes. Off: they are not mounted.
 
-### Added — `GET capabilities/` reports the password routes
+### Added — `GET capabilities/` reflects every configuration axis
 
-A new required object, `password: {management: bool, reset: bool}`, says
-whether the account's own password routes (`methods`, `change`,
-`change/otp/*`) and the forgot-password routes (`reset/*`) are mounted. `reset`
-is on exactly while password sign-in or password registration is on — read
-through the same flag tuples that gate the blocks. The answer stays public and unauthenticated. Additive: the only
-schema change in this release.
+The frontend reads its configuration from one place. Each of the 37 axes now
+has exactly one key, and every new field is required (additive: these are the
+only schema changes in this release):
 
-`tests/test_capabilities_axes.py` walks every axis that gates operations and
-fails when one has no capabilities key and no written reason. Not reported, on
-purpose: `AUTH_LOGIN_GRANT` (entered through an issued link),
-`AUTH_LEGACY_TOKEN_LOGIN` (deprecated alias of `login.password`),
-`AUTH_TOKEN_INTROSPECTION` (service-to-service), and `AUTH_ADMIN_API` /
-`AUTH_SERVICE_API_KEYS` — the endpoint authenticates nobody, so reporting
-them would tell an anonymous caller whether an admin surface exists.
+- `password: {management: bool, reset: bool}` — the account's own password
+  routes (`AUTH_PASSWORD_MANAGEMENT`) and the forgot-password routes, on
+  exactly while password sign-in or password registration is on.
+- `registration.password_deanonymizes: bool`, `registration.closed_behavior:
+  "silent" | "request" | "verify"`, `registration.attribution: bool`.
+- `login.grant: bool`, `login.grant_existing_accounts: "login" | "refuse" |
+  "step_up"`, `login.legacy_token: bool` (mounted and password login on: the
+  route refuses otherwise).
+- `step_up: {oauth: bool, password: bool, otp: bool}` — `OAUTH_STEP_UP`,
+  `PASSWORD_LOGIN_STEP_UP`, `OTP_LOGIN_STEP_UP`.
+- `admin: {api: bool, service_api_keys: bool}` — `AUTH_ADMIN_API`,
+  `AUTH_SERVICE_API_KEYS`.
+- `openid: {discovery: bool, introspection: bool}` — `AUTH_OPENID_DISCOVERY`,
+  `AUTH_TOKEN_INTROSPECTION`.
 
-`llms.txt` budget raised to 8600 tokens for the new axis and block.
+The placement axes were already reported as `methods[].placement`. Every key
+that reports a mounted block is read through the flag tuple that gates the
+block. The answer stays public and unauthenticated; for a route it says only
+what an anonymous caller learns anyway from a 404 against a 401.
+
+`tests/test_capabilities_axes.py` walks every axis and fails when one has no
+key, two axes share a key, or a key does not follow its axis.
+
+`llms.txt` budget raised to 8800 tokens: the new axis and block, and six
+capabilities fields with their intents.
 
 ## [0.55.0] — 2026-12-07
 

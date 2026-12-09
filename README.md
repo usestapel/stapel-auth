@@ -28,7 +28,7 @@ pip install stapel-auth
 | Python | `>=3.11` (3.11, 3.12, 3.13, 3.14) |
 | HTTP operations | 122 |
 | Config axes | 37 |
-| Usage surface | 18 |
+| Usage surface | 24 |
 | Extension points | 7 |
 | Error codes | 147 |
 | Documented flows | 4 |

@@ -266,16 +266,20 @@ class AuthCapabilitiesService:
             LoginCapabilities,
             MFACapabilities,
             OAuthProviderInfo,
+            AdminCapabilities,
+            OpenIDCapabilities,
             OtpMeta,
             PasswordCapabilities,
             PostureInfo,
             RegistrationCapabilities,
+            StepUpCapabilities,
         )
         from stapel_auth.oauth_providers import get_enabled_providers
         from stapel_auth.otp.services import issued_code_length
         from stapel_core.django.presets import declared_posture, stage
         from stapel_core.django.surface import flags_on
-        from stapel_auth.urls_v1 import PASSWORD_MANAGEMENT_FLAGS, PASSWORD_RESET_FLAGS
+        from stapel_auth import urls_v1 as gates
+        from stapel_auth.registration import closed_behavior
 
         s = auth_settings
         declared = declared_posture()
@@ -302,6 +306,9 @@ class AuthCapabilitiesService:
                 oauth=oauth_infos if s.AUTH_OAUTH_REGISTRATION else [],
                 sso=s.AUTH_SSO_REGISTRATION,
                 anonymous=s.AUTH_ANONYMOUS,
+                password_deanonymizes=bool(s.AUTH_PASSWORD_DEANONYMIZES),
+                closed_behavior=closed_behavior(),
+                attribution=bool(s.AUTH_SIGNUP_ATTRIBUTION),
                 email_mock=email_mock,
                 phone_mock=phone_mock,
             ),
@@ -314,6 +321,10 @@ class AuthCapabilitiesService:
                 qr=s.AUTH_QR_LOGIN,
                 passkey=s.AUTH_PASSKEY_LOGIN,
                 magic_link=s.AUTH_MAGIC_LINK_LOGIN,
+                grant=flags_on(s, gates.LOGIN_GRANT_FLAGS),
+                grant_existing_accounts=str(s.AUTH_LOGIN_GRANT_EXISTING_ACCOUNTS),
+                # Mounted is not enough: the view also requires password login.
+                legacy_token=flags_on(s, gates.LEGACY_TOKEN_FLAGS) and bool(s.AUTH_PASSWORD_LOGIN),
                 email_mock=email_mock,
                 phone_mock=phone_mock,
             ),
@@ -355,7 +366,20 @@ class AuthCapabilitiesService:
             # Read through the very tuples that gate the two blocks, so the
             # answer is what the URLconf mounts.
             password=PasswordCapabilities(
-                management=flags_on(s, PASSWORD_MANAGEMENT_FLAGS),
-                reset=flags_on(s, PASSWORD_RESET_FLAGS),
+                management=flags_on(s, gates.PASSWORD_MANAGEMENT_FLAGS),
+                reset=flags_on(s, gates.PASSWORD_RESET_FLAGS),
+            ),
+            step_up=StepUpCapabilities(
+                oauth=bool(s.OAUTH_STEP_UP),
+                password=bool(s.PASSWORD_LOGIN_STEP_UP),
+                otp=bool(s.OTP_LOGIN_STEP_UP),
+            ),
+            admin=AdminCapabilities(
+                api=flags_on(s, gates.ADMIN_API_FLAGS),
+                service_api_keys=flags_on(s, gates.SERVICE_API_KEYS_FLAGS),
+            ),
+            openid=OpenIDCapabilities(
+                discovery=flags_on(s, gates.OPENID_DISCOVERY_FLAGS),
+                introspection=flags_on(s, gates.TOKEN_INTROSPECTION_FLAGS),
             ),
         )
