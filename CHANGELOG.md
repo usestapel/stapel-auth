@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.55.2] — Unreleased
+
+Patch. No migration. Requires stapel-core 0.101.0.
+
+### Fixed — `me/`, `logout/` and `verify/` follow any sign-in door
+
+0.55.0 and 0.55.1 mounted them only while e-mail or phone sign-in (login or
+registration) was on. A deployment whose only door was a password, OAuth, SSO,
+a passkey, a magic link, QR, a guest session, a login grant or the legacy
+`/token/` issued sessions and then answered `GET me/` and `POST logout/` with
+404: account panels could not read the account, and sign-out could not end the
+session on the server.
+
+The block (renamed `account` in `GATE_REGISTRY`, was `otp`) is now gated by
+`urls_v1.ANY_SIGN_IN_FLAGS`, the union of every door's flag tuple: mounted while
+any door is on, and not mounted with none. No new axis, so no new
+`GET capabilities/` key: any sign-in method in that answer implies `me/` and
+`logout/`. `verify/` validates any access token this module issued and moves
+with them. The e-mail and phone change routes stay with their channels.
+
+With e-mail or phone sign-in on, the URL map, `docs/schema.json` and
+`docs/schema.v2.json` are what 0.55.1 served. With both off and any other door
+on, a deployment gains `me/`, `logout/`, `verify/` (and their schema
+operations); nothing is removed.
+
+`tests/test_account_plumbing.py` finds every view that mints a session in the
+source and fails when its block is gated by a flag outside
+`ANY_SIGN_IN_FLAGS`, and walks each door alone from sign-in to sign-out.
+MODULE.md documents the known dead end left in place: with `AUTH_TOTP` and
+`AUTH_PASSKEY_LOGIN` both off, an account flagged for MFA enrolment cannot sign
+in.
+
+`docs/capabilities.json` lists the three operations under every door axis,
+each with the other doors as co-gates. `llms.txt` budget raised to 10000
+tokens for those derived lines.
+
 ## [0.55.1] — 2026-12-09
 
 Patch. No migration. Requires stapel-core 0.101.0.

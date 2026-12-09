@@ -64,7 +64,7 @@ TRIAD = ("schema.json", "flows.json", "errors.json")
 # schema.v2.json: the same surface in contract profile 2 (stapel-tools
 # codegen), next to the profile-1 schema.json existing consumers pin.
 ARTIFACTS = TRIAD + ("schema.v2.json", "capabilities.json", "llms.txt")
-LLMS_TXT_BUDGET = "8800"
+LLMS_TXT_BUDGET = "10000"
 
 
 def _emit(out_dir: Path) -> None:
@@ -265,21 +265,38 @@ def test_capabilities_every_axis_curated():
         assert axis["curated"]["business_label"], axis["key"]
 
 
+#: me/, logout/, verify/: mounted while any sign-in door is on, so every
+#: door axis lists them, co-gated by every other door.
+_ACCOUNT_OPS = [
+    "auth_api_v1_logout_create",
+    "auth_api_v1_me_retrieve",
+    "auth_api_v1_verify_create",
+]
+
+
+def _other_doors(key, *also):
+    from stapel_auth.urls_v1 import ANY_SIGN_IN_FLAGS
+
+    return sorted((set(ANY_SIGN_IN_FLAGS) | set(also)) - {key})
+
+
 def test_capabilities_password_axis_gates_password_operations():
     doc = _capabilities()
     axis = next(a for a in doc["axes"] if a["key"] == "AUTH_PASSWORD_LOGIN")
     ops = axis["gates"]["operations"]
-    # The two password doors plus reset, which they open.
-    assert ops == [
+    # The two password doors plus reset, which they open, plus the account
+    # plumbing every door opens.
+    assert ops == sorted(_ACCOUNT_OPS + [
         "auth_api_v1_password_login_create",
         "auth_api_v1_password_register_create",
         "auth_api_v1_password_reset_email_request_create",
         "auth_api_v1_password_reset_email_verify_create",
         "auth_api_v1_password_reset_phone_request_create",
         "auth_api_v1_password_reset_phone_verify_create",
-    ]
-    # Co-gated with registration in both blocks: reset has no flag of its own.
-    assert axis["gates"]["co_gates"] == ["AUTH_PASSWORD_REGISTRATION"]
+    ])
+    # Co-gated with registration in both password blocks (reset has no flag
+    # of its own), and with every other door through the account block.
+    assert axis["gates"]["co_gates"] == _other_doors("AUTH_PASSWORD_LOGIN")
 
 
 def test_capabilities_password_management_and_reset_axes():
@@ -303,8 +320,9 @@ def test_capabilities_password_management_and_reset_axes():
 def test_capabilities_anonymous_and_totp_axes():
     doc = _capabilities()
     anon = next(a for a in doc["axes"] if a["key"] == "AUTH_ANONYMOUS")
-    assert anon["gates"]["operations"] == ["auth_api_v1_anonymous_create"]
-    assert anon["gates"]["co_gates"] == []  # its own factory — the A1 fix
+    assert anon["gates"]["operations"] == sorted(["auth_api_v1_anonymous_create", *_ACCOUNT_OPS])
+    # Its own factory (the A1 fix): co-gated only through the account block.
+    assert anon["gates"]["co_gates"] == _other_doors("AUTH_ANONYMOUS")
     totp = next(a for a in doc["axes"] if a["key"] == "AUTH_TOTP")
     assert totp["gates"]["operations"], "AUTH_TOTP gates no operations"
     # The totp block itself, plus the shared mfa.enroll block (org-program
@@ -318,7 +336,7 @@ def test_capabilities_anonymous_and_totp_axes():
     assert totp["gates"]["co_gates"] == ["AUTH_PASSKEY_LOGIN"]
     passkey = next(a for a in doc["axes"] if a["key"] == "AUTH_PASSKEY_LOGIN")
     assert "auth_api_v1_mfa_enroll_exchange_create" in passkey["gates"]["operations"]
-    assert passkey["gates"]["co_gates"] == ["AUTH_TOTP"]
+    assert passkey["gates"]["co_gates"] == _other_doors("AUTH_PASSKEY_LOGIN", "AUTH_TOTP")
 
 
 def test_capabilities_stepup_axes_are_behavioral():

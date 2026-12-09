@@ -105,6 +105,42 @@ ones — answers a flagged account with a `requires=password_change` challenge,
 and this route is its only resolver. Without a challenge token minted by one of
 those doors it refuses.
 
+### Session plumbing follows any sign-in door — `ANY_SIGN_IN_FLAGS`
+
+`me/`, `logout/` and `verify/` (block `account`) serve whoever holds a session,
+however it was issued. They are mounted while **any** sign-in door is on:
+`urls_v1.ANY_SIGN_IN_FLAGS`, the union of the door tuples (e-mail, phone,
+password, legacy `/token/`, OAuth, SSO, guest, QR, passkey, magic link, login
+grant). With no door on there is no session to read or end, and the block is
+not mounted. There is no axis of its own and so no key in `GET capabilities/`:
+a front end that sees any sign-in method there can count on `me/` and
+`logout/`. A host composing its own URLconf gets the block from
+`get_otp_urls()`, whichever doors it mounts.
+
+Always on, whatever the doors: `token/refresh/`, `sessions/*`, `jwt/status/`,
+`security/*`, `verification/*`, `password/forced-change/`, `capabilities/`,
+`site/`.
+
+Stays with its channel: `email/change/*` and `phone/change/*` (they prove and
+rewrite the e-mail or phone a channel signs in with, by that channel's
+one-time codes), `oauth/links/*` (provider accounts), `passkey/*` management,
+`totp/*`. A password-only deployment therefore has no route to change the
+account's e-mail address.
+
+**Adding a sign-in door:** put its flags in a door tuple and add the tuple to
+`ANY_SIGN_IN_FLAGS`. `tests/test_account_plumbing.py` walks the source for every
+view that mints a session (`_issue_session_tokens`, `create_tokens_for_user`)
+and fails when such a view sits in a block gated outside the tuple, unless the
+handler only completes a sign-in another door started (its `_CONTINUATIONS`,
+each with the reason). It also walks each door alone from sign-in to sign-out.
+
+**MFA enrolment needs a strong factor.** `mfa/enroll/exchange/` is mounted
+while `AUTH_TOTP` or `AUTH_PASSKEY_LOGIN` is on. With both off, an account
+flagged `mfa_enrollment_required` (`auth.provision_user` /
+`auth.apply_first_login_policies` with `mfa_enroll`) gets a
+`requires=mfa_enroll` challenge from every door and has no route to resolve
+it: it cannot sign in. Do not demand `mfa_enroll` from such a deployment.
+
 ### The token-body OAuth endpoint — `OAUTH_ACCEPTED_AUDIENCES`
 
 There are two OAuth login doors and they are not equally safe by construction:
@@ -602,6 +638,7 @@ Mechanics you have to respect when adding a path:
 | Concern | Rule |
 |---|---|
 | Labels | Add a `SessionPath` constant and pass `path=SessionPath.X`. An undeclared caller **fails closed** (always gated). |
+| Gates | A new door's flags join `urls_v1.ANY_SIGN_IN_FLAGS`, or its users get no `me/` and no `logout/` (see "Session plumbing follows any sign-in door"). |
 | JSON paths | Nothing to do. `SessionIssuanceDenied` subclasses `StapelServiceError`, so the stapel-core DRF handler renders it identically everywhere — no per-caller `try/except`. The next step arrives in `params` (`requires`, `challenge_token`, `expires_in`). |
 | Browser-redirect paths | Magic link, the OAuth callback, QR session-share and the SSO ACS answer a *navigation*: they catch `SessionIssuanceDenied` and redirect to `denial_redirect_url(...)` → `{FRONTEND_URL}/login?first_login=<requires>&challenge_token=<tok>&next=<n>` (or `?error=account_disabled` when there is no next step). A raw JSON error body in the address bar is not a recoverable flow. |
 | Minting around the gate | Don't. `tests/test_session_issuance_gate.py` walks the AST and fails on any `create_tokens_for_user` caller that is neither inside the minter nor on an explicit, reason-annotated bypass roster. The roster records a *declared* intention, not a verified one — it protects against an unnoticed bypass, not a wrong one. |
