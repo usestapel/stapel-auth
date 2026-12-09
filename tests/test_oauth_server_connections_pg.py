@@ -163,10 +163,57 @@ def test_two_code_exchanges(server, owner):
         assert statuses in ([200, 400], [400, 400]), statuses
         assert Connection.objects.count() == 1
         (row,) = Connection.objects.all()
+        assert (row.status, row.end_reason) == ("ended", "token_replay"), statuses
         if statuses == [200, 400]:
-            assert row.status == "ended" and row.end_reason == "token_replay"
             winner = next(r for r in answers if r.status_code == 200).json()
             assert _family_alive(winner["refresh_token"]) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "parked_in", ["_principal_refused", "get_code_challenge", "get_code_challenge_method", "confirm_redirect_uri"]
+)
+def test_second_code_exchange_parked_after_the_code_checks(server, owner, monkeypatch, parked_in):
+    """The window ``test_two_code_exchanges`` hits only under load, held open:
+    the second exchange passes the grant check, then waits inside *parked_in*
+    until the first exchange has answered 200 (committed, grant deleted).
+    Its refusal must end the connection (``token_replay``), never leave it
+    active, and never be a 500."""
+    from stapel_auth.oauth_server.models import Connection
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    app = make_application()
+    code, verifier = obtain_code(owner, app)
+    original = getattr(StapelOAuth2Validator, parked_in)
+    parked, first_answered = threading.Event(), threading.Event()
+    second_thread = {}
+
+    def park(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        if threading.get_ident() == second_thread.get("id") and not parked.is_set():
+            parked.set()
+            assert first_answered.wait(10)
+        return result
+
+    monkeypatch.setattr(StapelOAuth2Validator, parked_in, park)
+    answers = {}
+
+    def second():
+        second_thread["id"] = threading.get_ident()
+        answers["second"] = exchange(Client(), app, code, verifier)
+
+    def first():
+        assert parked.wait(10)
+        answers["first"] = exchange(Client(), app, code, verifier)
+        first_answered.set()
+
+    errors, finished = _run_pair(second, first)
+    assert finished and not errors, errors
+    assert answers["first"].status_code == 200
+    assert answers["second"].status_code == 400
+    assert json.loads(answers["second"].content)["error"] == "invalid_grant"
+    (row,) = Connection.objects.all()
+    assert (row.status, row.end_reason) == ("ended", "token_replay")
+    assert _family_alive(answers["first"].json()["refresh_token"]) == (0, 0)
 
 
 def test_disconnect_racing_disconnect(server, owner):

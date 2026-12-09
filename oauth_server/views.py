@@ -84,6 +84,7 @@ from .checks import login_url_problem, mount_refusal
 from .config import SERVED_GRANT_TYPES, default_resource
 from . import connections
 from .validators import (
+    end_replayed_code,
     principal_refusal,
     redirect_scheme_allowed,
     server_config,
@@ -841,10 +842,29 @@ class TokenView(ServedByPosture, DotTokenView):
                 if token is None:
                     return _oauth_error("invalid_grant", 400)
                 app_authorized.send(sender=self, request=request, token=token)
+        else:
+            self._end_if_replayed(request, body)
         response = HttpResponse(content=body, status=status)
         for key, value in headers.items():
             response[key] = value
         return response
+
+    @staticmethod
+    def _end_if_replayed(request, body) -> None:
+        """A code exchange refused as ``invalid_grant`` for a code already
+        redeemed is a replay (OAuth 2.1 §4.1.3), whichever grant check
+        refused it: a concurrent exchange can redeem the code after this
+        request passed the code checks, so they alone cannot see it. A
+        refused client (``invalid_client``) never reaches the code, as in
+        the sequential case."""
+        if request.POST.get("grant_type") != "authorization_code":
+            return
+        try:
+            error = json.loads(body).get("error")
+        except (TypeError, ValueError, AttributeError):
+            return
+        if error == "invalid_grant":
+            end_replayed_code(request.POST.get("code"))
 
 
 @method_decorator(csrf_exempt, name="dispatch")

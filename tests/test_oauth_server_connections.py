@@ -983,6 +983,108 @@ def test_code_replay_ends_its_connection(server, browser, app):
     assert _only_connection().end_reason == "token_replay"
 
 
+def test_code_redeemed_between_validation_and_the_pending_check_is_a_replay(server, browser, app, monkeypatch, settings):
+    """The second exchange of one code passes DOT's grant check, then the
+    first exchange commits (connection active, grant not yet deleted) before
+    the second reads the pending connection: the refusal is a replay and ends
+    the connection, whichever check refuses it."""
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    code, verifier = obtain_code(browser, app)
+    original = StapelOAuth2Validator._principal_refused
+    first = {}
+
+    def first_exchange_lands_here(self, request, *, step):
+        if step == "code" and not first:
+            first["response"] = None
+            first["response"] = exchange(Client(), app, code, verifier)
+        return original(self, request, step=step)
+
+    monkeypatch.setattr(StapelOAuth2Validator, "_principal_refused", first_exchange_lands_here)
+    second = exchange(Client(), app, code, verifier)
+    assert first["response"].status_code == 200
+    assert second.status_code == 400 and _error(second) == "invalid_grant"
+    connection = _only_connection()
+    assert (connection.status, connection.end_reason) == ("ended", "token_replay")
+    _assert_dead(first["response"].json(), app, settings)
+
+
+def test_a_presentation_refused_after_the_code_checks_is_a_replay_too(server, browser, app, monkeypatch, settings):
+    """A second presentation that passed the code checks and is refused later
+    (here PKCE, with a wrong verifier) while the first exchange commits: the
+    token endpoint ends the redemption on any refusal of a redeemed code."""
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    code, verifier = obtain_code(browser, app)
+    original = StapelOAuth2Validator.get_code_challenge
+    first = {}
+
+    def first_exchange_lands_here(self, *args, **kwargs):
+        challenge = original(self, *args, **kwargs)
+        if not first:
+            first["response"] = None
+            first["response"] = exchange(Client(), app, code, verifier)
+        return challenge
+
+    monkeypatch.setattr(StapelOAuth2Validator, "get_code_challenge", first_exchange_lands_here)
+    second = exchange(Client(), app, code, pkce_pair()[0])
+    assert first["response"].status_code == 200
+    assert second.status_code == 400
+    connection = _only_connection()
+    assert (connection.status, connection.end_reason) == ("ended", "token_replay")
+    _assert_dead(first["response"].json(), app, settings)
+
+
+@pytest.mark.parametrize("lookup", ["validate_code", "get_code_challenge", "get_code_challenge_method", "confirm_redirect_uri"])
+def test_a_grant_deleted_after_the_code_checks_is_invalid_grant_not_500(server, browser, app, monkeypatch, settings, lookup):
+    """The first exchange completes (grant deleted) after the second passed
+    the code check: the grant lookups that follow answer invalid_grant, and
+    the refusal ends the redemption."""
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    code, verifier = obtain_code(browser, app)
+    original = getattr(StapelOAuth2Validator, lookup)
+    first = {}
+
+    def first_exchange_lands_after(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        if not first:
+            first["response"] = None
+            first["response"] = exchange(Client(), app, code, verifier)
+        return result
+
+    monkeypatch.setattr(StapelOAuth2Validator, lookup, first_exchange_lands_after)
+    second = exchange(Client(), app, code, verifier)
+    assert first["response"].status_code == 200
+    assert second.status_code == 400 and _error(second) == "invalid_grant"
+    connection = _only_connection()
+    assert (connection.status, connection.end_reason) == ("ended", "token_replay")
+    _assert_dead(first["response"].json(), app, settings)
+
+
+def test_a_refused_client_presenting_a_redeemed_code_ends_nothing(server, browser, app):
+    """``invalid_client`` never reaches the code, concurrent or not."""
+    code, verifier = obtain_code(browser, app)
+    assert exchange(Client(), app, code, verifier).status_code == 200
+    stranger = Client().post(
+        "/token/",
+        {"grant_type": "authorization_code", "code": code, "redirect_uri": APP_REDIRECT,
+         "client_id": "no-such-client", "code_verifier": verifier},
+    )
+    assert stranger.status_code == 401 and _error(stranger) == "invalid_client"
+    assert _only_connection().status == "active"
+
+
+def test_a_refused_code_never_redeemed_ends_nothing(server, browser, app):
+    """The catch-all acts on a redeemed code only: a wrong verifier for a
+    fresh code is a plain refusal and the code still redeems."""
+    code, verifier = obtain_code(browser, app)
+    assert exchange(Client(), app, code, pkce_pair()[0]).status_code == 400
+    assert _only_connection().status == "pending"
+    assert exchange(Client(), app, code, verifier).status_code == 200
+    assert _only_connection().status == "active"
+
+
 def test_revocation_endpoint_ends_the_connection(server, browser, app, settings):
     tokens = _connect(browser, app)
     minted = _mint(tokens)

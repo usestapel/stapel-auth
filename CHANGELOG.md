@@ -334,6 +334,19 @@ Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface g
 - `stapel_auth.E031`: the type is not a type name, or is set without
   `CONNECTIONS_URL`.
 
+### Fixed — a second redemption of one code is a replay whatever refuses it
+
+- Two exchanges of one code at once could end `[200, 400]` with the
+  connection still active: the second passed the grant check, the first
+  committed, and the second was then refused by the pending-connection
+  check (or PKCE, or the redirect check) instead of reaching the replay
+  rule. The token endpoint now ends the redemption on any `invalid_grant`
+  for a code already redeemed (`token_replay`); `invalid_client` does not.
+- The grant lookups after the code check (`get_code_challenge`,
+  `get_code_challenge_method`, `confirm_redirect_uri`) answer
+  `invalid_grant` instead of a 500 when a concurrent exchange deleted the
+  grant.
+
 ### Changed — `CONNECTIONS_URL` must be on the issuer's origin
 
 - `E030` now also refuses an absolute URL whose scheme, host or port is not
