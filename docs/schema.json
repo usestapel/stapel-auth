@@ -7417,6 +7417,14 @@
               }
             ],
             "description": "The declared deployment posture and its stage (PostureInfo)"
+          },
+          "password": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PasswordCapabilities"
+              }
+            ],
+            "description": "Which password routes beside sign-in are mounted (PasswordCapabilities)"
           }
         },
         "required": [
@@ -7424,6 +7432,7 @@
           "methods",
           "mfa",
           "otp",
+          "password",
           "posture",
           "registration"
         ]
@@ -9044,6 +9053,26 @@
           "id",
           "last_used_at",
           "transports"
+        ]
+      },
+      "PasswordCapabilities": {
+        "type": "object",
+        "description": "What a client may offer around a password, as mounted here.",
+        "properties": {
+          "management": {
+            "type": "boolean",
+            "description": "True when the account's own password routes are mounted (methods, change, change/otp/*; AUTH_PASSWORD_MANAGEMENT)",
+            "example": true
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "True when the forgot-password routes are mounted (reset/*; password sign-in or registration on, or AUTH_PASSWORD_RESET)",
+            "example": false
+          }
+        },
+        "required": [
+          "management",
+          "reset"
         ]
       },
       "PasswordChangeDirect": {

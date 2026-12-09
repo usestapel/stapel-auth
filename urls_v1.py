@@ -236,6 +236,11 @@ def get_oauth_urls(enabled=None):
 #: users in with a password lets them recover it.
 _PASSWORD_DOORS = ('AUTH_PASSWORD_LOGIN', 'AUTH_PASSWORD_REGISTRATION')
 
+#: The gates of the manage and reset blocks. ``GET capabilities/`` reports
+#: them from these same tuples, so the answer is what is mounted.
+PASSWORD_MANAGEMENT_FLAGS = ('AUTH_PASSWORD_MANAGEMENT',)
+PASSWORD_RESET_FLAGS = (*_PASSWORD_DOORS, 'AUTH_PASSWORD_RESET')
+
 
 def get_password_urls(enabled=None):
     """Password sign-in, account password management, reset, forced change.
@@ -260,13 +265,13 @@ def get_password_urls(enabled=None):
         path('password/login/', PasswordViewSet.as_view({'post': 'login'}), name='password_login'),
         path('password/register/', PasswordViewSet.as_view({'post': 'register'}), name='password_register'),
     ])
-    manage = _gated('password.manage', enabled, ('AUTH_PASSWORD_MANAGEMENT',), [
+    manage = _gated('password.manage', enabled, PASSWORD_MANAGEMENT_FLAGS, [
         path('password/methods/', PasswordViewSet.as_view({'get': 'methods'}), name='password_methods'),
         path('password/change/', PasswordViewSet.as_view({'post': 'change_direct'}), name='password_change'),
         path('password/change/otp/request/', PasswordViewSet.as_view({'post': 'change_otp_request'}), name='password_change_otp_request'),
         path('password/change/otp/verify/', PasswordViewSet.as_view({'post': 'change_otp_verify'}), name='password_change_otp_verify'),
     ])
-    reset = _gated('password.reset', enabled, (*_PASSWORD_DOORS, 'AUTH_PASSWORD_RESET'), [
+    reset = _gated('password.reset', enabled, PASSWORD_RESET_FLAGS, [
         path('password/reset/email/request/', PasswordViewSet.as_view({'post': 'reset_email_request'}), name='password_reset_email_request'),
         path('password/reset/email/verify/', PasswordViewSet.as_view({'post': 'reset_email_verify'}), name='password_reset_email_verify'),
         path('password/reset/phone/request/', PasswordViewSet.as_view({'post': 'reset_phone_request'}), name='password_reset_phone_request'),

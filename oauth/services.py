@@ -267,12 +267,15 @@ class AuthCapabilitiesService:
             MFACapabilities,
             OAuthProviderInfo,
             OtpMeta,
+            PasswordCapabilities,
             PostureInfo,
             RegistrationCapabilities,
         )
         from stapel_auth.oauth_providers import get_enabled_providers
         from stapel_auth.otp.services import issued_code_length
         from stapel_core.django.presets import declared_posture, stage
+        from stapel_core.django.surface import flags_on
+        from stapel_auth.urls_v1 import PASSWORD_MANAGEMENT_FLAGS, PASSWORD_RESET_FLAGS
 
         s = auth_settings
         declared = declared_posture()
@@ -349,4 +352,10 @@ class AuthCapabilitiesService:
             # The companion of email_mock/phone_mock: those say a channel is
             # stubbed, this says whether that is meant here.
             posture=PostureInfo(preset=preset, stage=stage()),
+            # Read through the very tuples that gate the two blocks, so the
+            # answer is what the URLconf mounts.
+            password=PasswordCapabilities(
+                management=flags_on(s, PASSWORD_MANAGEMENT_FLAGS),
+                reset=flags_on(s, PASSWORD_RESET_FLAGS),
+            ),
         )

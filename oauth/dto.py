@@ -241,6 +241,18 @@ class PostureInfo:
 
 
 @dataclass
+class PasswordCapabilities:
+    """What a client may offer around a password, as mounted here.
+
+    Attributes:
+        management: True when the account's own password routes are mounted (methods, change, change/otp/*; AUTH_PASSWORD_MANAGEMENT). Example: true
+        reset: True when the forgot-password routes are mounted (reset/*; password sign-in or registration on, or AUTH_PASSWORD_RESET). Example: false
+    """
+    management: bool
+    reset: bool
+
+
+@dataclass
 class AuthCapabilities:
     """Auth method availability for this deployment.
 
@@ -255,6 +267,7 @@ class AuthCapabilities:
             cooldown) — see OtpMeta.
         posture: The declared deployment posture and its stage (PostureInfo).
             Says whether a mocked channel here is meant.
+        password: Which password routes beside sign-in are mounted (PasswordCapabilities).
     """
     registration: RegistrationCapabilities
     login: LoginCapabilities
@@ -262,3 +275,6 @@ class AuthCapabilities:
     methods: List["AuthMethodInfo"]
     otp: "OtpMeta"
     posture: "PostureInfo" = field(default_factory=PostureInfo)
+    password: "PasswordCapabilities" = field(
+        default_factory=lambda: PasswordCapabilities(management=False, reset=False)
+    )

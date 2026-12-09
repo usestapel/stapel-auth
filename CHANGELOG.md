@@ -22,8 +22,9 @@ token).
 
 The password routes are four blocks (`password`, `password.manage`,
 `password.reset`, `password.forced_change`; table in MODULE.md). With password
-login or registration on, the URL map and `docs/schema.json` are what 0.55.0
-served. With both off, a deployment now serves `password/methods/`,
+login or registration on, the URL map is what 0.55.0 served, and
+`docs/schema.json` differs only by the new `password` object of the
+`GET capabilities/` answer (below). With both off, a deployment now serves `password/methods/`,
 `password/change/`, `password/change/otp/{request,verify}/` and
 `password/forced-change/`. Every one of the manage routes needs a session.
 
@@ -40,6 +41,24 @@ phone, so it is not reopened by default.
   so this is a one-time-code sign-in door; the block is sensitive, and forcing
   it open with `get_password_urls(enabled=True)` against its flags is the boot
   error `stapel_core.surface.E001`.
+
+### Added — `GET capabilities/` reports the password routes
+
+A new required object, `password: {management: bool, reset: bool}`, says
+whether the account's own password routes (`methods`, `change`,
+`change/otp/*`) and the forgot-password routes (`reset/*`) are mounted. `reset`
+is the effective state — on while password sign-in, password registration or
+`AUTH_PASSWORD_RESET` opens it — read through the same flag tuples that gate
+the blocks. The answer stays public and unauthenticated. Additive: the only
+schema change in this release.
+
+`tests/test_capabilities_axes.py` walks every axis that gates operations and
+fails when one has no capabilities key and no written reason. Not reported, on
+purpose: `AUTH_LOGIN_GRANT` (entered through an issued link),
+`AUTH_LEGACY_TOKEN_LOGIN` (deprecated alias of `login.password`),
+`AUTH_TOKEN_INTROSPECTION` (service-to-service), and `AUTH_ADMIN_API` /
+`AUTH_SERVICE_API_KEYS` — the endpoint authenticates nobody, so reporting
+them would tell an anonymous caller whether an admin surface exists.
 
 `llms.txt` budget raised to 8600 tokens for the two axes.
 
