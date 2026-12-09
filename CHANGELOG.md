@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.55.1] — Unreleased
+## [0.55.1] — 2026-12-09
 
 Patch. No migration. Requires stapel-core 0.101.0.
 
