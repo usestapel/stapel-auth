@@ -100,9 +100,14 @@ END_REASONS = frozenset(
 #: A delegated-mint row is kept this long past its token's expiry, then
 #: deleted by the next token exchange.
 MINT_RETENTION = timedelta(days=1)
-#: Rows one sweep looks at, at most (purges and lazy endings run on use,
-#: never by cron; a backlog drains over successive requests).
+#: Rows one sweep step looks at, at most (``manage.py oauth_server_sweep``
+#: repeats steps until none is left).
 SWEEP_LIMIT = 200
+#: Connections the sweep of one consent page ends, at most (the expired
+#: pending and the expired active ones share it), and rows it deletes per
+#: kind: the page stays cheap whatever the backlog.
+SWEEP_ENDS_PER_REQUEST = 5
+SWEEP_DELETES_PER_REQUEST = 25
 
 
 def checksum(value: str) -> str:
@@ -785,48 +790,83 @@ def clear_activity_locked(user_id) -> None:
 
 
 def sweep(now=None) -> None:
-    """Run on every consent page: end pending connections whose code can no
-    longer be redeemed (``not_redeemed``) and active ones past a limit, and
-    delete what is past :func:`retention` (:func:`purge_retained`). Bounded
-    per call."""
-    from oauth2_provider.settings import oauth2_settings
-
+    """Run on every consent page, small: end at most
+    :data:`SWEEP_ENDS_PER_REQUEST` connections that are due (pending ones
+    whose code can no longer be redeemed, ``not_redeemed``; active ones past
+    a limit), delete at most :data:`SWEEP_DELETES_PER_REQUEST` rows of each
+    kind past :func:`retention`, and retry what is pending. A backlog
+    larger than that is drained by ``manage.py oauth_server_sweep``
+    (:func:`drain`)."""
     now = now or timezone.now()
-    code_window = timedelta(seconds=oauth2_settings.AUTHORIZATION_CODE_EXPIRE_SECONDS)
-    stale = Connection.objects.filter(status=PENDING, consented_at__lte=now - code_window)
-    for pk in list(stale.values_list("pk", flat=True)[:SWEEP_LIMIT]):
-        end_connection(pk, NOT_REDEEMED)
-    expired = Connection.objects.filter(status=ACTIVE, absolute_expires_at__lte=now)
-    for pk in list(expired.values_list("pk", flat=True)[:SWEEP_LIMIT]):
-        end_connection(pk, ABSOLUTE_EXPIRED)
-    idle = timedelta(seconds=_config()["REFRESH_TOKEN_IDLE_SECONDS"])
-    unused = Connection.objects.filter(status=ACTIVE, last_used_at__lte=now - idle)
-    for pk in list(unused.values_list("pk", flat=True)[:SWEEP_LIMIT]):
-        end_connection(pk, IDLE_EXPIRED)
-    purge_retained(now)
+    end_due(now, SWEEP_ENDS_PER_REQUEST)
+    purge_retained(now, batch=SWEEP_DELETES_PER_REQUEST)
     retry_pending_revocations(now)
     retry_notifications(now)
 
 
-def purge_retained(now=None) -> None:
+def end_due(now, budget: int) -> int:
+    """End at most *budget* connections that are due, oldest kind first
+    (pending past the code lifetime, then past the absolute end, then idle).
+    Returns how many were looked at (ended, or ended meanwhile)."""
+    from oauth2_provider.settings import oauth2_settings
+
+    code_window = timedelta(seconds=oauth2_settings.AUTHORIZATION_CODE_EXPIRE_SECONDS)
+    idle = timedelta(seconds=_config()["REFRESH_TOKEN_IDLE_SECONDS"])
+    due = (
+        (Connection.objects.filter(status=PENDING, consented_at__lte=now - code_window), NOT_REDEEMED),
+        (Connection.objects.filter(status=ACTIVE, absolute_expires_at__lte=now), ABSOLUTE_EXPIRED),
+        (Connection.objects.filter(status=ACTIVE, last_used_at__lte=now - idle), IDLE_EXPIRED),
+    )
+    seen = 0
+    for queryset, reason in due:
+        if seen >= budget:
+            break
+        for pk in list(queryset.order_by("pk").values_list("pk", flat=True)[: budget - seen]):
+            end_connection(pk, reason)
+            seen += 1
+    return seen
+
+
+def drain(now=None) -> int:
+    """``manage.py oauth_server_sweep``: repeat the sweep's steps,
+    :data:`SWEEP_LIMIT` rows at a time, until nothing is due; then retry
+    what is pending once. Returns how many rows it ended or deleted."""
+    from .activity import forget_expired
+
+    now = now or timezone.now()
+    total = 0
+    while True:
+        done = end_due(now, SWEEP_LIMIT) + purge_retained(now) + purge_mints(now, retry=False)
+        total += done
+        if not done:
+            break
+    total += forget_expired(now)
+    retry_pending_revocations(now)
+    retry_notifications(now)
+    return total
+
+
+def purge_retained(now=None, *, batch: int | None = None) -> int:
     """THE retention owner, one period (:func:`retention`): delete ended
     connections whose end is older than it (their mints and activity go
     with them) and activity rows opened before it, and forget consumed
     access-record ids past the accept window. Deletes only rows already
-    ended: never a way to end a connection. Bounded per call; locks the
-    connections before their cascade is collected and skips activity rows
-    the consumer holds."""
+    ended: never a way to end a connection. At most *batch* rows of each
+    kind per call (:data:`SWEEP_LIMIT` by default); returns how many went.
+    Locks the connections before their cascade is collected and skips
+    activity rows the consumer holds."""
     from .activity import forget_consumed
     from .models import ConnectionActivity
 
     now = now or timezone.now()
+    batch = batch or SWEEP_LIMIT
     cutoff = now - retention()
     with transaction.atomic(using=_db()):
         old = list(
             Connection.objects.select_for_update()
             .filter(status=ENDED, ended_at__lte=cutoff)
             .order_by("pk")
-            .values_list("pk", flat=True)[:SWEEP_LIMIT]
+            .values_list("pk", flat=True)[:batch]
         )
         if old:
             Connection.objects.filter(pk__in=old, status=ENDED).delete()
@@ -834,21 +874,23 @@ def purge_retained(now=None) -> None:
         stale = list(
             ConnectionActivity.objects.select_for_update(skip_locked=True)
             .filter(bucket__lt=cutoff)
-            .values_list("pk", flat=True)[:SWEEP_LIMIT]
+            .values_list("pk", flat=True)[:batch]
         )
         if stale:
             ConnectionActivity.objects.filter(pk__in=stale).delete()
-    forget_consumed(now)
+    return len(old) + len(stale) + forget_consumed(now, batch=batch)
 
 
-def purge_mints(now=None) -> None:
+def purge_mints(now=None, *, retry: bool = True) -> int:
     now = now or timezone.now()
-    retry_pending_revocations(now)
+    if retry:
+        retry_pending_revocations(now)
     stale = list(
         DelegatedMint.objects.filter(expires_at__lte=now - MINT_RETENTION).values_list("pk", flat=True)[:SWEEP_LIMIT]
     )
     if stale:
         DelegatedMint.objects.filter(pk__in=stale).delete()
+    return len(stale)
 
 
 # ---------------------------------------------------------------- events

@@ -1697,3 +1697,67 @@ def test_read_only_only_when_every_granted_scope_is_read_only(server, browser, a
     assert marker not in both.content.decode()
     assert marker in only_read.content.decode()
 
+
+# ---------------------------------------------------------------- sweep budget
+
+
+def _due_connections(user, n, *, status="pending"):
+    """*n* connections the sweep must end: pending past the code lifetime,
+    or active past their absolute end."""
+    from stapel_auth.oauth_server.models import Connection
+
+    long_ago = timezone.now() - timedelta(days=2)
+    Connection.objects.bulk_create(
+        [
+            Connection(
+                user=user,
+                client_id="sweep-client",
+                redirect_uri="https://client.example.com/cb",
+                status=status,
+                consented_at=long_ago,
+                activated_at=long_ago if status == "active" else None,
+                last_used_at=timezone.now() if status == "active" else None,
+                absolute_expires_at=long_ago + timedelta(hours=1),
+            )
+            for _ in range(n)
+        ]
+    )
+
+
+def test_one_consent_page_ends_only_a_few_connections(server, user):
+    """The sweep a consent page runs ends at most SWEEP_ENDS_PER_REQUEST
+    connections (pending and active ones share it): a backlog never lands
+    on one user's request."""
+    from stapel_auth.oauth_server import connections
+    from stapel_auth.oauth_server.models import Connection
+
+    assert 1 <= connections.SWEEP_ENDS_PER_REQUEST <= 5
+    _due_connections(user, 8)
+    _due_connections(user, 8, status="active")
+    connections.sweep()
+    assert Connection.objects.filter(status="ended").count() == connections.SWEEP_ENDS_PER_REQUEST
+
+
+def test_the_sweep_command_drains_the_backlog(server, user, monkeypatch):
+    from django.core.management import call_command
+
+    from stapel_auth.oauth_server import connections
+    from stapel_auth.oauth_server.models import Connection
+
+    monkeypatch.setattr(connections, "SWEEP_LIMIT", 3)
+    _due_connections(user, 7)
+    _due_connections(user, 7, status="active")
+    call_command("oauth_server_sweep")
+    assert set(Connection.objects.values_list("status", flat=True)) == {"ended"}
+    assert sorted(set(Connection.objects.values_list("end_reason", flat=True))) == ["absolute_expired", "not_redeemed"]
+    Connection.objects.update(ended_at=timezone.now() - timedelta(days=400))
+    call_command("oauth_server_sweep")
+    assert not Connection.objects.exists()
+
+
+def test_the_sweep_command_refuses_with_the_server_off(settings):
+    from django.core.management import CommandError, call_command
+
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, "AUTH_OAUTH_SERVER": False}
+    with pytest.raises(CommandError):
+        call_command("oauth_server_sweep")

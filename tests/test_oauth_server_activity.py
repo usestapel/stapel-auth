@@ -656,9 +656,9 @@ def test_the_sweep_runs_the_purge(record, user, monkeypatch):
     from stapel_auth.oauth_server import connections
 
     calls = []
-    monkeypatch.setattr(connections, "purge_retained", lambda now=None: calls.append(now))
+    monkeypatch.setattr(connections, "purge_retained", lambda now=None, batch=None: calls.append(batch) or 0)
     connections.sweep()
-    assert len(calls) == 1
+    assert calls == [connections.SWEEP_DELETES_PER_REQUEST]
 
 
 # ---------------------------------------------------------------- volume

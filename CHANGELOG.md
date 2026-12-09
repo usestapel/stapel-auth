@@ -434,6 +434,9 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
 - The new-connection notification retry takes the connections attempted
   longest ago first (`notice_attempted_at`, migration `0008`): requests that
   keep failing no longer hold all ten slots of every sweep.
+- The sweep a consent page runs is small (at most 5 connections ended, 25
+  rows of each kind deleted); `manage.py oauth_server_sweep` drains a
+  backlog step after step until nothing is due.
 
 ## [0.55.0] — 2026-12-07
 
