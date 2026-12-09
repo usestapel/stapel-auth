@@ -697,9 +697,11 @@ def test_serving_verdict_is_cached_until_settings_change(settings, monkeypatch):
 
 
 @needs_dot
-def test_gate_off_host_using_dot_itself_gets_no_finding(settings):
+def test_gate_off_host_using_dot_itself_gets_no_finding(settings, db):
     """A host that runs django-oauth-toolkit for its own purposes and never
-    turns this server on: no check of this package says anything about it."""
+    turns this server on: no check of this package says anything about it.
+    (``db``: Django's model checks ask the backend whether it supports JSON
+    fields, which on SQLite opens a connection.)"""
     from django.core import checks
 
     settings.STAPEL_AUTH = {**(getattr(settings, "STAPEL_AUTH", None) or {}), "AUTH_OAUTH_SERVER": False}
