@@ -7,7 +7,8 @@ Minor. One additive migration of the `stapel_auth` app (`0031`, label
 data rewrite; it applies whether or not the authorization server is on. The `oauth-server` extra brings
 django-oauth-toolkit's migrations (app `oauth2_provider`) and one of its own:
 `stapel_auth.oauth_server` (label `stapel_auth_oauth_server`, `0001`
-to `0005`, seven new tables, all additive), installed only by hosts that turn the server on.
+to `0008`, seven new tables, then nullable or defaulted columns and a
+choices change, all additive), installed only by hosts that turn the server on.
 Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0; delegated tokens since 0.100.0; 0.55.0's surface gating). Inert unless
 `AUTH_OAUTH_SERVER` is on.
 
