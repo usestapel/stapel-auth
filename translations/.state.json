@@ -340,10 +340,6 @@
       "hash": "6401f8f4d83cb35c",
       "origin": "seed:stapel-builtin"
     },
-    "error.503.connection_end_failed": {
-      "hash": "d2c2c29d887c46f4",
-      "origin": "llm"
-    },
     "error.503.verification_unavailable": {
       "hash": "d85679ea648d2ae1",
       "origin": "imported"
@@ -693,10 +689,6 @@
     "error.500.send_failed": {
       "hash": "6401f8f4d83cb35c",
       "origin": "seed:stapel-builtin"
-    },
-    "error.503.connection_end_failed": {
-      "hash": "d2c2c29d887c46f4",
-      "origin": "llm"
     },
     "error.503.verification_unavailable": {
       "hash": "d85679ea648d2ae1",

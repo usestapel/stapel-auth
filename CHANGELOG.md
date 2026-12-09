@@ -17,8 +17,8 @@ Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface g
   `urllib3>=2.8.0`, also in `all`; DOT is pinned exactly because private DOT
   names are overridden)
   and gate `AUTH_OAUTH_SERVER` (off). `get_oauth_server_urls()` mounts
-  `authorize/`, `token/`, `revoke_token/`, `introspect/` and
-  `/.well-known/oauth-authorization-server` in the `oauth2_provider`
+  `authorize/`, `token/`, `revoke_token/`, `introspect/`, `token_exchange/`
+  and `/.well-known/oauth-authorization-server` in the `oauth2_provider`
   namespace; nothing imports django-oauth-toolkit while the gate is off.
 - `STAPEL_AUTH["OAUTH_SERVER"]` (issuer, resources, CIMD host allowlist,
   scopes, lifetimes, principal policy) and
@@ -270,9 +270,6 @@ Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface g
   user's row lock and is refused when it is missing, revoked or expired;
   the session-side triggers take the same lock before listing, so an answer
   racing sign out everywhere never leaves a live connection.
-- A delegated-jti blacklist write that fails raises
-  (`connections.BlacklistWriteFailed`) and rolls the end back; the caller
-  retries.
 - A metadata-document client that is no longer admitted (host off the
   allowlist, CIMD off) introspects inactive and cannot exchange; a
   `PRINCIPAL_POLICY` that raises refuses. Neither revokes anything.
@@ -297,9 +294,9 @@ Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface g
   `AUTH_OAUTH_SERVER` (`get_oauth_connections_urls()`, part of
   `stapel_auth.urls`): off, not mounted and not in the schema. Disconnect goes
   through `end_connection` only (`user_revoked`, the user as actor), is
-  idempotent (204 again), answers 404 for any id the caller does not hold and
-  503 `error.503.connection_end_failed` when the revocation store refuses a
-  minted token (nothing ended).
+  idempotent (204 again) and answers 404 for any id the caller does not hold.
+  Every answer is `Cache-Control: no-store`; without the server's apps the
+  block is not mounted.
 - Only a first-party session may call: a delegated token or an access token
   this server issued gets 403 `error.403.first_party_session_required`.
 - Schema components `ConnectedApplication`, `ConnectedApplicationList`,
@@ -307,6 +304,18 @@ Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface g
   `AUTH_OAUTH_SERVER` on; `python -m stapel_auth._codegen --off <AXIS>`
   emits a deployment without an axis (the test asserts the difference is
   exactly the two paths and four components).
+
+### Added — ending a connection never depends on the revocation store (same unreleased slice)
+
+- `end_connection` always commits the end (connection ended, token family
+  and access token revoked). A delegated `jti` the revocation store refuses
+  is recorded (`PendingRevocation`, migration `0004`), logged once per end
+  as an ERROR with counts and retried by the sweeps and the user's own
+  traffic until written or expired (at most 300 s). A minted token can
+  outlive the end by its remaining lifetime, and only while the store is
+  down. Sign out everywhere, password change and reset and the disconnect
+  never fail because of the store. The list item carries
+  `revocation_pending`.
 
 ### Added — the new-connection notification (same unreleased slice)
 
@@ -316,15 +325,20 @@ Requires stapel-core 0.101.0 (delegated tokens since 0.100.0; 0.55.0's surface g
   (idempotency key the connection id, the consent's language, the
   application's name and host, scopes with descriptions, read-only flag,
   time, approving address, `manage_url`; no token material). At most 10 per
-  user per 24 hours, the rest counted and logged. A failing request never
-  fails the token response.
+  user per 24 hours, the rest counted, logged and marked on the connection
+  (`notice_suppressed_at`). At most one per connection; a refused or failed
+  request is asked again by the sweep within 24 hours; none for a connection
+  no longer active. A failing request never fails the token response.
+- `client_name` loses URL scheme markers and template syntax, and the dots
+  of host-looking words become U+2024, in every place it is shown.
 - `stapel_auth.E031`: the type is not a type name, or is set without
   `CONNECTIONS_URL`.
 
 ### Changed — `CONNECTIONS_URL` must be on the issuer's origin
 
 - `E030` now also refuses an absolute URL whose scheme, host or port is not
-  the `ISSUER`'s, or that carries userinfo (the rule of `LOGIN_URL`, `E025`).
+  the `ISSUER`'s, or that carries any userinfo, empty included (the rule of
+  `LOGIN_URL`, `E025`); a malformed URL is reported, not raised.
 
 ## [0.55.0] — 2026-12-07
 

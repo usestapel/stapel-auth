@@ -240,28 +240,59 @@ def test_delete_other_users_404(server, browser, app, other, settings):
     assert refresh(Client(), app, tokens["refresh_token"]).status_code == 200
 
 
-def test_failed_revocation_is_503_and_ends_nothing(server, browser, app, user, settings, monkeypatch):
-    from stapel_auth.oauth_server import connections
+@pytest.fixture
+def store_refusing(monkeypatch):
+    """stapel-core's revocation store answers reads but refuses writes (a
+    full or read-only store). ``store_refusing.recover()`` brings it back."""
+    from stapel_core.core.token_blacklist import TokenBlacklist
+
+    real = TokenBlacklist.blacklist_token
+
+    class Store:
+        def recover(self):
+            monkeypatch.setattr(TokenBlacklist, "blacklist_token", real)
+
+    monkeypatch.setattr(TokenBlacklist, "blacklist_token", lambda self, jti, ttl: False)
+    return Store()
+
+
+def test_store_refusing_writes_still_ends_the_connection(server, browser, app, user, settings, store_refusing):
+    """The database end always commits: refresh, introspection and the
+    exchange die at once. The minted token the store did not take is
+    recorded, reported on the list item and written when the store recovers."""
+    from stapel_auth.oauth_server.connections import retry_pending_revocations
 
     tokens = full_flow(browser, app)
     minted = _mint(tokens)
     row = _connection(user=user)
-    original = connections.blacklist_mints
-
-    def store_down(rows):
-        raise connections.BlacklistWriteFailed("store down")
-
-    monkeypatch.setattr(connections, "blacklist_mints", store_down)
     response = browser.delete(_detail(row.pk))
-    assert response.status_code == 503
-    assert "error.503.connection_end_failed" in response.content.decode()
+    assert response.status_code == 204, response.content
     row.refresh_from_db()
-    assert row.status == "active"
-    assert resource_service_status(minted, settings) == 200
+    assert row.status == "ended" and row.end_reason == "user_revoked"
+    assert refresh(Client(), app, tokens["refresh_token"]).status_code == 400
+    item = browser.get(LIST, {"include": "ended"}).json()["connections"][0]
+    assert item["status"] == "ended" and item["revocation_pending"] is True
+    assert resource_service_status(minted, settings) == 200  # the bounded window, store still down
 
-    monkeypatch.setattr(connections, "blacklist_mints", original)
-    assert browser.delete(_detail(row.pk)).status_code == 204
+    store_refusing.recover()
+    assert retry_pending_revocations() == 0
     assert resource_service_status(minted, settings) == 401
+    assert browser.get(LIST, {"include": "ended"}).json()["connections"][0]["revocation_pending"] is False
+
+
+def test_the_list_retries_pending_revocations(server, browser, app, user, settings, store_refusing):
+    tokens = full_flow(browser, app)
+    minted = _mint(tokens)
+    assert browser.delete(_detail(_connection(user=user).pk)).status_code == 204
+    store_refusing.recover()
+    item = browser.get(LIST, {"include": "ended"}).json()["connections"][0]
+    assert item["revocation_pending"] is False
+    assert resource_service_status(minted, settings) == 401
+
+
+def test_active_items_carry_no_pending_revocation(server, browser, app, user):
+    full_flow(browser, app)
+    assert browser.get(LIST).json()["connections"][0]["revocation_pending"] is False
 
 
 # ---------------------------------------------------------------- who may call
@@ -410,3 +441,102 @@ def test_gate_off_not_mounted():
     module.urlpatterns = []
     with pytest.raises(Resolver404):
         resolve(LIST, urlconf=module)
+
+
+# ---------------------------------------------------------------- header spelling
+
+
+SPELLINGS = {
+    "Bearer": "Bearer {}",
+    "bearer": "bearer {}",
+    "BEARER": "BEARER {}",
+    "two-spaces": "Bearer  {}",
+    "tab": "Bearer\t{}",
+    "trailing-space": "Bearer {} ",
+}
+
+
+@pytest.fixture
+def middleware_host(server, monkeypatch):
+    """A host that authenticates this server's tokens in a middleware
+    (django-oauth-toolkit's OAuth2TokenMiddleware and backend), with a DRF
+    authenticator that trusts the user the middleware set."""
+    from oauth2_provider.models import AccessToken
+    from rest_framework.authentication import SessionAuthentication
+    from stapel_core.django.jwt.authentication import JWTCookieAuthentication
+
+    from stapel_auth.oauth_server.api import ConnectionViewSet
+
+    monkeypatch.setattr(ConnectionViewSet, "authentication_classes", [JWTCookieAuthentication, SessionAuthentication])
+    monkeypatch.setattr(AccessToken, "allows_audience", lambda self, uri: True)
+    server.MIDDLEWARE = [*server.MIDDLEWARE, "oauth2_provider.middleware.OAuth2TokenMiddleware"]
+    server.AUTHENTICATION_BACKENDS = [*server.AUTHENTICATION_BACKENDS, "oauth2_provider.backends.OAuth2Backend"]
+    return server
+
+
+@pytest.mark.parametrize("spelling", list(SPELLINGS), ids=list(SPELLINGS))
+def test_every_header_spelling_of_this_servers_token_is_refused(middleware_host, browser, app, user, spelling):
+    tokens = full_flow(browser, app)
+    header = SPELLINGS[spelling].format(tokens["access_token"])
+    response = Client(HTTP_AUTHORIZATION=header).get(LIST)
+    assert response.status_code == 403, (spelling, response.status_code)
+
+
+@pytest.mark.parametrize("spelling", list(SPELLINGS), ids=list(SPELLINGS))
+def test_the_recogniser_reads_the_header_as_the_validators_do(server, browser, app, user, spelling):
+    from rest_framework.request import Request
+    from rest_framework.test import APIRequestFactory
+
+    from stapel_auth.oauth_server.api import issued_by_this_server
+
+    tokens = full_flow(browser, app)
+    header = SPELLINGS[spelling].format(tokens["access_token"])
+    assert issued_by_this_server(Request(APIRequestFactory().get(LIST, HTTP_AUTHORIZATION=header)))
+    refresh_header = SPELLINGS[spelling].format(tokens["refresh_token"])
+    assert not issued_by_this_server(Request(APIRequestFactory().get(LIST, HTTP_AUTHORIZATION=refresh_header)))
+    other_scheme = header.replace(header.split(None, 1)[0], "Basic", 1)
+    assert not issued_by_this_server(Request(APIRequestFactory().get(LIST, HTTP_AUTHORIZATION=other_scheme)))
+
+
+# ---------------------------------------------------------------- serving and caching
+
+
+def test_axis_on_without_the_app_is_a_clean_404_and_not_mounted(server, browser, monkeypatch):
+    from django.apps import apps
+    from django.test import override_settings
+
+    from stapel_auth import urls_v1
+
+    real = apps.is_installed
+    monkeypatch.setattr(apps, "is_installed", lambda label: False if label == "stapel_auth.oauth_server" else real(label))
+    for client in (Client(), browser):
+        for method in ("get", "post", "delete"):
+            response = getattr(client, method)(LIST)
+            assert response.status_code == 404, (method, response.status_code, response.content[:200])
+    with override_settings(STAPEL_AUTH={"AUTH_OAUTH_SERVER": True}):
+        assert urls_v1.get_oauth_connections_urls() == []
+
+
+def test_no_store_on_every_answer(server, browser, app, user, store_refusing):
+    from django.contrib.auth import get_user_model
+
+    guest = get_user_model().objects.create_user(
+        username="guest-cache", password="x" * 16, is_anonymous=True, auth_type="anonymous"
+    )
+    tokens = full_flow(browser, app)
+    _mint(tokens)
+    row = _connection(user=user)
+    answers = {
+        "200": browser.get(LIST),
+        "400": browser.get(LIST, {"include": "x"}),
+        "401 list": Client().get(LIST),
+        "401 delete": Client().delete(_detail(row.pk)),
+        "403": _browser(guest).get(LIST),
+        "404": browser.delete(_detail(uuid.uuid4())),
+        "405": browser.post(LIST),
+        "204": browser.delete(_detail(row.pk)),
+        "204 again": browser.delete(_detail(row.pk)),
+    }
+    assert {label: r.get("Cache-Control") for label, r in answers.items()} == {
+        label: "no-store" for label in answers
+    }

@@ -35,8 +35,9 @@ one transaction it locks the row, marks it ended, clears the approving
 address and user agent, revokes its token family and its access token, and
 emits ``user.connection_ended`` (only for a connection that was active)
 and blacklists every unexpired delegated ``jti`` minted for it in
-stapel-core's revocation store (before the commit: a rollback can only
-over-revoke).
+stapel-core's revocation store. The end never depends on the store: a
+``jti`` it refuses is recorded (``PendingRevocation``) in the same commit
+and retried (:func:`retry_pending_revocations`) until written or expired.
 
 **Lock order: the connection row first, then the token family.** Every
 path that holds both takes them in that order (:func:`end_connection`, the
@@ -228,8 +229,12 @@ def _notify_created(pk) -> bool:
         return False
     now = timezone.now()
     with transaction.atomic(using=_db()):
-        row = Connection.objects.select_related("user").filter(pk=pk, activated_at__isnull=False).first()
-        if row is None or row.notified_at is not None:
+        row = (
+            Connection.objects.select_related("user")
+            .filter(pk=pk, status=ACTIVE, activated_at__isnull=False)
+            .first()
+        )
+        if row is None or row.notified_at is not None or row.notice_suppressed_at is not None:
             return False
         # Serialises the count and the claim per user: two activations at
         # once cannot both see room under the cap.
@@ -247,8 +252,14 @@ def _notify_created(pk) -> bool:
                 "reached %d in 24 h (%d suppressed in this window)",
                 pk, row.user_id, NOTIFICATIONS_PER_DAY, suppressed,
             )
+            Connection.objects.filter(pk=pk, notified_at__isnull=True).update(notice_suppressed_at=now)
             return False
-        if not Connection.objects.filter(pk=pk, notified_at__isnull=True).update(notified_at=now):
+        # Conditional: one claim per connection, and none for a connection
+        # that ended meanwhile (a code redeemed twice at once).
+        claimed = Connection.objects.filter(
+            pk=pk, status=ACTIVE, notified_at__isnull=True, notice_suppressed_at__isnull=True
+        ).update(notified_at=now)
+        if not claimed:
             return False
     sent = False
     try:
@@ -265,6 +276,27 @@ def _notify_created(pk) -> bool:
         if not sent:
             Connection.objects.filter(pk=pk, notified_at=now).update(notified_at=None)
     return bool(sent)
+
+
+#: Notifications re-requested per sweep, at most.
+NOTIFICATION_RETRY_LIMIT = 10
+
+
+def retry_notifications(now=None) -> int:
+    """Request again the notification of active connections activated in
+    the last 24 hours that have none (a refused or failed request), unless
+    the cap suppressed it. The idempotency key makes a repeat safe. Called
+    by :func:`sweep`; returns how many were requested."""
+    if not _config()["CONNECTION_NOTIFICATION_TYPE"]:
+        return 0
+    now = now or timezone.now()
+    due = Connection.objects.filter(
+        status=ACTIVE,
+        activated_at__gt=now - NOTIFICATION_WINDOW,
+        notified_at__isnull=True,
+        notice_suppressed_at__isnull=True,
+    ).order_by("activated_at")
+    return sum(notify_created(pk) for pk in list(due.values_list("pk", flat=True)[:NOTIFICATION_RETRY_LIMIT]))
 
 
 def notification_variables(connection: Connection, config: dict) -> dict:
@@ -380,11 +412,13 @@ def disconnect(user, connection_id) -> bool:
     """The user ends their own connection *connection_id* (``user_revoked``,
     the user as actor). False when the user holds no connection with that
     id (another user's included); True otherwise, also for one already
-    ended. :class:`BlacklistWriteFailed` propagates: nothing is ended then."""
+    ended. Never fails because of the revocation store: what it refused is
+    pending (:func:`retry_pending_revocations`)."""
     pk = Connection.objects.filter(pk=connection_id, user=user).values_list("pk", flat=True).first()
     if pk is None:
         return False
     end_connection(pk, USER_REVOKED, actor=user)
+    retry_pending_revocations(user_id=user.pk)
     return True
 
 
@@ -435,8 +469,9 @@ def end_connection(connection, reason: str, actor=None) -> bool:
     it ended, clear the approving address and user agent, revoke its
     refresh-token family (rotated descendants included) and its access
     token, emit ``user.connection_ended`` when it had been active, and
-    blacklist every unexpired delegated ``jti`` minted for it.
-    *actor* (a user, an id, or None for the system) rides on the event.
+    blacklist every unexpired delegated ``jti`` minted for it; the ones the
+    revocation store refuses are recorded as pending, never a reason not to
+    end. *actor* (a user, an id, or None for the system) rides on the event.
     """
     if reason not in END_REASONS:
         raise ValueError(f"unknown connection end reason {reason!r}")
@@ -462,15 +497,18 @@ def end_connection(connection, reason: str, actor=None) -> bool:
         )
         if was_active:
             _emit_ended(row, actor)
-        # Inside the transaction, not after it: the row lock makes the list
-        # complete (an exchange inserts its mint under the same lock). A
-        # failed write raises and rolls the whole end back (the connection
-        # stays active, the caller retries); jtis written before it stay
-        # blacklisted, which can only over-revoke.
-        blacklist_mints(minted)
+        # Inside the transaction: the row lock makes the list complete (an
+        # exchange inserts its mint under the same lock), and what the store
+        # refused is recorded in the same commit as the end. The end never
+        # depends on the store.
+        refused = blacklist_mints(minted)
+        if refused:
+            record_pending(row.pk, refused, now)
     if isinstance(connection, Connection):
         for field in ("status", "ended_at", "end_reason", "code_checksum", "approved_ip", "approved_user_agent"):
             setattr(connection, field, getattr(row, field))
+    if refused:
+        _report_refused(row.pk, len(refused), len(minted))
     log.info("oauth_server: connection %s ended (%s)", row.pk, reason)
     return True
 
@@ -487,33 +525,103 @@ def _revoke_credentials(row: Connection) -> None:
             access_token.revoke()
 
 
-class BlacklistWriteFailed(RuntimeError):
-    """stapel-core's revocation store did not take a delegated ``jti``. The
-    connection's end is rolled back and the caller sees this: retry it."""
-
-
-def blacklist_mints(minted) -> None:
+def blacklist_mints(minted, now=None) -> list:
     """Put every ``(jti, expires_at)`` into stapel-core's revocation store
     for the rest of its lifetime: every service that admits delegated tokens
-    refuses them from then on. A write the store refuses (or raises on)
-    raises :class:`BlacklistWriteFailed`: ending a connection while a token
-    it minted stays admitted is never reported as success."""
+    refuses them from then on. Returns the ``(jti, expires_at)`` the store
+    did not take (refused or raised); never raises."""
     if not minted:
-        return
-    from stapel_core.core.token_blacklist import TokenBlacklist
+        return []
+    now = now or timezone.now()
+    try:
+        from stapel_core.core.token_blacklist import TokenBlacklist
 
-    blacklist = TokenBlacklist()
-    now = timezone.now()
+        blacklist = TokenBlacklist()
+    except Exception:
+        log.debug("oauth_server: the revocation store is unavailable", exc_info=True)
+        return [(jti, expires_at) for jti, expires_at in minted if expires_at > now]
+    refused = []
     for jti, expires_at in minted:
         ttl = expires_at - now
         if ttl.total_seconds() <= 0:
             continue
         try:
             written = blacklist.blacklist_token(jti, ttl + timedelta(seconds=1))
-        except Exception as error:
-            raise BlacklistWriteFailed(f"delegated token {jti} could not be blacklisted") from error
+        except Exception:
+            log.debug("oauth_server: the revocation store raised on a write", exc_info=True)
+            written = False
         if not written:
-            raise BlacklistWriteFailed(f"delegated token {jti} could not be blacklisted")
+            refused.append((jti, expires_at))
+    return refused
+
+
+def record_pending(connection_pk, refused, now) -> None:
+    """Record the ``(jti, expires_at)`` the store refused for the connection
+    *connection_pk* (inside the end's transaction)."""
+    from .models import PendingRevocation
+
+    PendingRevocation.objects.bulk_create(
+        [
+            PendingRevocation(jti=jti, expires_at=expires_at, connection_id=connection_pk, recorded_at=now)
+            for jti, expires_at in refused
+        ],
+        ignore_conflicts=True,
+    )
+
+
+def _report_refused(connection_pk, refused: int, minted: int) -> None:
+    """One ERROR per end, with counts and no jti, and a counter."""
+    log.error(
+        "oauth_server: connection %s ended, but %d of %d delegated tokens were not blacklisted "
+        "(the revocation store refused): recorded, retried until written or expired (at most %d s)",
+        connection_pk, refused, minted, MINTED_LIFETIME_CEILING,
+    )
+    try:
+        from stapel_auth.counters import bump
+
+        bump("stapel_auth:oauth_server:blacklist_refused", 24 * 3600)
+    except Exception:
+        log.debug("oauth_server: the counter could not be bumped", exc_info=True)
+
+
+#: A delegated token never lives longer (core clamps the exchange's lifetime).
+MINTED_LIFETIME_CEILING = 300
+
+
+def retry_pending_revocations(now=None, *, user_id=None) -> int:
+    """Write the pending revocations again (every one, or the user's): the
+    ones the store takes, and the ones whose token has expired, are deleted.
+    Returns how many are still pending (bounded per call; never raises for
+    the store)."""
+    from .models import PendingRevocation
+
+    now = now or timezone.now()
+    moot = list(PendingRevocation.objects.filter(expires_at__lte=now).values_list("pk", flat=True)[:SWEEP_LIMIT])
+    if moot:
+        PendingRevocation.objects.filter(pk__in=moot).delete()
+    queryset = PendingRevocation.objects.filter(expires_at__gt=now)
+    if user_id is not None:
+        queryset = queryset.filter(connection__user_id=user_id)
+    rows = list(queryset.values_list("pk", "jti", "expires_at")[:SWEEP_LIMIT])
+    if not rows:
+        return 0
+    refused = {jti for jti, _ in blacklist_mints([(jti, expires_at) for _, jti, expires_at in rows], now)}
+    written = [pk for pk, jti, _ in rows if jti not in refused]
+    if written:
+        PendingRevocation.objects.filter(pk__in=written).delete()
+    return len(refused)
+
+
+def pending_revocation_ids(connection_pks, now=None) -> set:
+    """The connections among *connection_pks* with a revocation still pending."""
+    from .models import PendingRevocation
+
+    now = now or timezone.now()
+    return set(
+        PendingRevocation.objects.filter(connection_id__in=list(connection_pks), expires_at__gt=now).values_list(
+            "connection_id", flat=True
+        )
+    )
 
 
 def end_family(token_family, reason: str) -> None:
@@ -579,6 +687,7 @@ def end_for_user(user_id, reason: str, *, approved_sid=None, actor=None) -> int:
         lock_user(user_id)
         for pk in list(queryset.values_list("pk", flat=True)):
             ended += end_connection(pk, reason, actor)
+    retry_pending_revocations(user_id=user_id)
     return ended
 
 
@@ -615,10 +724,13 @@ def sweep(now=None) -> None:
     old_pks = list(old.values_list("pk", flat=True)[:SWEEP_LIMIT])
     if old_pks:
         Connection.objects.filter(pk__in=old_pks).delete()
+    retry_pending_revocations(now)
+    retry_notifications(now)
 
 
 def purge_mints(now=None) -> None:
     now = now or timezone.now()
+    retry_pending_revocations(now)
     stale = list(
         DelegatedMint.objects.filter(expires_at__lte=now - MINT_RETENTION).values_list("pk", flat=True)[:SWEEP_LIMIT]
     )

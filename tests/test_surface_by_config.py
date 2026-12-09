@@ -10,6 +10,7 @@ it; the suite's own mount (tests/conftest_urls.py) runs with the whole surface
 on, so these tests are the ones that read the closed-by-default behaviour.
 """
 import importlib
+import importlib.util
 import types
 
 import pytest
@@ -104,7 +105,13 @@ def test_a_deployment_that_configured_nothing_mounts_only_what_needs_nothing():
     ("AUTH_ADMIN_API", "admin-users/"),
     ("AUTH_TOKEN_INTROSPECTION", "oauth2/introspect/"),
     ("AUTH_OPENID_DISCOVERY", ".well-known/jwks.json"),
-    ("AUTH_OAUTH_SERVER", "connections/"),
+    pytest.param(
+        "AUTH_OAUTH_SERVER", "connections/",
+        marks=pytest.mark.skipif(
+            importlib.util.find_spec("oauth2_provider") is None,
+            reason="the connections block mounts only with the server's apps installed",
+        ),
+    ),
 ])
 def test_one_flag_opens_exactly_its_own_door(flag, route):
     urlconf = _urlconf_under({flag: True})
@@ -144,3 +151,16 @@ def test_the_registry_describes_the_full_surface_whatever_is_mounted():
         names = set(urls_v1.GATE_REGISTRY)
     assert {"anonymous", "sso", "service_keys", "admin_api", "introspect", "openid",
             "capabilities", "sessions"} <= names
+
+
+def test_the_connections_block_needs_the_servers_apps():
+    """AUTH_OAUTH_SERVER on without the server's apps (stapel_auth.E009):
+    the connections block is not mounted, as the server itself is not."""
+    from unittest.mock import patch
+
+    from django.apps import apps
+
+    real = apps.is_installed
+    with patch.object(apps, "is_installed", lambda label: False if label == "stapel_auth.oauth_server" else real(label)):
+        urlconf = _urlconf_under({"AUTH_OAUTH_SERVER": True})
+    assert not _resolves(urlconf, "connections/")

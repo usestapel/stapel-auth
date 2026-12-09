@@ -408,7 +408,12 @@ def get_oauth_connections_urls(enabled=None):
     AUTH_OAUTH_SERVER with the server itself (off: not mounted, not in the
     schema). Part of this module's ``v1/`` set; DRF views importing neither
     django-oauth-toolkit nor the server's models until a request arrives."""
-    return _gated('oauth_server_connections', enabled, ('AUTH_OAUTH_SERVER',), oauth_connections_patterns())
+    from .oauth_server.api import server_installed
+
+    # The server factory's rule: without the server's apps nothing is
+    # mounted (stapel_auth.E009 names it).
+    patterns = oauth_connections_patterns() if server_installed() else []
+    return _gated('oauth_server_connections', enabled, ('AUTH_OAUTH_SERVER',), patterns)
 
 def get_sso_urls(enabled=None):
     """Enterprise SSO: SAML SP + OIDC RP + org admin CRUD."""

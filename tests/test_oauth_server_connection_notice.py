@@ -215,3 +215,110 @@ def test_notification_type_needs_a_connections_url():
     assert not notification_problems({**CONFIG, "CONNECTION_NOTIFICATION_TYPE": NOTICE, "CONNECTIONS_URL": "/x"})
     assert notification_problems({**CONFIG, "CONNECTION_NOTIFICATION_TYPE": "", "CONNECTIONS_URL": "/x"})
     assert not notification_problems(dict(CONFIG))
+
+
+def test_a_lost_notice_is_requested_again_by_the_sweep(notifying, browser, app, user, monkeypatch, django_capture_on_commit_callbacks):
+    """One refused request; the next sweep (any consent page) asks again
+    for an active connection activated within 24 h. The dedup key makes a
+    repeat safe."""
+    from stapel_auth.oauth_server import connections
+
+    monkeypatch.setattr("stapel_core.notifications.request_notification", lambda **kwargs: False)
+    with django_capture_on_commit_callbacks(execute=True):
+        full_flow(browser, app)
+    assert _connection(user).notified_at is None
+    calls = []
+    monkeypatch.setattr("stapel_core.notifications.request_notification", lambda **kwargs: calls.append(kwargs) or True)
+    connections.sweep()
+    assert len(calls) == 1 and calls[0]["dedup_key"] == f"oauth_connection:{_connection(user).pk}"
+    assert _connection(user).notified_at is not None
+    connections.sweep()
+    assert len(calls) == 1
+
+
+def test_the_sweep_does_not_retry_old_ended_or_suppressed_connections(notifying, browser, app, user, monkeypatch, django_capture_on_commit_callbacks):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from stapel_auth.oauth_server import connections
+
+    monkeypatch.setattr(connections, "NOTIFICATIONS_PER_DAY", 1)
+    monkeypatch.setattr("stapel_core.notifications.request_notification", lambda **kwargs: True)
+    with django_capture_on_commit_callbacks(execute=True):
+        for _ in range(4):
+            full_flow(browser, app)
+    rows = list(connections.Connection.objects.filter(user=user).order_by("activated_at"))
+    suppressed = [row for row in rows if row.notice_suppressed_at is not None]
+    assert len(suppressed) == 3  # F5: recorded on the connection
+    connections.Connection.objects.filter(pk=rows[1].pk).update(notice_suppressed_at=None, activated_at=timezone.now() - timedelta(hours=25))
+    connections.Connection.objects.filter(pk=rows[2].pk).update(notice_suppressed_at=None)
+    connections.end_connection(rows[2].pk, "user_revoked")
+    calls = []
+    monkeypatch.setattr(connections, "NOTIFICATIONS_PER_DAY", 100)
+    monkeypatch.setattr("stapel_core.notifications.request_notification", lambda **kwargs: calls.append(kwargs) or True)
+    connections.sweep()
+    assert calls == []
+
+
+def test_no_notice_for_a_connection_ended_before_the_hook(notifying, browser, app, user, sent, django_capture_on_commit_callbacks):
+    from stapel_auth.oauth_server.connections import end_connection
+
+    with django_capture_on_commit_callbacks(execute=False) as callbacks:
+        full_flow(browser, app)
+    end_connection(_connection(user).pk, "token_replay")
+    for callback in callbacks:
+        callback()
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[::1/app",
+        "https://[auth.example.com]/app",
+        "https://auth.example.com／evil.example.net/",
+        "https://auth.example.com＠evil.example.net/",
+        "https://@auth.example.com/app",
+        "https://:@auth.example.com/app",
+    ],
+)
+def test_e030_reports_malformed_and_empty_userinfo(url):
+    from stapel_auth.oauth_server.config import connections_url_problems
+    from stapel_auth.tests.oauth_server_support import CONFIG
+
+    problems = connections_url_problems({**CONFIG, "CONNECTIONS_URL": url})
+    assert problems and "CONNECTIONS_URL" in problems[0]
+
+
+LEGITIMATE = ["Claude", "ChatGPT", "Microsoft Copilot", "Notion AI 2.0", "100% local", "Яндекс Алиса", "通义千问", "Le Chat (Mistral)"]
+HOSTILE = [
+    "Your bank https://evil.example.net/login",
+    "Visit www.evil.example.net now",
+    "evil.example.net/reset?x=1",
+    "[click](https://evil.example.net)",
+    "Заявка: перейдите на evil.example.net",
+    "{{ manage_url }}",
+    "{% include 'x' %}",
+    "%(manage_url)s and {manage_url}",
+]
+
+
+@pytest.mark.parametrize("name", LEGITIMATE)
+def test_display_name_keeps_real_names(name):
+    from stapel_auth.oauth_server.consent import display_name
+
+    assert display_name(name) == name
+
+
+@pytest.mark.parametrize("name", HOSTILE)
+def test_display_name_breaks_links_and_template_syntax(name):
+    import re
+
+    from stapel_auth.oauth_server.consent import display_name
+
+    shown = display_name(name)
+    assert "://" not in shown
+    assert not re.search(r"[^\W_]\.[^\W\d_]{2,}", shown), shown  # no host-looking dotted word
+    assert not re.search(r"[{}]|%[(\w{]", shown), shown
+    assert shown  # still something to show

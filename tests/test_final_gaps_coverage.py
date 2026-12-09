@@ -144,6 +144,12 @@ class UrlFactoryGateTests(TestCase):
                     with self.assertRaises(ImproperlyConfigured):
                         getattr(auth_urls, name)(enabled=True)
                     continue
+                if name == "get_oauth_connections_urls":
+                    # The server factory's rule: nothing without the server's apps.
+                    from stapel_auth.oauth_server.api import server_installed
+
+                    self.assertEqual(bool(getattr(auth_urls, name)(enabled=True)), server_installed())
+                    continue
                 self.assertTrue(getattr(auth_urls, name)(enabled=True))
 
 

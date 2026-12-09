@@ -85,6 +85,14 @@ _VERIFIED_WORD = re.compile(
     re.IGNORECASE,
 )
 _EMPTY_BRACKETS = re.compile(r"[(\[{]\s*[)\]}]")
+#: A URL scheme marker ("https://"): dropped with its scheme.
+_SCHEME = re.compile(r"[^\W_][\w+.-]*://|://")
+#: A dot between a letter or digit and two or more letters: a host or a
+#: "www." prefix. Replaced by U+2024 ONE DOT LEADER, which reads the same
+#: and which no mail client turns into a link. Version numbers ("2.0") stay.
+_LINK_DOT = re.compile(r"(?<=[^\W_])\.(?=[^\W\d_]{2,})")
+#: Template syntax: braces, and "%" opening a placeholder ("%(x)s", "%s", "{%").
+_TEMPLATE = re.compile(r"[{}]|%(?=[\w(])")
 
 CATALOG_DOMAIN = "oauth_consent"
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -269,7 +277,7 @@ def duration(seconds: int, texts: Texts) -> str:
 # ---------------------------------------------------------------- display
 
 
-def display_name(raw, limit: int = NAME_LIMIT) -> str:
+def display_name(raw, limit: int = NAME_LIMIT, *, links: bool = False) -> str:
     """A client's self-declared name, safe to show as text.
 
     NFKC-normalised; every control, format (bidi overrides, zero-width
@@ -278,7 +286,12 @@ def display_name(raw, limit: int = NAME_LIMIT) -> str:
     "verified" stem of a shipped language (:data:`VERIFIED_STEMS`) removed,
     with the brackets it leaves empty; every kind of whitespace collapsed to
     one space; at most two combining marks in a row; cut to *limit*
-    characters. HTML escaping is the template's job, not this function's.
+    characters. Unless *links* (the account's own label): a URL scheme
+    marker removed, the dot of a host-looking word ("www.", "example.net")
+    replaced by U+2024, and template syntax removed (braces, a "%" opening a
+    placeholder). HTML escaping is the template's job, not this function's;
+    a host template must still escape every variable and never render the
+    name as a link.
     """
     if not isinstance(raw, str):
         return ""
@@ -301,7 +314,10 @@ def display_name(raw, limit: int = NAME_LIMIT) -> str:
         else:
             marks = 0
         kept.append(char)
-    cleaned = _EMPTY_BRACKETS.sub(" ", _VERIFIED_WORD.sub(" ", "".join(kept)))
+    cleaned = "".join(kept)
+    if not links:
+        cleaned = _LINK_DOT.sub("\u2024", _TEMPLATE.sub("", _SCHEME.sub(" ", cleaned)))
+    cleaned = _EMPTY_BRACKETS.sub(" ", _VERIFIED_WORD.sub(" ", cleaned))
     cleaned = re.sub(r" {2,}", " ", cleaned).strip()
     if len(cleaned) > limit:
         cleaned = cleaned[: limit - 1].rstrip() + "\u2026"
@@ -342,12 +358,12 @@ def account_label(user) -> str:
 
     email = getattr(user, "email", "") or ""
     if isinstance(email, str) and "@" in email:
-        return display_name(mask_email(email), limit=128)
+        return display_name(mask_email(email), limit=128, links=True)
     phone = getattr(user, "phone", "") or ""
     if isinstance(phone, str) and phone:
-        return display_name(mask_phone(phone), limit=128)
+        return display_name(mask_phone(phone), limit=128, links=True)
     full = user.get_full_name() if hasattr(user, "get_full_name") else ""
-    return display_name(full or user.get_username(), limit=128)
+    return display_name(full or user.get_username(), limit=128, links=True)
 
 
 # ---------------------------------------------------------------- transactions

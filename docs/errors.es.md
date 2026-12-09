@@ -1,6 +1,6 @@
 # Errors — Español
 
-`149` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
+`148` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
 
 | Código | Estado | Parámetros | Acción | Texto |
 |---|---|---|---|---|
@@ -149,7 +149,6 @@
 | `error.429.too_many_requests` | 429 | — | `wait_and_retry` | Demasiadas solicitudes. Inténtalo de nuevo más tarde. |
 | `error.500.internal` | 500 | — | `contact_support` | Algo salió mal |
 | `error.500.send_failed` | 500 | — | `retry` | No se pudo enviar el código de verificación |
-| `error.503.connection_end_failed` | 503 | — | `wait_and_retry` | No se ha podido desconectar la aplicación en este momento; sigue teniendo acceso. Inténtalo de nuevo en un momento. |
 | `error.503.gdpr.closure_unavailable` | 503 | — | `retry` | El cierre de la cuenta no está disponible temporalmente. Inténtalo de nuevo más tarde. |
 | `error.503.mandate_unavailable` | 503 | — | `retry` | No se puede verificar el mandato del espacio de trabajo |
 | `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | Ahora mismo no podemos comprobar tu inicio de sesión. Inténtalo de nuevo en un momento. |

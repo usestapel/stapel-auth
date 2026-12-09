@@ -11,11 +11,17 @@ disconnect and the other side released together by a barrier:
 - disconnect vs code exchange (the activation): 204; the code exchange is
   refused, or the tokens it issued are dead;
 - disconnect vs disconnect: both 204, one end, one event.
-No 500, no deadlock, never a 204 that left something alive.
+No 500, no deadlock, never a 204 that left something alive in the database.
+
+And the revocation store refusing writes (fully or half-way): the end still
+commits (refresh, introspection, exchange dead), the jtis it refused are
+recorded and written by the retry once it recovers, nothing stays pending
+past expiry; sign out everywhere with the store down ends every connection.
 """
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -56,6 +62,83 @@ pytestmark = [requires_postgres, pytest.mark.django_db(transaction=True)]
 @pytest.fixture
 def owner(user, server):
     return _browser(user)
+
+
+def test_the_suite_honoured_the_database_url():
+    """This module cannot go green by quietly running on SQLite."""
+    assert os.environ.get("STAPEL_TEST_DATABASE_URL")
+    assert connection.vendor == "postgresql"
+
+
+def _store(monkeypatch, answers):
+    from stapel_core.core.token_blacklist import TokenBlacklist
+
+    real = TokenBlacklist.blacklist_token
+    queue = list(answers)
+
+    def write(self, jti, ttl):
+        answer = queue.pop(0) if queue else False
+        return real(self, jti, ttl) if answer else False
+
+    monkeypatch.setattr(TokenBlacklist, "blacklist_token", write)
+    return lambda: monkeypatch.setattr(TokenBlacklist, "blacklist_token", real)
+
+
+def _pending_count():
+    from stapel_auth.oauth_server.models import PendingRevocation
+
+    return PendingRevocation.objects.count()
+
+
+@pytest.mark.parametrize("answers", [[], [True]], ids=["store-down", "half-way"])
+def test_disconnect_with_the_store_refusing_writes(server, owner, settings, monkeypatch, answers):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from stapel_auth.tests.test_oauth_server_connections import _introspect
+    from stapel_auth.oauth_server.connections import retry_pending_revocations
+
+    app = make_application()
+    tokens = full_flow(owner, app)
+    first, second = _exchange(tokens["access_token"]).json()["access_token"], _exchange(tokens["access_token"]).json()["access_token"]
+    target = _connection_of(tokens["refresh_token"])
+    recover = _store(monkeypatch, answers)
+    assert owner.delete(_detail(target.pk)).status_code == 204
+    target.refresh_from_db()
+    assert target.status == "ended"
+    assert refresh(Client(), app, tokens["refresh_token"]).status_code == 400
+    assert _introspect(tokens["access_token"]) == {"active": False}
+    assert _exchange(tokens["access_token"]).status_code == 400
+    assert _pending_count() == 2 - len(answers)
+    assert retry_pending_revocations() == 2 - len(answers)  # still down
+    recover()
+    assert retry_pending_revocations() == 0 and _pending_count() == 0
+    assert [resource_service_status(first, settings), resource_service_status(second, settings)] == [401, 401]
+    # Store down again: nothing stays pending past the tokens' expiry.
+    _store(monkeypatch, [])
+    later = full_flow(owner, app)
+    _exchange(later["access_token"])
+    assert owner.delete(_detail(_connection_of(later["refresh_token"]).pk)).status_code == 204
+    assert _pending_count() == 1
+    assert retry_pending_revocations(now=timezone.now() + timedelta(seconds=301)) == 0
+    assert _pending_count() == 0
+
+
+def test_sign_out_everywhere_with_the_store_down_ends_every_connection(server, owner, user, monkeypatch):
+    from stapel_auth.oauth_server.models import Connection
+    from stapel_auth.sessions.services import SessionService
+
+    app = make_application()
+    used = full_flow(owner, app)
+    _exchange(used["access_token"])
+    idle = full_flow(owner, app)
+    _store(monkeypatch, [])
+    SessionService.revoke_all(user)
+    assert set(Connection.objects.filter(user=user).values_list("status", flat=True)) == {"ended"}
+    for tokens in (used, idle):
+        assert refresh(Client(), app, tokens["refresh_token"]).status_code == 400
+    assert _pending_count() == 1
 
 
 def test_disconnect_racing_refresh(server, owner):

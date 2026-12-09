@@ -659,49 +659,118 @@ def _mint(tokens):
     return response.json()["access_token"]
 
 
-def test_failed_blacklist_write_rolls_the_end_back(server, browser, app, user, settings, monkeypatch):
-    """The revocation store refuses the delegated jti while the connection
-    ends: the end raises and is rolled back (still active, nothing
-    revoked); a retry with a working store ends it, and core's real
-    admission then refuses the delegated token."""
-    from stapel_core.core import token_blacklist
+def _store_writes(monkeypatch, answers):
+    """Make the revocation store answer each write from *answers* (True:
+    the real write, False: refused, an exception: raised); afterwards real."""
+    from stapel_core.core.token_blacklist import TokenBlacklist
 
-    from stapel_auth.oauth_server.connections import BlacklistWriteFailed
-    from stapel_auth.sessions.services import SessionService
+    real = TokenBlacklist.blacklist_token
+    queue = list(answers)
+
+    def write(self, jti, ttl):
+        answer = queue.pop(0) if queue else True
+        if isinstance(answer, BaseException):
+            raise answer
+        return real(self, jti, ttl) if answer else False
+
+    monkeypatch.setattr(TokenBlacklist, "blacklist_token", write)
+    return lambda: monkeypatch.setattr(TokenBlacklist, "blacklist_token", real)
+
+
+def _pending():
+    from stapel_auth.oauth_server.models import PendingRevocation
+
+    return sorted(PendingRevocation.objects.values_list("jti", flat=True))
+
+
+def _jti(token):
+    from stapel_core.django.jwt.provider import jwt_provider
+
+    return jwt_provider.handler.decode_token(token, verify=False)["jti"]
+
+
+@pytest.mark.parametrize("failure", [False, ConnectionError("store unreachable")], ids=["refused", "raises"])
+def test_a_store_refusing_writes_never_keeps_a_connection_alive(server, browser, app, user, settings, monkeypatch, caplog, failure):
+    """The end commits whatever the store does: refresh, introspection and
+    the exchange die at once; the jti the store did not take is recorded as
+    pending (an ERROR is logged with counts, no jti)."""
+    from stapel_auth.oauth_server.connections import end_connection
 
     tokens = _connect(browser, app)
     minted = _mint(tokens)
-    real = token_blacklist.revocation_cache
+    recover = _store_writes(monkeypatch, [failure])
+    assert end_connection(_only_connection(), "user_revoked") is True
+    assert _only_connection().status == "ended"
+    _assert_db_side_dead(tokens, app)
+    assert _pending() == [_jti(minted)]
+    errors = [r for r in caplog.records if r.levelname == "ERROR" and "not blacklisted" in r.getMessage()]
+    assert len(errors) == 1 and _jti(minted) not in errors[0].getMessage()
+    recover()
 
-    class Down:
-        def set(self, *args, **kwargs):
-            raise ConnectionError("revocation store unreachable")
 
-        def __getattr__(self, name):
-            return getattr(real(), name)
+def test_a_store_failing_half_way_records_only_what_it_refused(server, browser, app, user, settings, monkeypatch):
+    from stapel_auth.oauth_server.connections import end_connection, retry_pending_revocations
 
-    from stapel_auth.oauth_server import connections
+    tokens = _connect(browser, app)
+    first, second = _mint(tokens), _mint(tokens)
+    recover = _store_writes(monkeypatch, [True, False])
+    end_connection(_only_connection(), "user_revoked")
+    statuses = sorted([resource_service_status(first, settings), resource_service_status(second, settings)])
+    assert statuses == [200, 401]
+    assert len(_pending()) == 1
+    recover()
+    assert retry_pending_revocations() == 0
+    assert _pending() == []
+    assert [resource_service_status(first, settings), resource_service_status(second, settings)] == [401, 401]
 
-    original = connections.blacklist_mints
 
-    def store_down(rows):
-        monkeypatch.setattr(token_blacklist, "revocation_cache", lambda: Down())
-        try:
-            return original(rows)
-        finally:
-            monkeypatch.setattr(token_blacklist, "revocation_cache", real)
+def test_a_pending_revocation_is_cleared_once_the_token_expired(server, browser, app, user, monkeypatch):
+    from datetime import timedelta
 
-    monkeypatch.setattr(connections, "blacklist_mints", store_down)
-    with pytest.raises(BlacklistWriteFailed):
-        SessionService.revoke_all(user)
-    assert _only_connection().status == "active"
-    assert resource_service_status(minted, settings) == 200
-    assert refresh(Client(), app, tokens["refresh_token"]).status_code == 200
+    from django.utils import timezone
 
-    monkeypatch.setattr(connections, "blacklist_mints", original)
+    from stapel_auth.oauth_server.connections import end_connection, retry_pending_revocations
+
+    tokens = _connect(browser, app)
+    _mint(tokens)
+    _store_writes(monkeypatch, [False, False, False])
+    end_connection(_only_connection(), "user_revoked")
+    assert retry_pending_revocations() == 1  # the store still refuses: kept
+    assert len(_pending()) == 1
+    assert retry_pending_revocations(now=timezone.now() + timedelta(seconds=301)) == 0
+    assert _pending() == []
+
+
+def test_sign_out_everywhere_with_the_store_refusing_writes_ends_everything(server, browser, app, user, settings, monkeypatch):
+    """revoke_all (sign out everywhere, a password change or reset) never
+    raises because of the store: every connection ends in the database."""
+    from stapel_auth.oauth_server.models import Connection
+    from stapel_auth.sessions.services import SessionService
+
+    used = _connect(browser, app)
+    minted = _mint(used)
+    idle = _connect(browser, app)
+    _store_writes(monkeypatch, [False] * 5)
     SessionService.revoke_all(user)
-    assert _only_connection().end_reason == "revoke_all"
-    assert resource_service_status(minted, settings) == 401
+    assert set(Connection.objects.filter(user=user).values_list("status", flat=True)) == {"ended"}
+    _assert_db_side_dead(used, app)
+    _assert_db_side_dead(idle, app)
+    assert _pending() == [_jti(minted)]
+
+
+def test_erasure_keeps_the_pending_revocation(server, browser, app, user, monkeypatch):
+    """The connection rows go with the user; the pending jti stays to be retried."""
+    tokens = _connect(browser, app)
+    minted = _mint(tokens)
+    _store_writes(monkeypatch, [False] * 3)
+    user.delete()
+    assert _pending() == [_jti(minted)]
+
+
+def _assert_db_side_dead(tokens, app):
+    assert refresh(Client(), app, tokens["refresh_token"]).status_code == 400
+    assert _introspect(tokens["access_token"]) == {"active": False}
+    assert _exchange(tokens["access_token"]).status_code == 400
 
 
 def test_end_blacklists_minted_jti(server, browser, app, settings):

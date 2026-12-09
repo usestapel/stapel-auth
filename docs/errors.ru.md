@@ -1,6 +1,6 @@
 # Errors — Русский
 
-`149` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
+`148` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
 
 | Код | Статус | Параметры | Действие | Текст |
 |---|---|---|---|---|
@@ -149,7 +149,6 @@
 | `error.429.too_many_requests` | 429 | — | `wait_and_retry` | Слишком много запросов. Пожалуйста, повторите попытку позже. |
 | `error.500.internal` | 500 | — | `contact_support` | Что-то пошло не так |
 | `error.500.send_failed` | 500 | — | `retry` | Не удалось отправить код подтверждения |
-| `error.503.connection_end_failed` | 503 | — | `wait_and_retry` | Сейчас не удалось отключить приложение; у него по-прежнему есть доступ. Повторите попытку через минуту. |
 | `error.503.gdpr.closure_unavailable` | 503 | — | `retry` | Закрытие учётной записи временно недоступно. Повторите попытку позже. |
 | `error.503.mandate_unavailable` | 503 | — | `retry` | Не удалось проверить доступ к рабочему пространству |
 | `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | Сейчас мы не можем проверить ваш вход. Пожалуйста, попробуйте через минуту. |

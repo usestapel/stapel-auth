@@ -90,9 +90,5 @@
   "error.423.account_locked": {
     "hash": "3a0f64a9dea72d27",
     "text": "Cuenta bloqueada temporalmente por demasiados intentos fallidos. Inténtalo de nuevo en {retry_after_display} ({retry_after} s, unos {retry_after_minutes} min)."
-  },
-  "error.503.connection_end_failed": {
-    "hash": "d2c2c29d887c46f4",
-    "text": "No se ha podido desconectar la aplicación en este momento; sigue teniendo acceso. Inténtalo de nuevo en un momento."
   }
 }

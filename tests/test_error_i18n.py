@@ -130,9 +130,6 @@ _MACHINE_RU = {
     "error.403.first_party_session_required":
         "Подключёнными приложениями можно управлять только из своего сеанса "
         "входа, а не из подключённого приложения.",
-    "error.503.connection_end_failed":
-        "Сейчас не удалось отключить приложение; у него по-прежнему есть доступ. "
-        "Повторите попытку через минуту.",
 }
 
 _MACHINE_ES = {
@@ -206,9 +203,6 @@ _MACHINE_ES = {
     "error.403.first_party_session_required":
         "Las aplicaciones conectadas solo se pueden gestionar desde tu propia "
         "sesión iniciada, no desde una aplicación conectada.",
-    "error.503.connection_end_failed":
-        "No se ha podido desconectar la aplicación en este momento; sigue "
-        "teniendo acceso. Inténtalo de nuevo en un momento.",
 }
 
 #: language -> machine-translation table, consulted for the keys the

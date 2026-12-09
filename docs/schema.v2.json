@@ -404,7 +404,7 @@
     "/auth/api/v1/connections/{connection_id}/": {
       "delete": {
         "operationId": "auth_api_v1_connections_destroy",
-        "description": "Ends the connection at once: its refresh token, access tokens and every delegated token minted for it stop working. 204 also when it had already ended; 404 for an id the user does not hold. 503 when a minted token could not be revoked (nothing ended; retry).\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser, FirstPartyPrincipalOnly`",
+        "description": "Ends the connection at once: its refresh token, access tokens and every delegated token minted for it stop working. 204 also when it had already ended; 404 for an id the user does not hold. A delegated token the revocation store could not take yet may work for the rest of its lifetime (at most 300 s); the list says revocation_pending.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser, FirstPartyPrincipalOnly`",
         "summary": "Disconnect an application",
         "parameters": [
           {
@@ -456,19 +456,6 @@
             "description": "",
             "x-stapel-errors": [
               "error.404.not_found"
-            ]
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StapelError"
-                }
-              }
-            },
-            "description": "",
-            "x-stapel-errors": [
-              "error.503.connection_end_failed"
             ]
           }
         }
@@ -11992,6 +11979,11 @@
             "type": "string",
             "description": "Why it ended (user_revoked, revoke_all, session_compromised, account_deactivated, token_replay, client_revoked, absolute_expired, idle_expired, principal_refused); empty while active",
             "example": ""
+          },
+          "revocation_pending": {
+            "type": "boolean",
+            "description": "Ended, but a delegated token minted for it could not yet be revoked everywhere (the revocation store refused); retried until written or expired, at most 300 seconds",
+            "example": false
           }
         },
         "required": [

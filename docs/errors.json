@@ -1224,14 +1224,6 @@
     "owner": "stapel_auth"
   },
   {
-    "code": "error.503.connection_end_failed",
-    "status": 503,
-    "params": [],
-    "remediation": "wait_and_retry",
-    "en": "The application could not be disconnected right now; it still has access. Please try again in a moment.",
-    "owner": "stapel_auth"
-  },
-  {
     "code": "error.503.gdpr.closure_unavailable",
     "status": 503,
     "params": [],

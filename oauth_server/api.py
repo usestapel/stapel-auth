@@ -15,8 +15,10 @@ cannot list or disconnect connections, its own included.
 Disconnect ends the connection through ``connections.end_connection`` only
 (reason ``user_revoked``, the user as actor): refresh, introspection and the
 token exchange refuse at once and every delegated token minted for it is
-blacklisted. When the revocation store refuses a write, nothing is ended and
-the answer is 503: never a 204 while a minted token stays admitted.
+blacklisted. The end never depends on the revocation store: a ``jti`` it
+refuses is recorded and retried (on this list, the next disconnect, the
+sweeps) until written or expired, and the list item says
+``revocation_pending`` meanwhile. Every answer is ``Cache-Control: no-store``.
 """
 from __future__ import annotations
 
@@ -24,7 +26,6 @@ import hashlib
 import uuid
 from datetime import timedelta
 
-from django.core.exceptions import ImproperlyConfigured
 from django.http import Http404
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import permissions, viewsets
@@ -35,7 +36,6 @@ from stapel_core.django.openapi import StapelErrorSerializer
 from stapel_auth.errors import (
     ERR_403_FIRST_PARTY_SESSION_REQUIRED,
     ERR_404_NOT_FOUND,
-    ERR_503_CONNECTION_END_FAILED,
 )
 from stapel_auth.permissions import DenyEnrollOnly
 from stapel_auth.utils import SerializerSeamsMixin
@@ -50,16 +50,19 @@ def issued_by_this_server(request) -> bool:
     authorization server issued: DRF's ``request.auth`` is one of
     django-oauth-toolkit's tokens (a host listed its authentication class),
     or the bearer value is one by checksum (a host authenticates it in a
-    middleware)."""
+    middleware). The header is read as oauthlib reads it (any whitespace
+    run after a case-insensitive scheme), so no spelling a DOT middleware
+    accepts escapes it."""
     from oauth2_provider.models import get_access_token_model
 
     AccessToken = get_access_token_model()
     if isinstance(getattr(request, "auth", None), AccessToken):
         return True
-    header = request.META.get("HTTP_AUTHORIZATION", "")
-    scheme, _, value = header.partition(" ")
-    value = value.strip()
-    if scheme.lower() != "bearer" or not value or len(value) > 4096:
+    parts = request.META.get("HTTP_AUTHORIZATION", "").split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return False
+    value = parts[1].strip()
+    if not value or len(value) > 4096:
         return False
     checksum = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
     return AccessToken.objects.filter(token_checksum=checksum).exists()
@@ -78,28 +81,28 @@ class FirstPartyPrincipalOnly(permissions.BasePermission):
         return True
 
 
-def _served() -> None:
-    """Defence in depth behind the URL gate: 404 while ``AUTH_OAUTH_SERVER``
-    is off (a host mounted the block by hand), a loud error when it is on
-    without the server's app."""
+def server_installed() -> bool:
+    """Whether the server's apps are installed (stapel_auth.E009 otherwise)."""
     from django.apps import apps
 
+    return apps.is_installed(APP_LABEL) and apps.is_installed("oauth2_provider")
+
+
+def _served() -> None:
+    """Defence in depth behind the URL gate: 404 while ``AUTH_OAUTH_SERVER``
+    is off or the server's apps are not installed (a host mounted the block
+    by hand; E009 names the second)."""
     from stapel_auth.conf import auth_settings
 
-    if not auth_settings.AUTH_OAUTH_SERVER:
+    if not auth_settings.AUTH_OAUTH_SERVER or not server_installed():
         raise Http404
-    if not apps.is_installed(APP_LABEL) or not apps.is_installed("oauth2_provider"):
-        raise ImproperlyConfigured(
-            "AUTH_OAUTH_SERVER is on but oauth2_provider / stapel_auth.oauth_server "
-            "is not in INSTALLED_APPS (stapel_auth.E009)."
-        )
 
 
 def _iso(value):
     return value.isoformat() if value is not None else None
 
 
-def _item(connection, texts, config):
+def _item(connection, texts, config, pending=frozenset()):
     from . import consent
     from .dto import ConnectedApplication, ConnectionResource, ConnectionScope
 
@@ -133,6 +136,7 @@ def _item(connection, texts, config):
         status=connection.status,
         ended_at=_iso(connection.ended_at),
         end_reason=connection.end_reason,
+        revocation_pending=connection.pk in pending,
     )
 
 
@@ -151,8 +155,16 @@ class ConnectionViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
     list_query_serializer_class = ConnectionListQuerySerializer
 
     def initial(self, request, *args, **kwargs):
+        # Negotiate first, so the refusal leaves as a rendered 404.
+        self.format_kwarg = self.get_format_suffix(**kwargs)
+        request.accepted_renderer, request.accepted_media_type = self.perform_content_negotiation(request)
         _served()
         super().initial(request, *args, **kwargs)
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "no-store"
+        return response
 
     @extend_schema(
         summary="List the applications connected to the account",
@@ -165,44 +177,42 @@ class ConnectionViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
     )
     def list_connections(self, request):
         from . import consent
-        from .connections import listing
+        from .connections import listing, pending_revocation_ids, retry_pending_revocations
         from .dto import ConnectedApplicationList
         from .validators import server_config
 
         query = self.get_list_query_serializer_class()(data=request.query_params)
         query.is_valid(raise_exception=True)
+        retry_pending_revocations(user_id=request.user.pk)
         rows, truncated = listing(request.user, include_ended=query.validated_data.get("include") == "ended")
+        pending = pending_revocation_ids(row.pk for row in rows if row.status == row.ENDED)
         texts = consent.texts_for(request)
         config = server_config()
         body = ConnectedApplicationList(
-            connections=[_item(row, texts, config) for row in rows],
+            connections=[_item(row, texts, config, pending) for row in rows],
             ended_truncated=truncated,
         )
-        response = StapelResponse(self.get_list_response_serializer_class()(body))
-        response["Cache-Control"] = "no-store"
-        return response
+        return StapelResponse(self.get_list_response_serializer_class()(body))
 
     @extend_schema(
         summary="Disconnect an application",
         description=(
             "Ends the connection at once: its refresh token, access tokens and every delegated "
             "token minted for it stop working. 204 also when it had already ended; 404 for an id "
-            "the user does not hold. 503 when a minted token could not be revoked (nothing ended; retry)."
+            "the user does not hold. A delegated token the revocation store could not take yet "
+            "may work for the rest of its lifetime (at most 300 s); the list says revocation_pending."
         ),
         request=None,
-        responses={204: None, 403: StapelErrorSerializer, 404: StapelErrorSerializer, 503: StapelErrorSerializer},
+        responses={204: None, 403: StapelErrorSerializer, 404: StapelErrorSerializer},
     )
     def disconnect(self, request, connection_id=None):
-        from .connections import BlacklistWriteFailed, disconnect
+        from .connections import disconnect
 
         try:
             pk = uuid.UUID(str(connection_id))
         except ValueError:
             return StapelErrorResponse(404, ERR_404_NOT_FOUND)
-        try:
-            found = disconnect(request.user, pk)
-        except BlacklistWriteFailed:
-            return StapelErrorResponse(503, ERR_503_CONNECTION_END_FAILED)
+        found = disconnect(request.user, pk)
         if not found:
             return StapelErrorResponse(404, ERR_404_NOT_FOUND)
         return StapelResponse(status=204)

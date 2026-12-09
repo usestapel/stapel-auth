@@ -60,6 +60,7 @@ class ConnectedApplication:
         status: active or ended. Example: active
         ended_at: When it ended; null while active. Example: null
         end_reason: Why it ended (user_revoked, revoke_all, session_compromised, account_deactivated, token_replay, client_revoked, absolute_expired, idle_expired, principal_refused); empty while active. Example: ""
+        revocation_pending: Ended, but a delegated token minted for it could not yet be revoked everywhere (the revocation store refused); retried until written or expired, at most 300 seconds. Example: false
     """
     id: str
     client_name: str
@@ -79,6 +80,7 @@ class ConnectedApplication:
     status: str = "active"
     ended_at: Optional[str] = None
     end_reason: str = ""
+    revocation_pending: bool = field(default=False, metadata={'example': False})
 
 
 @dataclass

@@ -507,21 +507,22 @@ def connections_url_problems(config: dict) -> list[str]:
         return []
     if not url or any(ord(char) < 0x21 or char == "\\" for char in url):
         return [f"CONNECTIONS_URL {url!r} is empty or holds a control character, a space or a backslash"]
-    parts = urlsplit(url)
-    if not parts.scheme and not parts.netloc:
-        if url.startswith("/") and not url.startswith("//"):
-            return []
-        return [f"CONNECTIONS_URL {url!r} is not an absolute path"]
-    issuer = urlsplit(resolved["ISSUER"] if isinstance(resolved["ISSUER"], str) else "")
     try:
+        parts = urlsplit(url)
+        if not parts.scheme and not parts.netloc:
+            if url.startswith("/") and not url.startswith("//"):
+                return []
+            return [f"CONNECTIONS_URL {url!r} is not an absolute path"]
+        issuer = urlsplit(resolved["ISSUER"] if isinstance(resolved["ISSUER"], str) else "")
         same = (parts.scheme, parts.hostname, parts.port or 443) == (
             issuer.scheme,
             issuer.hostname,
             issuer.port or 443,
         )
     except ValueError:
-        same = False
-    if parts.scheme == "https" and same and not parts.username and not parts.password:
+        return [f"CONNECTIONS_URL {url!r} is not a well-formed URL"]
+    # Any "@" in the authority, empty userinfo included.
+    if parts.scheme == "https" and same and "@" not in parts.netloc:
         return []
     return [f"CONNECTIONS_URL {url!r} is not an https URL on the ISSUER's origin"]
 

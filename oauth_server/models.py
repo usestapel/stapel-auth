@@ -120,6 +120,8 @@ class Connection(models.Model):
     end_reason = models.CharField(max_length=24, blank=True, default="")
     # Set by the new-connection notification once it is requested.
     notified_at = models.DateTimeField(null=True, blank=True)
+    # The per-user cap suppressed the notification: never requested later.
+    notice_suppressed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         verbose_name = "connection"
@@ -155,3 +157,24 @@ class DelegatedMint(models.Model):
         indexes = [
             models.Index(fields=["connection", "expires_at"], name="stapel_oas_mint_conn_exp"),
         ]
+
+
+class PendingRevocation(models.Model):
+    """A delegated ``jti`` the revocation store did not take when its
+    connection ended. The end itself is committed (refresh, introspection
+    and the exchange refuse at once); this row is retried until the store
+    takes it or the token has expired, and then deleted.
+
+    Not tied to the user: erasure removes the connection (``SET_NULL``) and
+    the entry stays until it is written or moot.
+    """
+
+    jti = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField(db_index=True)
+    connection = models.ForeignKey(
+        Connection, null=True, blank=True, on_delete=models.SET_NULL, related_name="pending_revocations"
+    )
+    recorded_at = models.DateTimeField()
+
+    class Meta:
+        verbose_name = "pending delegated-token revocation"

@@ -1,6 +1,6 @@
 # Errors — English
 
-`149` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
+`148` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
 
 | Code | Status | Params | Remediation | Text |
 |---|---|---|---|---|
@@ -149,7 +149,6 @@
 | `error.429.too_many_requests` | 429 | — | `wait_and_retry` | Too many requests. Please try again later. |
 | `error.500.internal` | 500 | — | `contact_support` | Something went wrong |
 | `error.500.send_failed` | 500 | — | `retry` | Failed to send verification code |
-| `error.503.connection_end_failed` | 503 | — | `wait_and_retry` | The application could not be disconnected right now; it still has access. Please try again in a moment. |
 | `error.503.gdpr.closure_unavailable` | 503 | — | `retry` | Account closure is temporarily unavailable. Please retry later. |
 | `error.503.mandate_unavailable` | 503 | — | `retry` | Cannot verify workspace mandate right now |
 | `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | We could not check your sign-in right now. Please try again in a moment. |
