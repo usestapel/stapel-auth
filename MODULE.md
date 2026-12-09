@@ -6,7 +6,7 @@ Agent-facing map of this module: what it provides, its fork-free extension point
 
 Full-featured authentication as a single pip-installable Django app (`stapel_auth`, app label `authentication`):
 
-- **Login/registration methods** (each gated by an `AUTH_*` flag): email/phone OTP, anonymous, password (+ optional TOTP step-up), OAuth2 (9 built-in providers), enterprise SSO (SAML SP + OIDC RP, per-org DB config), email link, QR login, passkeys (WebAuthn), TOTP. Each method's UI placement (`main`/`overflow`/`bottom`) is a sibling `AUTH_*_PLACEMENT` axis; `GET /capabilities/` emits both availability and placement/interaction/icon per method, plus OTP metadata (code length, ttl, resend cooldown) so a frontend never hardcodes these.
+- **Login/registration methods** (each gated by an `AUTH_*` flag): email/phone OTP, anonymous, password (+ optional TOTP step-up), OAuth2 (9 built-in providers), enterprise SSO (SAML SP + OIDC RP, per-org DB config), email link, QR login, passkeys (WebAuthn), TOTP. Each method's UI placement (`main`/`overflow`/`bottom`) is a sibling `AUTH_*_PLACEMENT` axis; `GET /capabilities/` emits both availability and placement/interaction/icon per method, plus OTP metadata (code length, ttl, resend cooldown) so a frontend never hardcodes these. Every configuration axis has exactly one key there (`tests/test_capabilities_axes.py` fails otherwise): sign-in and registration doors under `login`/`registration`, `registration.{password_deanonymizes,closed_behavior,attribution}`, `login.{grant,grant_existing_accounts,legacy_token}`, `mfa.totp`, `step_up.{oauth,password,otp}`, `methods[].placement`, `password.{management,reset}` (reset is on exactly while password sign-in or registration is), `admin.{api,service_api_keys}` and `openid.{discovery,introspection}`. Keys that report a mounted block read the same flag tuple that gates it. The answer is public and authenticates nobody: for a route it reveals only what an anonymous caller already learns from a 404 against a 401; the policy keys describe behaviour any client meets at the door.
 - **Sessions**: JWT (cookie + token pair), `UserSession` tracking, revoke one/all, suspicious-session detection and revocation, login notifications (new device / suspicious IP). Every access token minted for a session is recorded on it (`SessionAccessToken`, written only by `SessionService.record_access` — login, rotation, grace answer, `create_for_pair`, and stapel-core's mint-from-refresh through `register_access_observer`); revoking a session (one, all, reuse detection) blacklists its refresh jti and every recorded access token that has not expired (`revoke_session_tokens`), and `tests/test_access_token_recording.py` fails on a mint call site that is not on its roster. Both tokens of a session's pair carry its id as the `sid` claim (stapel-core `SESSION_CLAIM`): the id is generated before the mint (`sessions.services.new_session_id`) and passed to `create_tokens_for_user(user, session_id=...)` and `SessionService.create(..., session_id=...)`; rotation re-stamps it from the row (a pair from before the claim gains it on its first rotation) and core's mint-from-refresh copies it from the refresh token. Any service reads it with `stapel_core.django.jwt.claims.request_session_id(request)`; `current_session(request)` reads it first and falls back to the access-token ledger for older tokens. `tests/test_session_claim.py` fails on a `create_tokens_for_user` call that names no session and is not on its roster. Refresh rotation is a compare-and-swap under a row lock, with a short grace window for the one jti it just superseded (`REFRESH_ROTATION_GRACE_SECONDS`, below) so a browser racing its own refresh is not mistaken for a replay. OAuth account links (`/oauth/links/`): connect/disconnect additional provider accounts beyond the one a user registered/logged in with.
 - **Step-up verification factors** (`otp_email`, `otp_phone`, `totp`, `passkey`) registered into the `stapel_core.verification` factor registry, plus the challenge endpoints (`/verification/...`) and per-user preferences backing the `auth.verification.policy` comm function.
 - **Security surface**: audit log (`AuthAuditLog`), login attempt lockout, authenticator (email/phone/TOTP) change flows — instant and delayed with day-1/7/13 notifications. TOTP instant replace (`POST /totp/setup/` with `code`/`backup_code`, proof-gated once a device is active) and delayed removal (`/totp/change/delayed/{initiate,status,cancel}/`, for a lost device — requires a verified email or phone) share the exact same `AuthenticatorChangeRequest` model and Celery tasks as phone/email; every TOTP change (instant or delayed) notifies the verified contact (`mfa.services.notify_totp_change`).
@@ -70,7 +70,8 @@ Public package API (`stapel_auth/__init__.py`, lazy `__all__`): `auth_settings`,
 | `AUTH_PHONE_LOGIN` / `AUTH_EMAIL_LOGIN` / `AUTH_SSO_LOGIN` / `AUTH_QR_LOGIN` / `AUTH_PASSKEY_LOGIN` / `AUTH_MAGIC_LINK_LOGIN` | `True` | Login method gates |
 | `AUTH_OAUTH_LOGIN` | `True` | Gates both OAuth doors. The redirect flow (`/oauth/{provider}/authorize/` → `/callback/`) is safe by construction. **`POST /oauth/login/` — the token-body endpoint — is only safe once `OAUTH_ACCEPTED_AUDIENCES` pins which client IDs may vouch for an identity**; unpinned or unverifiable it refuses. See "The token-body OAuth endpoint" below |
 | `OAUTH_ACCEPTED_AUDIENCES` | `{}` | `{provider_id: [client_id, ...]}` — the OAuth client IDs a caller-supplied access token may have been issued to. A **list**, because one project legitimately has separate client IDs per platform (Google issues distinct Web / iOS / Android IDs). Unset for a provider = its own `client_id` from `OAUTH_PROVIDERS`. `no_env` — it is the trust anchor of the token-body endpoint |
-| `AUTH_PASSWORD_LOGIN` | `False` | Password login gate |
+| `AUTH_PASSWORD_LOGIN` | `False` | Password login gate. With `AUTH_PASSWORD_REGISTRATION` it also mounts `password/reset/*`: reset is part of password authentication and has no flag of its own. **`reset/{email,phone}/verify/` issue a session** to whoever proves the e-mail or phone (see "The password routes" below) |
+| `AUTH_PASSWORD_MANAGEMENT` | `True` | `GET password/methods/`, `password/change/`, `password/change/otp/{request,verify}/` — a signed-in account's own password, whatever method it signed in by. Every route needs a session |
 | `AUTH_OAUTH_SERVER` | `False` | This deployment as an OAuth 2.1 authorization server for third-party clients (extra `oauth-server`). See *OAuth authorization server* below |
 | `OAUTH_SERVER` | `{}` | That server's configuration (`oauth_server/config.py: CONFIG_DEFAULTS`). `no_env` |
 | `AUTH_LEGACY_TOKEN_LOGIN` | `False` | The deprecated `POST /token/` alias of `/password/login/`. Off: the route answers 403 (and is not mounted at all by `get_sessions_urls()`). When on it also requires `AUTH_PASSWORD_LOGIN`, and applies the same lockout and the same `PASSWORD_LOGIN_STEP_UP` challenge as the dedicated path |
@@ -85,6 +86,62 @@ Public package API (`stapel_auth/__init__.py`, lazy `__all__`): `auth_settings`,
 The `AUTH_*` gates also drive the URL factories in `urls.py`: `include('stapel_auth.urls')` mounts everything (per-request 403 gating), or compose your own URLconf from `get_*_urls()` factories so disabled features 404.
 
 The boolean gates above are this module's **config axes** (capability-config.md §1 in the stapel workspace root): machine-readable metadata over `STAPEL_AUTH`, published as the fourth contract artifact `docs/capabilities.json` (see below). Each factory declares its gating flags and contributed URL patterns in `urls.py: GATE_REGISTRY` via the `_gated()` helper — the declaration lives where the gating executes, so the artifact cannot drift from the code.
+
+### The password routes — four blocks
+
+| Route | Block | Axis | Default | Issues a session? |
+|---|---|---|---|---|
+| `password/login/` | `password` | `AUTH_PASSWORD_LOGIN` or `AUTH_PASSWORD_REGISTRATION` | off | yes |
+| `password/register/` | `password` | same | off | yes |
+| `password/methods/` | `password.manage` | `AUTH_PASSWORD_MANAGEMENT` | **on** | no (session required) |
+| `password/change/` | `password.manage` | same | on | no (session required; keeps the caller's own session) |
+| `password/change/otp/request/` | `password.manage` | same | on | no (session required) |
+| `password/change/otp/verify/` | `password.manage` | same | on | re-mints a pair for the caller who already holds a session (a guest is promoted); never without one |
+| `password/reset/{email,phone}/request/` | `password.reset` | `AUTH_PASSWORD_LOGIN` or `AUTH_PASSWORD_REGISTRATION` (as 0.55.0) | off | no |
+| `password/reset/{email,phone}/verify/` | `password.reset` | same | off | **yes**, public, on `SessionPath.PASSWORD_RESET` |
+| `password/forced-change/` | `password.forced_change` | none (always on) | on | yes, only for a valid first-login `challenge_token` |
+
+`password/forced-change/` is always on because every sign-in door — OTP,
+magic link, OAuth, SSO, QR, passkey, login grant, guest, not only the password
+ones — answers a flagged account with a `requires=password_change` challenge,
+and this route is its only resolver. Without a challenge token minted by one of
+those doors it refuses.
+
+### Session plumbing follows any sign-in door — `ANY_SIGN_IN_FLAGS`
+
+`me/`, `logout/` and `verify/` (block `account`) serve whoever holds a session,
+however it was issued. They are mounted while **any** sign-in door is on:
+`urls_v1.ANY_SIGN_IN_FLAGS`, the union of the door tuples (e-mail, phone,
+password, legacy `/token/`, OAuth, SSO, guest, QR, passkey, magic link, login
+grant). With no door on there is no session to read or end, and the block is
+not mounted. There is no axis of its own and so no key in `GET capabilities/`:
+a front end that sees any sign-in method there can count on `me/` and
+`logout/`. A host composing its own URLconf gets the block from
+`get_otp_urls()`, whichever doors it mounts.
+
+Always on, whatever the doors: `token/refresh/`, `sessions/*`, `jwt/status/`,
+`security/*`, `verification/*`, `password/forced-change/`, `capabilities/`,
+`site/`.
+
+Stays with its channel: `email/change/*` and `phone/change/*` (they prove and
+rewrite the e-mail or phone a channel signs in with, by that channel's
+one-time codes), `oauth/links/*` (provider accounts), `passkey/*` management,
+`totp/*`. A password-only deployment therefore has no route to change the
+account's e-mail address.
+
+**Adding a sign-in door:** put its flags in a door tuple and add the tuple to
+`ANY_SIGN_IN_FLAGS`. `tests/test_account_plumbing.py` walks the source for every
+view that mints a session (`_issue_session_tokens`, `create_tokens_for_user`)
+and fails when such a view sits in a block gated outside the tuple, unless the
+handler only completes a sign-in another door started (its `_CONTINUATIONS`,
+each with the reason). It also walks each door alone from sign-in to sign-out.
+
+**MFA enrolment needs a strong factor.** `mfa/enroll/exchange/` is mounted
+while `AUTH_TOTP` or `AUTH_PASSKEY_LOGIN` is on. With both off, an account
+flagged `mfa_enrollment_required` (`auth.provision_user` /
+`auth.apply_first_login_policies` with `mfa_enroll`) gets a
+`requires=mfa_enroll` challenge from every door and has no route to resolve
+it: it cannot sign in. Do not demand `mfa_enroll` from such a deployment.
 
 ### The token-body OAuth endpoint — `OAUTH_ACCEPTED_AUDIENCES`
 
@@ -585,6 +642,7 @@ Mechanics you have to respect when adding a path:
 | Concern | Rule |
 |---|---|
 | Labels | Add a `SessionPath` constant and pass `path=SessionPath.X`. An undeclared caller **fails closed** (always gated). |
+| Gates | A new door's flags join `urls_v1.ANY_SIGN_IN_FLAGS`, or its users get no `me/` and no `logout/` (see "Session plumbing follows any sign-in door"). |
 | JSON paths | Nothing to do. `SessionIssuanceDenied` subclasses `StapelServiceError`, so the stapel-core DRF handler renders it identically everywhere — no per-caller `try/except`. The next step arrives in `params` (`requires`, `challenge_token`, `expires_in`). |
 | Browser-redirect paths | Magic link, the OAuth callback, QR session-share and the SSO ACS answer a *navigation*: they catch `SessionIssuanceDenied` and redirect to `denial_redirect_url(...)` → `{FRONTEND_URL}/login?first_login=<requires>&challenge_token=<tok>&next=<n>` (or `?error=account_disabled` when there is no next step). A raw JSON error body in the address bar is not a recoverable flow. |
 | Minting around the gate | Don't. `tests/test_session_issuance_gate.py` walks the AST and fails on any `create_tokens_for_user` caller that is neither inside the minter nor on an explicit, reason-annotated bypass roster. The roster records a *declared* intention, not a verified one — it protects against an unnoticed bypass, not a wrong one. |

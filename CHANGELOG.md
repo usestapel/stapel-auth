@@ -439,6 +439,113 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   rows of each kind deleted); `manage.py oauth_server_sweep` drains a
   backlog step after step until nothing is due.
 
+## [0.55.2] — 2026-12-09
+
+Patch. No migration. Requires stapel-core 0.101.0.
+
+### Fixed — `me/`, `logout/` and `verify/` follow any sign-in door
+
+0.55.0 and 0.55.1 mounted them only while e-mail or phone sign-in (login or
+registration) was on. A deployment whose only door was a password, OAuth, SSO,
+a passkey, a magic link, QR, a guest session, a login grant or the legacy
+`/token/` issued sessions and then answered `GET me/` and `POST logout/` with
+404: account panels could not read the account, and sign-out could not end the
+session on the server.
+
+The block (renamed `account` in `GATE_REGISTRY`, was `otp`) is now gated by
+`urls_v1.ANY_SIGN_IN_FLAGS`, the union of every door's flag tuple: mounted while
+any door is on, and not mounted with none. No new axis, so no new
+`GET capabilities/` key: any sign-in method in that answer implies `me/` and
+`logout/`. `verify/` validates any access token this module issued and moves
+with them. The e-mail and phone change routes stay with their channels.
+
+With e-mail or phone sign-in on, the URL map, `docs/schema.json` and
+`docs/schema.v2.json` are what 0.55.1 served. With both off and any other door
+on, a deployment gains `me/`, `logout/`, `verify/` (and their schema
+operations); nothing is removed.
+
+`tests/test_account_plumbing.py` finds every view that mints a session in the
+source and fails when its block is gated by a flag outside
+`ANY_SIGN_IN_FLAGS`, and walks each door alone from sign-in to sign-out.
+MODULE.md documents the known dead end left in place: with `AUTH_TOTP` and
+`AUTH_PASSKEY_LOGIN` both off, an account flagged for MFA enrolment cannot sign
+in.
+
+`docs/capabilities.json` lists the three operations under every door axis,
+each with the other doors as co-gates. `llms.txt` budget raised to 10000
+tokens for those derived lines.
+
+## [0.55.1] — 2026-12-09
+
+Patch. No migration. Requires stapel-core 0.101.0.
+
+### Fixed — password management survives password login being off
+
+0.55.0 mounted all eleven password routes under one gate, `AUTH_PASSWORD_LOGIN`
+or `AUTH_PASSWORD_REGISTRATION`. A deployment that signs users in by OTP or
+OAuth and keeps password login closed lost `password/methods/`,
+`password/change/` and `password/change/otp/*` (404, absent from the schema):
+an account that had a password could no longer change it. 0.54.1 mounted them
+whatever the flags.
+
+`password/forced-change/` went with them. Every sign-in door answers an
+account flagged `password_change_required` with a challenge whose only
+resolver is that route, so on 0.55.0 a flagged user arriving by OTP or magic
+link with password login off hit a 404 — the dead end the first-login gate
+exists to prevent. It is now always on (it refuses without a valid challenge
+token).
+
+The password routes are four blocks (`password`, `password.manage`,
+`password.reset`, `password.forced_change`; table in MODULE.md). With password
+login or registration on, the URL map is what 0.55.0 served, and
+`docs/schema.json` differs only by the new fields of the
+`GET capabilities/` answer (below). With both off, a deployment now serves `password/methods/`,
+`password/change/`, `password/change/otp/{request,verify}/` and
+`password/forced-change/`. Every one of the manage routes needs a session.
+
+`password/reset/*` keeps its 0.55.0 behaviour exactly: it is part of password
+authentication, mounted only while password sign-in or password registration
+is on, with no flag of its own. Reset verify issues a session to whoever
+proves the e-mail or phone, so it is never mounted without a password door.
+The block is sensitive: forcing it open with `get_password_urls(enabled=True)`
+while both are off is the boot error `stapel_core.surface.E001`.
+
+### Added — `AUTH_PASSWORD_MANAGEMENT`
+
+Default `True`: the four manage routes. Off: they are not mounted.
+
+### Added — `GET capabilities/` reflects every configuration axis
+
+The frontend reads its configuration from one place. Each of the 37 axes now
+has exactly one key, and every new field is required (additive: these are the
+only schema changes in this release):
+
+- `password: {management: bool, reset: bool}` — the account's own password
+  routes (`AUTH_PASSWORD_MANAGEMENT`) and the forgot-password routes, on
+  exactly while password sign-in or password registration is on.
+- `registration.password_deanonymizes: bool`, `registration.closed_behavior:
+  "silent" | "request" | "verify"`, `registration.attribution: bool`.
+- `login.grant: bool`, `login.grant_existing_accounts: "login" | "refuse" |
+  "step_up"`, `login.legacy_token: bool` (mounted and password login on: the
+  route refuses otherwise).
+- `step_up: {oauth: bool, password: bool, otp: bool}` — `OAUTH_STEP_UP`,
+  `PASSWORD_LOGIN_STEP_UP`, `OTP_LOGIN_STEP_UP`.
+- `admin: {api: bool, service_api_keys: bool}` — `AUTH_ADMIN_API`,
+  `AUTH_SERVICE_API_KEYS`.
+- `openid: {discovery: bool, introspection: bool}` — `AUTH_OPENID_DISCOVERY`,
+  `AUTH_TOKEN_INTROSPECTION`.
+
+The placement axes were already reported as `methods[].placement`. Every key
+that reports a mounted block is read through the flag tuple that gates the
+block. The answer stays public and unauthenticated; for a route it says only
+what an anonymous caller learns anyway from a 404 against a 401.
+
+`tests/test_capabilities_axes.py` walks every axis and fails when one has no
+key, two axes share a key, or a key does not follow its axis.
+
+`llms.txt` budget raised to 8800 tokens: the new axis and block, and six
+capabilities fields with their intents.
+
 ## [0.55.0] — 2026-12-07
 
 Minor, **breaking defaults**. No migration. Requires stapel-core 0.101.0

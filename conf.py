@@ -333,6 +333,12 @@ DEFAULTS = {
     'AUTH_OAUTH_LOGIN':      False,
     'AUTH_SSO_LOGIN':        False,
     'AUTH_PASSWORD_LOGIN':   False,
+    # Password management for a signed-in user: GET password/methods/,
+    # password/change/, password/change/otp/{request,verify}/. Every route
+    # needs a session, so it is independent of how the user signed in: a
+    # deployment with password login off still lets an account that has a
+    # password change it.
+    'AUTH_PASSWORD_MANAGEMENT': True,
     'AUTH_QR_LOGIN':         False,
     'AUTH_PASSKEY_LOGIN':    False,
     'AUTH_MAGIC_LINK_LOGIN': False,

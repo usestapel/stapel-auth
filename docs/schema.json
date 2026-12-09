@@ -7450,6 +7450,26 @@
   },
   "components": {
     "schemas": {
+      "AdminCapabilities": {
+        "type": "object",
+        "description": "Staff surfaces mounted here. The routes still demand staff or a\nservice key; this only says whether they exist.",
+        "properties": {
+          "api": {
+            "type": "boolean",
+            "description": "admin-users/, admin/audit/ and staff-roles/ are mounted (AUTH_ADMIN_API)",
+            "example": false
+          },
+          "service_api_keys": {
+            "type": "boolean",
+            "description": "The service-keys CRUD is mounted (AUTH_SERVICE_API_KEYS)",
+            "example": false
+          }
+        },
+        "required": [
+          "api",
+          "service_api_keys"
+        ]
+      },
       "AdminUserCreateRequest": {
         "type": "object",
         "properties": {
@@ -7647,15 +7667,51 @@
               }
             ],
             "description": "The declared deployment posture and its stage (PostureInfo)"
+          },
+          "password": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PasswordCapabilities"
+              }
+            ],
+            "description": "Which password routes beside sign-in are mounted (PasswordCapabilities)"
+          },
+          "step_up": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StepUpCapabilities"
+              }
+            ],
+            "description": "Which sign-in methods are followed by a TOTP challenge (StepUpCapabilities)"
+          },
+          "admin": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AdminCapabilities"
+              }
+            ],
+            "description": "Which staff surfaces are mounted (AdminCapabilities)"
+          },
+          "openid": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OpenIDCapabilities"
+              }
+            ],
+            "description": "Which token-verification surfaces are mounted (OpenIDCapabilities)"
           }
         },
         "required": [
+          "admin",
           "login",
           "methods",
           "mfa",
+          "openid",
           "otp",
+          "password",
           "posture",
-          "registration"
+          "registration",
+          "step_up"
         ]
       },
       "AuthMethodInfo": {
@@ -9155,6 +9211,21 @@
             "description": "Magic link login enabled",
             "example": true
           },
+          "grant": {
+            "type": "boolean",
+            "description": "POST /grant/exchange/ is mounted (AUTH_LOGIN_GRANT)",
+            "example": false
+          },
+          "grant_existing_accounts": {
+            "type": "string",
+            "description": "What a login grant does to an address that already has a full account: login, refuse or step_up (AUTH_LOGIN_GRANT_EXISTING_ACCOUNTS)",
+            "example": "login"
+          },
+          "legacy_token": {
+            "type": "boolean",
+            "description": "The deprecated POST /token/ signs in: mounted (AUTH_LEGACY_TOKEN_LOGIN) and password login on",
+            "example": false
+          },
           "email_mock": {
             "type": "boolean",
             "description": "Email OTP delivery is mocked in this environment (the"
@@ -9166,6 +9237,9 @@
         },
         "required": [
           "email",
+          "grant",
+          "grant_existing_accounts",
+          "legacy_token",
           "magic_link",
           "oauth",
           "passkey",
@@ -9435,6 +9509,26 @@
           "name"
         ]
       },
+      "OpenIDCapabilities": {
+        "type": "object",
+        "description": "Token verification surfaces for neighbouring services.",
+        "properties": {
+          "discovery": {
+            "type": "boolean",
+            "description": ".well-known/jwks.json and openid-configuration are mounted (AUTH_OPENID_DISCOVERY)",
+            "example": false
+          },
+          "introspection": {
+            "type": "boolean",
+            "description": "POST oauth2/introspect/ is mounted (AUTH_TOKEN_INTROSPECTION)",
+            "example": false
+          }
+        },
+        "required": [
+          "discovery",
+          "introspection"
+        ]
+      },
       "OtpMeta": {
         "type": "object",
         "description": "Server-authoritative OTP parameters — the frontend must read these\ninstead of guessing (e.g. hardcoding a 6-box code input when the backend\nactually issues 4-digit codes).\n\nEvery value here is sourced from the exact same function/constant the\nbackend issues by: the code lengths come from\n``otp/services.py.issued_code_length(channel)`` — the SAME function\n``generate_code`` derives its width from, so a mocked channel reports the\nwidth of MOCK_OTP_CODE and not OTP_LENGTH — and the rest from\nmfa/services.py.TOTPService.CODE_LENGTH, AUTH_OTP_TTL,\nAUTH_OTP_RESEND_COOLDOWN. A guard test asserts the DB/serializer field\nwidths agree with the same constants, so this can't silently drift from\nwhat the server actually accepts.",
@@ -9574,6 +9668,26 @@
           "id",
           "last_used_at",
           "transports"
+        ]
+      },
+      "PasswordCapabilities": {
+        "type": "object",
+        "description": "What a client may offer around a password, as mounted here.",
+        "properties": {
+          "management": {
+            "type": "boolean",
+            "description": "True when the account's own password routes are mounted (methods, change, change/otp/*; AUTH_PASSWORD_MANAGEMENT)",
+            "example": true
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "True when the forgot-password routes are mounted (reset/*; mounted while password sign-in or password registration is on)",
+            "example": false
+          }
+        },
+        "required": [
+          "management",
+          "reset"
         ]
       },
       "PasswordChangeDirect": {
@@ -10341,6 +10455,21 @@
             "description": "Guest sessions may be minted (POST /anonymous/, AUTH_ANONYMOUS); a guest is not an account until promoted",
             "example": true
           },
+          "password_deanonymizes": {
+            "type": "boolean",
+            "description": "Setting a password on a guest session registers it as a full account (AUTH_PASSWORD_DEANONYMIZES)",
+            "example": false
+          },
+          "closed_behavior": {
+            "type": "string",
+            "description": "What a stranger sees on the OTP doors when their method's registration is off: silent, request or verify (AUTH_REGISTRATION_CLOSED_BEHAVIOR)",
+            "example": "silent"
+          },
+          "attribution": {
+            "type": "boolean",
+            "description": "A registration stores the attribution object the client sends (AUTH_SIGNUP_ATTRIBUTION)",
+            "example": true
+          },
           "email_mock": {
             "type": "boolean",
             "description": "Email OTP delivery is mocked in this environment (the"
@@ -10352,9 +10481,12 @@
         },
         "required": [
           "anonymous",
+          "attribution",
+          "closed_behavior",
           "email",
           "oauth",
           "password",
+          "password_deanonymizes",
           "phone",
           "sso"
         ]
@@ -10952,6 +11084,32 @@
         ],
         "type": "string",
         "description": "* `received` - received\n* `acknowledged` - acknowledged\n* `in_progress` - in_progress\n* `resolved` - resolved\n* `rejected` - rejected"
+      },
+      "StepUpCapabilities": {
+        "type": "object",
+        "description": "Which first factors are followed by a TOTP challenge for an account\nwith an active device.",
+        "properties": {
+          "oauth": {
+            "type": "boolean",
+            "description": "OAuth sign-in answers TOTP_REQUIRED (OAUTH_STEP_UP)",
+            "example": false
+          },
+          "password": {
+            "type": "boolean",
+            "description": "Password sign-in answers TOTP_REQUIRED (PASSWORD_LOGIN_STEP_UP)",
+            "example": true
+          },
+          "otp": {
+            "type": "boolean",
+            "description": "Email/SMS code sign-in answers TOTP_REQUIRED (OTP_LOGIN_STEP_UP)",
+            "example": true
+          }
+        },
+        "required": [
+          "oauth",
+          "otp",
+          "password"
+        ]
       },
       "SubprocessorObligationDTO": {
         "type": "object",

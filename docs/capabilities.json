@@ -1,6 +1,6 @@
 {
   "module": "stapel-auth",
-  "version": "0.55.0",
+  "version": "0.55.2",
   "provides": "User authentication and account access: sign-up and sign-in with email or phone one-time codes, passwords, social (OAuth) accounts, corporate SSO (SAML/OIDC), magic links, QR hand-off and passkeys; guest (anonymous) access; two-factor authentication and step-up verification; session and device management with a security audit trail.",
   "axes": [
     {
@@ -10,9 +10,28 @@
       "group": "auth.anonymous",
       "gates": {
         "operations": [
-          "auth_api_v1_anonymous_create"
+          "auth_api_v1_anonymous_create",
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
+          "auth_api_v1_verify_create"
         ],
-        "co_gates": []
+        "co_gates": [
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
+        ]
       },
       "curated": {
         "summary": "Visitors get a temporary anonymous account (e.g. to browse or fill a cart) that can later be upgraded to a full account; guest data merges on upgrade.",
@@ -66,9 +85,21 @@
           "auth_api_v1_verify_create"
         ],
         "co_gates": [
+          "AUTH_ANONYMOUS",
           "AUTH_EMAIL_LOGIN",
           "AUTH_EMAIL_REGISTRATION",
-          "AUTH_PHONE_LOGIN"
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
         ]
       },
       "curated": {
@@ -97,9 +128,21 @@
           "auth_api_v1_verify_create"
         ],
         "co_gates": [
+          "AUTH_ANONYMOUS",
           "AUTH_EMAIL_LOGIN",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
           "AUTH_PHONE_LOGIN",
-          "AUTH_PHONE_REGISTRATION"
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
         ]
       },
       "curated": {
@@ -114,16 +157,33 @@
       "group": "auth.registration",
       "gates": {
         "operations": [
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
           "auth_api_v1_oauth_authorize_retrieve",
           "auth_api_v1_oauth_callback_retrieve",
           "auth_api_v1_oauth_callback_retrieve_2",
           "auth_api_v1_oauth_links_create",
           "auth_api_v1_oauth_links_destroy",
           "auth_api_v1_oauth_links_retrieve",
-          "auth_api_v1_oauth_login_create"
+          "auth_api_v1_oauth_login_create",
+          "auth_api_v1_verify_create"
         ],
         "co_gates": [
-          "AUTH_OAUTH_LOGIN"
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
         ]
       },
       "curated": {
@@ -138,6 +198,8 @@
       "group": "auth.registration",
       "gates": {
         "operations": [
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
           "auth_api_v1_sso_login_retrieve",
           "auth_api_v1_sso_lookup_retrieve",
           "auth_api_v1_sso_oidc_callback_retrieve",
@@ -149,9 +211,24 @@
           "auth_api_v1_sso_orgs_partial_update",
           "auth_api_v1_sso_orgs_retrieve",
           "auth_api_v1_sso_saml_acs_create",
-          "auth_api_v1_sso_saml_metadata_retrieve"
+          "auth_api_v1_sso_saml_metadata_retrieve",
+          "auth_api_v1_verify_create"
         ],
         "co_gates": [
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
           "AUTH_SSO_LOGIN"
         ]
       },
@@ -167,20 +244,32 @@
       "group": "auth.registration",
       "gates": {
         "operations": [
-          "auth_api_v1_password_change_create",
-          "auth_api_v1_password_change_otp_request_create",
-          "auth_api_v1_password_change_otp_verify_create",
-          "auth_api_v1_password_forced_change_create",
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
           "auth_api_v1_password_login_create",
-          "auth_api_v1_password_methods_retrieve",
           "auth_api_v1_password_register_create",
           "auth_api_v1_password_reset_email_request_create",
           "auth_api_v1_password_reset_email_verify_create",
           "auth_api_v1_password_reset_phone_request_create",
-          "auth_api_v1_password_reset_phone_verify_create"
+          "auth_api_v1_password_reset_phone_verify_create",
+          "auth_api_v1_verify_create"
         ],
         "co_gates": [
-          "AUTH_PASSWORD_LOGIN"
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
         ]
       },
       "curated": {
@@ -251,9 +340,21 @@
           "auth_api_v1_verify_create"
         ],
         "co_gates": [
+          "AUTH_ANONYMOUS",
           "AUTH_EMAIL_LOGIN",
           "AUTH_EMAIL_REGISTRATION",
-          "AUTH_PHONE_REGISTRATION"
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
         ]
       },
       "curated": {
@@ -282,9 +383,21 @@
           "auth_api_v1_verify_create"
         ],
         "co_gates": [
+          "AUTH_ANONYMOUS",
           "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
           "AUTH_PHONE_LOGIN",
-          "AUTH_PHONE_REGISTRATION"
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
         ]
       },
       "curated": {
@@ -299,16 +412,33 @@
       "group": "auth.login",
       "gates": {
         "operations": [
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
           "auth_api_v1_oauth_authorize_retrieve",
           "auth_api_v1_oauth_callback_retrieve",
           "auth_api_v1_oauth_callback_retrieve_2",
           "auth_api_v1_oauth_links_create",
           "auth_api_v1_oauth_links_destroy",
           "auth_api_v1_oauth_links_retrieve",
-          "auth_api_v1_oauth_login_create"
+          "auth_api_v1_oauth_login_create",
+          "auth_api_v1_verify_create"
         ],
         "co_gates": [
-          "AUTH_OAUTH_REGISTRATION"
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
         ]
       },
       "curated": {
@@ -323,6 +453,8 @@
       "group": "auth.login",
       "gates": {
         "operations": [
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
           "auth_api_v1_sso_login_retrieve",
           "auth_api_v1_sso_lookup_retrieve",
           "auth_api_v1_sso_oidc_callback_retrieve",
@@ -334,9 +466,24 @@
           "auth_api_v1_sso_orgs_partial_update",
           "auth_api_v1_sso_orgs_retrieve",
           "auth_api_v1_sso_saml_acs_create",
-          "auth_api_v1_sso_saml_metadata_retrieve"
+          "auth_api_v1_sso_saml_metadata_retrieve",
+          "auth_api_v1_verify_create"
         ],
         "co_gates": [
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
           "AUTH_SSO_REGISTRATION"
         ]
       },
@@ -352,25 +499,56 @@
       "group": "auth.login",
       "gates": {
         "operations": [
-          "auth_api_v1_password_change_create",
-          "auth_api_v1_password_change_otp_request_create",
-          "auth_api_v1_password_change_otp_verify_create",
-          "auth_api_v1_password_forced_change_create",
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
           "auth_api_v1_password_login_create",
-          "auth_api_v1_password_methods_retrieve",
           "auth_api_v1_password_register_create",
           "auth_api_v1_password_reset_email_request_create",
           "auth_api_v1_password_reset_email_verify_create",
           "auth_api_v1_password_reset_phone_request_create",
-          "auth_api_v1_password_reset_phone_verify_create"
+          "auth_api_v1_password_reset_phone_verify_create",
+          "auth_api_v1_verify_create"
         ],
         "co_gates": [
-          "AUTH_PASSWORD_REGISTRATION"
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
         ]
       },
       "curated": {
-        "summary": "Existing users sign in with login and password (plus change/reset flows). Off by default.",
+        "summary": "Existing users sign in with login and password; password reset comes with it. Off by default.",
         "business_label": "Sign-in with a password"
+      }
+    },
+    {
+      "key": "AUTH_PASSWORD_MANAGEMENT",
+      "kind": "bool",
+      "default": true,
+      "group": "auth.account",
+      "gates": {
+        "operations": [
+          "auth_api_v1_password_change_create",
+          "auth_api_v1_password_change_otp_request_create",
+          "auth_api_v1_password_change_otp_verify_create",
+          "auth_api_v1_password_methods_retrieve"
+        ],
+        "co_gates": []
+      },
+      "curated": {
+        "summary": "A signed-in user sees which ways to change the password exist and changes it, by the current password or a one-time code. Needs a session, whatever the sign-in method. On by default.",
+        "business_label": "Change your own password"
       }
     },
     {
@@ -380,13 +558,32 @@
       "group": "auth.login",
       "gates": {
         "operations": [
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
           "auth_api_v1_qr_confirm_create",
           "auth_api_v1_qr_generate_create",
           "auth_api_v1_qr_reject_create",
           "auth_api_v1_qr_scan_retrieve",
-          "auth_api_v1_qr_status_retrieve"
+          "auth_api_v1_qr_status_retrieve",
+          "auth_api_v1_verify_create"
         ],
-        "co_gates": []
+        "co_gates": [
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
+        ]
       },
       "curated": {
         "summary": "A signed-in device shows a QR code; scanning it signs the user in on the new device.",
@@ -400,6 +597,8 @@
       "group": "auth.login",
       "gates": {
         "operations": [
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
           "auth_api_v1_mfa_enroll_exchange_create",
           "auth_api_v1_passkey_authenticate_begin_create",
           "auth_api_v1_passkey_authenticate_complete_create",
@@ -407,9 +606,25 @@
           "auth_api_v1_passkey_partial_update",
           "auth_api_v1_passkey_register_begin_create",
           "auth_api_v1_passkey_register_complete_create",
-          "auth_api_v1_passkey_retrieve"
+          "auth_api_v1_passkey_retrieve",
+          "auth_api_v1_verify_create"
         ],
         "co_gates": [
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION",
           "AUTH_TOTP"
         ]
       },
@@ -425,10 +640,29 @@
       "group": "auth.login",
       "gates": {
         "operations": [
+          "auth_api_v1_logout_create",
           "auth_api_v1_magic_request_create",
-          "auth_api_v1_magic_verify_retrieve"
+          "auth_api_v1_magic_verify_retrieve",
+          "auth_api_v1_me_retrieve",
+          "auth_api_v1_verify_create"
         ],
-        "co_gates": []
+        "co_gates": [
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
+        ]
       },
       "curated": {
         "summary": "Users sign in by clicking a short-lived link sent to their email — no code entry.",
@@ -442,9 +676,28 @@
       "group": "auth.login",
       "gates": {
         "operations": [
-          "auth_api_v1_grant_exchange_create"
+          "auth_api_v1_grant_exchange_create",
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
+          "auth_api_v1_verify_create"
         ],
-        "co_gates": [],
+        "co_gates": [
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LEGACY_TOKEN_LOGIN",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
+        ],
         "behavior": "When on, POST /grant/exchange/ trades a token minted by the auth.issue_login_grant comm function for a JWT session; a grant minted with create_if_missing provisions an email account with a verified address and no usable password."
       },
       "curated": {
@@ -493,9 +746,28 @@
       "group": "auth.login",
       "gates": {
         "operations": [
-          "auth_api_v1_token_create"
+          "auth_api_v1_logout_create",
+          "auth_api_v1_me_retrieve",
+          "auth_api_v1_token_create",
+          "auth_api_v1_verify_create"
         ],
-        "co_gates": [],
+        "co_gates": [
+          "AUTH_ANONYMOUS",
+          "AUTH_EMAIL_LOGIN",
+          "AUTH_EMAIL_REGISTRATION",
+          "AUTH_LOGIN_GRANT",
+          "AUTH_MAGIC_LINK_LOGIN",
+          "AUTH_OAUTH_LOGIN",
+          "AUTH_OAUTH_REGISTRATION",
+          "AUTH_PASSKEY_LOGIN",
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PHONE_LOGIN",
+          "AUTH_PHONE_REGISTRATION",
+          "AUTH_QR_LOGIN",
+          "AUTH_SSO_LOGIN",
+          "AUTH_SSO_REGISTRATION"
+        ],
         "behavior": "When on (and AUTH_PASSWORD_LOGIN is on too), POST /token/ trades username-or-email plus password for a JWT pair, under the same lockout and the same TOTP step-up as POST /password/login/. When off it answers 403."
       },
       "curated": {
@@ -790,6 +1062,27 @@
       "consumer": "frontend"
     },
     {
+      "name": "LoginCapabilities.grant",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.LoginCapabilities.grant",
+      "intent": "The grant exchange is mounted: a landing page that receives a login grant may exchange it.",
+      "consumer": "frontend"
+    },
+    {
+      "name": "LoginCapabilities.grant_existing_accounts",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.LoginCapabilities.grant_existing_accounts",
+      "intent": "What a grant does to an address that already has an account (login, refuse, step_up); prepare the TOTP step for step_up.",
+      "consumer": "frontend"
+    },
+    {
+      "name": "LoginCapabilities.legacy_token",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.LoginCapabilities.legacy_token",
+      "intent": "The deprecated POST /token/ signs in here; only a client pinned to the old token-pair shape reads it.",
+      "consumer": "frontend"
+    },
+    {
       "name": "LoginCapabilities.magic_link",
       "kind": "capability_field",
       "path": "stapel_auth.oauth.dto.LoginCapabilities.magic_link",
@@ -853,6 +1146,20 @@
       "consumer": "frontend"
     },
     {
+      "name": "RegistrationCapabilities.attribution",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.RegistrationCapabilities.attribution",
+      "intent": "Registrations store the attribution object; capture and send the click identifiers and UTM tags only when true.",
+      "consumer": "frontend"
+    },
+    {
+      "name": "RegistrationCapabilities.closed_behavior",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.RegistrationCapabilities.closed_behavior",
+      "intent": "How a closed registration answers a stranger (silent, request, verify); word the code-request step so a refusal at request or verify reads as intended.",
+      "consumer": "frontend"
+    },
+    {
       "name": "RegistrationCapabilities.email",
       "kind": "capability_field",
       "path": "stapel_auth.oauth.dto.RegistrationCapabilities.email",
@@ -878,6 +1185,13 @@
       "kind": "capability_field",
       "path": "stapel_auth.oauth.dto.RegistrationCapabilities.password",
       "intent": "Password sign-up is enabled. A deployment can be passwordless; a form that always shows a password field on sign-up is showing a field the backend will reject.",
+      "consumer": "frontend"
+    },
+    {
+      "name": "RegistrationCapabilities.password_deanonymizes",
+      "kind": "capability_field",
+      "path": "stapel_auth.oauth.dto.RegistrationCapabilities.password_deanonymizes",
+      "intent": "Setting a password on a guest session registers it; offer \"set a password\" to a guest as sign-up only when true.",
       "consumer": "frontend"
     },
     {

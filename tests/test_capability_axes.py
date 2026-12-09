@@ -59,7 +59,9 @@ class AnonymousAxisFactoryTests(TestCase):
         """The original bug: email+phone off must NOT take anonymous down."""
         from stapel_auth import urls_v1 as auth_urls
 
-        self.assertEqual(auth_urls.get_otp_urls(), [])
+        # Only the account plumbing, which follows the doors still open.
+        otp = [p.name for p in auth_urls.get_otp_urls()]
+        self.assertEqual(otp, ['me', 'logout', 'verify_token'])
         names = [p.name for p in auth_urls.get_anonymous_urls()]
         self.assertEqual(names, ['anonymous'])
 

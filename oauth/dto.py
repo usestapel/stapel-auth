@@ -62,6 +62,9 @@ class RegistrationCapabilities:
         oauth: Enabled OAuth providers. Example: []
         sso: SSO/SAML JIT provisioning enabled (AUTH_SSO_REGISTRATION; a channel stays open while its login OR registration axis is on, see stapel_auth.W015). Example: true
         anonymous: Guest sessions may be minted (POST /anonymous/, AUTH_ANONYMOUS); a guest is not an account until promoted. Example: true
+        password_deanonymizes: Setting a password on a guest session registers it as a full account (AUTH_PASSWORD_DEANONYMIZES). Example: false
+        closed_behavior: What a stranger sees on the OTP doors when their method's registration is off: silent, request or verify (AUTH_REGISTRATION_CLOSED_BEHAVIOR). Example: silent
+        attribution: A registration stores the attribution object the client sends (AUTH_SIGNUP_ATTRIBUTION). Example: true
         email_mock: Email OTP delivery is mocked in this environment (the
             code is written to logs instead of actually sent) — purely
             informational, does not affect ``email`` above: a mocked channel
@@ -76,6 +79,9 @@ class RegistrationCapabilities:
     oauth: List[OAuthProviderInfo]
     sso: bool
     anonymous: bool
+    password_deanonymizes: bool
+    closed_behavior: str
+    attribution: bool
     email_mock: bool = False
     phone_mock: bool = False
 
@@ -93,6 +99,9 @@ class LoginCapabilities:
         qr: QR code login enabled. Example: true
         passkey: Passkey/WebAuthn login enabled. Example: true
         magic_link: Magic link login enabled. Example: true
+        grant: POST /grant/exchange/ is mounted (AUTH_LOGIN_GRANT). Example: false
+        grant_existing_accounts: What a login grant does to an address that already has a full account: login, refuse or step_up (AUTH_LOGIN_GRANT_EXISTING_ACCOUNTS). Example: login
+        legacy_token: The deprecated POST /token/ signs in: mounted (AUTH_LEGACY_TOKEN_LOGIN) and password login on. Example: false
         email_mock: Email OTP delivery is mocked in this environment (the
             code is written to logs instead of actually sent) — purely
             informational, does not affect ``email`` above: a mocked channel
@@ -109,6 +118,9 @@ class LoginCapabilities:
     qr: bool
     passkey: bool
     magic_link: bool
+    grant: bool
+    grant_existing_accounts: str
+    legacy_token: bool
     email_mock: bool = False
     phone_mock: bool = False
 
@@ -241,6 +253,58 @@ class PostureInfo:
 
 
 @dataclass
+class PasswordCapabilities:
+    """What a client may offer around a password, as mounted here.
+
+    Attributes:
+        management: True when the account's own password routes are mounted (methods, change, change/otp/*; AUTH_PASSWORD_MANAGEMENT). Example: true
+        reset: True when the forgot-password routes are mounted (reset/*; mounted while password sign-in or password registration is on). Example: false
+    """
+    management: bool
+    reset: bool
+
+
+@dataclass
+class StepUpCapabilities:
+    """Which first factors are followed by a TOTP challenge for an account
+    with an active device.
+
+    Attributes:
+        oauth: OAuth sign-in answers TOTP_REQUIRED (OAUTH_STEP_UP). Example: false
+        password: Password sign-in answers TOTP_REQUIRED (PASSWORD_LOGIN_STEP_UP). Example: true
+        otp: Email/SMS code sign-in answers TOTP_REQUIRED (OTP_LOGIN_STEP_UP). Example: true
+    """
+    oauth: bool
+    password: bool
+    otp: bool
+
+
+@dataclass
+class AdminCapabilities:
+    """Staff surfaces mounted here. The routes still demand staff or a
+    service key; this only says whether they exist.
+
+    Attributes:
+        api: admin-users/, admin/audit/ and staff-roles/ are mounted (AUTH_ADMIN_API). Example: false
+        service_api_keys: The service-keys CRUD is mounted (AUTH_SERVICE_API_KEYS). Example: false
+    """
+    api: bool
+    service_api_keys: bool
+
+
+@dataclass
+class OpenIDCapabilities:
+    """Token verification surfaces for neighbouring services.
+
+    Attributes:
+        discovery: .well-known/jwks.json and openid-configuration are mounted (AUTH_OPENID_DISCOVERY). Example: false
+        introspection: POST oauth2/introspect/ is mounted (AUTH_TOKEN_INTROSPECTION). Example: false
+    """
+    discovery: bool
+    introspection: bool
+
+
+@dataclass
 class AuthCapabilities:
     """Auth method availability for this deployment.
 
@@ -255,6 +319,10 @@ class AuthCapabilities:
             cooldown) — see OtpMeta.
         posture: The declared deployment posture and its stage (PostureInfo).
             Says whether a mocked channel here is meant.
+        password: Which password routes beside sign-in are mounted (PasswordCapabilities).
+        step_up: Which sign-in methods are followed by a TOTP challenge (StepUpCapabilities).
+        admin: Which staff surfaces are mounted (AdminCapabilities).
+        openid: Which token-verification surfaces are mounted (OpenIDCapabilities).
     """
     registration: RegistrationCapabilities
     login: LoginCapabilities
@@ -262,3 +330,15 @@ class AuthCapabilities:
     methods: List["AuthMethodInfo"]
     otp: "OtpMeta"
     posture: "PostureInfo" = field(default_factory=PostureInfo)
+    password: "PasswordCapabilities" = field(
+        default_factory=lambda: PasswordCapabilities(management=False, reset=False)
+    )
+    step_up: "StepUpCapabilities" = field(
+        default_factory=lambda: StepUpCapabilities(oauth=False, password=False, otp=False)
+    )
+    admin: "AdminCapabilities" = field(
+        default_factory=lambda: AdminCapabilities(api=False, service_api_keys=False)
+    )
+    openid: "OpenIDCapabilities" = field(
+        default_factory=lambda: OpenIDCapabilities(discovery=False, introspection=False)
+    )

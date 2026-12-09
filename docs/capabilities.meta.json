@@ -111,7 +111,11 @@
     },
     "AUTH_PASSWORD_LOGIN": {
       "business_label": "Sign-in with a password",
-      "summary": "Existing users sign in with login and password (plus change/reset flows). Off by default."
+      "summary": "Existing users sign in with login and password; password reset comes with it. Off by default."
+    },
+    "AUTH_PASSWORD_MANAGEMENT": {
+      "business_label": "Change your own password",
+      "summary": "A signed-in user sees which ways to change the password exist and changes it, by the current password or a one-time code. Needs a session, whatever the sign-in method. On by default."
     },
     "AUTH_LEGACY_TOKEN_LOGIN": {
       "business_label": "Sign-in through the legacy token endpoint",
@@ -254,6 +258,18 @@
       "intent": "Guest (anonymous) sign-up is enabled, i.e. the product may let a visitor act before registering. Note the pairing with stapel-core's IsNotAnonymousUser: when this is on, the backend's write endpoints need that permission class rather than a bare IsAuthenticated.",
       "consumer": "frontend"
     },
+    "RegistrationCapabilities.password_deanonymizes": {
+      "intent": "Setting a password on a guest session registers it; offer \"set a password\" to a guest as sign-up only when true.",
+      "consumer": "frontend"
+    },
+    "RegistrationCapabilities.closed_behavior": {
+      "intent": "How a closed registration answers a stranger (silent, request, verify); word the code-request step so a refusal at request or verify reads as intended.",
+      "consumer": "frontend"
+    },
+    "RegistrationCapabilities.attribution": {
+      "intent": "Registrations store the attribution object; capture and send the click identifiers and UTM tags only when true.",
+      "consumer": "frontend"
+    },
     "RegistrationCapabilities.email_mock": {
       "intent": "Published SO THAT a host frontend can render a dev-mode badge: email OTP delivery is mocked here and the code goes to the logs instead of an inbox. It does not disable `email` — the channel is on, it just does not deliver. A frontend that ignores this field tells the user 'code sent' when nothing was sent, which is the exact failure this field was published to prevent; it is currently ignored by @stapel/auth-react (#141).",
       "consumer": "frontend"
@@ -292,6 +308,18 @@
     },
     "LoginCapabilities.magic_link": {
       "intent": "Magic-link sign-in is enabled.",
+      "consumer": "frontend"
+    },
+    "LoginCapabilities.grant": {
+      "intent": "The grant exchange is mounted: a landing page that receives a login grant may exchange it.",
+      "consumer": "frontend"
+    },
+    "LoginCapabilities.grant_existing_accounts": {
+      "intent": "What a grant does to an address that already has an account (login, refuse, step_up); prepare the TOTP step for step_up.",
+      "consumer": "frontend"
+    },
+    "LoginCapabilities.legacy_token": {
+      "intent": "The deprecated POST /token/ signs in here; only a client pinned to the old token-pair shape reads it.",
       "consumer": "frontend"
     },
     "LoginCapabilities.email_mock": {
