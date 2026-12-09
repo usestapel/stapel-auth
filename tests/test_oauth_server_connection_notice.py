@@ -291,7 +291,7 @@ def test_e030_reports_malformed_and_empty_userinfo(url):
     assert problems and "CONNECTIONS_URL" in problems[0]
 
 
-LEGITIMATE = ["Claude", "ChatGPT", "Microsoft Copilot", "Notion AI 2.0", "100% local", "Яндекс Алиса", "通义千问", "Le Chat (Mistral)"]
+LEGITIMATE = ["Claude", "ChatGPT", "Microsoft Copilot", "Notion AI 2.0", "Agent 1.2.3", "100% local", "Яндекс Алиса", "通义千问", "Le Chat (Mistral)"]
 HOSTILE = [
     "Your bank https://evil.example.net/login",
     "Visit www.evil.example.net now",
@@ -301,6 +301,10 @@ HOSTILE = [
     "{{ manage_url }}",
     "{% include 'x' %}",
     "%(manage_url)s and {manage_url}",
+    "Sign in at 10.0.0.1/login",
+    "Open http://192.168.1.1:8080",
+    "\\\\fileserver\\share\\reset",
+    "Open \\\\\\10.0.0.1\\c$",
 ]
 
 
@@ -314,11 +318,17 @@ def test_display_name_keeps_real_names(name):
 @pytest.mark.parametrize("name", HOSTILE)
 def test_display_name_breaks_links_and_template_syntax(name):
     import re
+    import unicodedata
 
     from stapel_auth.oauth_server.consent import display_name
 
     shown = display_name(name)
-    assert "://" not in shown
-    assert not re.search(r"[^\W_]\.[^\W\d_]{2,}", shown), shown  # no host-looking dotted word
-    assert not re.search(r"[{}]|%[(\w{]", shown), shown
+    # A mail client or a renderer may normalise the text again: what it
+    # shows then must still hold no link.
+    for text in (shown, unicodedata.normalize("NFKC", shown), unicodedata.normalize("NFKD", shown)):
+        assert "://" not in text
+        assert not re.search(r"[^\W_]\.[^\W\d_]{2,}", text), text  # no host-looking dotted word
+        assert not re.search(r"\d{1,3}(?:\.\d{1,3}){3}", text), text  # no dotted IPv4 address
+        assert "\\\\" not in text, text  # no UNC path (two backslashes, then a host)
+        assert not re.search(r"[{}]|%[(\w{]", text), text
     assert shown  # still something to show

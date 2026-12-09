@@ -88,9 +88,17 @@ _EMPTY_BRACKETS = re.compile(r"[(\[{]\s*[)\]}]")
 #: A URL scheme marker ("https://"): dropped with its scheme.
 _SCHEME = re.compile(r"[^\W_][\w+.-]*://|://")
 #: A dot between a letter or digit and two or more letters: a host or a
-#: "www." prefix. Replaced by U+2024 ONE DOT LEADER, which reads the same
-#: and which no mail client turns into a link. Version numbers ("2.0") stay.
+#: "www." prefix. Replaced by :data:`_SAFE_DOT`. Version numbers ("2.0",
+#: "1.2.3") stay.
 _LINK_DOT = re.compile(r"(?<=[^\W_])\.(?=[^\W\d_]{2,})")
+#: A dotted-quad IPv4 address: its dots are replaced too.
+_IPV4 = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d])")
+#: Two or more backslashes (a UNC path: two backslashes, a host, a share):
+#: collapsed to one.
+_BACKSLASHES = re.compile(r"\\{2,}")
+#: U+00B7 MIDDLE DOT: reads as a separator, no mail client links it, and
+#: NFKC keeps it (U+2024 ONE DOT LEADER would normalise back to ".").
+_SAFE_DOT = "\u00b7"
 #: Template syntax: braces, and "%" opening a placeholder ("%(x)s", "%s", "{%").
 _TEMPLATE = re.compile(r"[{}]|%(?=[\w(])")
 
@@ -287,11 +295,14 @@ def display_name(raw, limit: int = NAME_LIMIT, *, links: bool = False) -> str:
     with the brackets it leaves empty; every kind of whitespace collapsed to
     one space; at most two combining marks in a row; cut to *limit*
     characters. Unless *links* (the account's own label): a URL scheme
-    marker removed, the dot of a host-looking word ("www.", "example.net")
-    replaced by U+2024, and template syntax removed (braces, a "%" opening a
-    placeholder). HTML escaping is the template's job, not this function's;
-    a host template must still escape every variable and never render the
-    name as a link.
+    marker removed, the dots of a host-looking word ("www.", "example.net")
+    and of a dotted IPv4 address replaced by U+00B7 (stable under NFKC, so a
+    renderer that normalises again gets no dot back), a run of backslashes
+    collapsed to one (no UNC path), and template syntax removed (braces, a
+    "%" opening a placeholder). Not handled: a host spelled with look-alike
+    letters of another script and no dot. HTML escaping is the template's
+    job, not this function's; a host template must still escape every
+    variable and never render the name as a link.
     """
     if not isinstance(raw, str):
         return ""
@@ -316,7 +327,9 @@ def display_name(raw, limit: int = NAME_LIMIT, *, links: bool = False) -> str:
         kept.append(char)
     cleaned = "".join(kept)
     if not links:
-        cleaned = _LINK_DOT.sub("\u2024", _TEMPLATE.sub("", _SCHEME.sub(" ", cleaned)))
+        cleaned = _TEMPLATE.sub("", _SCHEME.sub(" ", cleaned))
+        cleaned = _IPV4.sub(lambda match: match.group(0).replace(".", _SAFE_DOT), cleaned)
+        cleaned = _BACKSLASHES.sub("\\\\", _LINK_DOT.sub(_SAFE_DOT, cleaned))
     cleaned = _EMPTY_BRACKETS.sub(" ", _VERIFIED_WORD.sub(" ", cleaned))
     cleaned = re.sub(r" {2,}", " ", cleaned).strip()
     if len(cleaned) > limit:

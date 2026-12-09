@@ -329,8 +329,10 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   (`notice_suppressed_at`). At most one per connection; a refused or failed
   request is asked again by the sweep within 24 hours; none for a connection
   no longer active. A failing request never fails the token response.
-- `client_name` loses URL scheme markers and template syntax, and the dots
-  of host-looking words become U+2024, in every place it is shown.
+- `client_name` loses URL scheme markers and template syntax, the dots of
+  host-looking words and of dotted IPv4 addresses become U+00B7 (stable
+  under NFKC), and runs of backslashes collapse to one, in every place it
+  is shown.
 - `stapel_auth.E031`: the type is not a type name, or is set without
   `CONNECTIONS_URL`.
 
