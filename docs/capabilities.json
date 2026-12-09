@@ -167,12 +167,7 @@
       "group": "auth.registration",
       "gates": {
         "operations": [
-          "auth_api_v1_password_change_create",
-          "auth_api_v1_password_change_otp_request_create",
-          "auth_api_v1_password_change_otp_verify_create",
-          "auth_api_v1_password_forced_change_create",
           "auth_api_v1_password_login_create",
-          "auth_api_v1_password_methods_retrieve",
           "auth_api_v1_password_register_create",
           "auth_api_v1_password_reset_email_request_create",
           "auth_api_v1_password_reset_email_verify_create",
@@ -180,7 +175,8 @@
           "auth_api_v1_password_reset_phone_verify_create"
         ],
         "co_gates": [
-          "AUTH_PASSWORD_LOGIN"
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_RESET"
         ]
       },
       "curated": {
@@ -352,12 +348,7 @@
       "group": "auth.login",
       "gates": {
         "operations": [
-          "auth_api_v1_password_change_create",
-          "auth_api_v1_password_change_otp_request_create",
-          "auth_api_v1_password_change_otp_verify_create",
-          "auth_api_v1_password_forced_change_create",
           "auth_api_v1_password_login_create",
-          "auth_api_v1_password_methods_retrieve",
           "auth_api_v1_password_register_create",
           "auth_api_v1_password_reset_email_request_create",
           "auth_api_v1_password_reset_email_verify_create",
@@ -365,12 +356,55 @@
           "auth_api_v1_password_reset_phone_verify_create"
         ],
         "co_gates": [
-          "AUTH_PASSWORD_REGISTRATION"
+          "AUTH_PASSWORD_REGISTRATION",
+          "AUTH_PASSWORD_RESET"
         ]
       },
       "curated": {
-        "summary": "Existing users sign in with login and password (plus change/reset flows). Off by default.",
+        "summary": "Existing users sign in with login and password; password reset comes with it. Off by default.",
         "business_label": "Sign-in with a password"
+      }
+    },
+    {
+      "key": "AUTH_PASSWORD_MANAGEMENT",
+      "kind": "bool",
+      "default": true,
+      "group": "auth.account",
+      "gates": {
+        "operations": [
+          "auth_api_v1_password_change_create",
+          "auth_api_v1_password_change_otp_request_create",
+          "auth_api_v1_password_change_otp_verify_create",
+          "auth_api_v1_password_methods_retrieve"
+        ],
+        "co_gates": []
+      },
+      "curated": {
+        "summary": "A signed-in user sees which ways to change the password exist and changes it, by the current password or a one-time code. Needs a session, whatever the sign-in method. On by default.",
+        "business_label": "Change your own password"
+      }
+    },
+    {
+      "key": "AUTH_PASSWORD_RESET",
+      "kind": "bool",
+      "default": false,
+      "group": "auth.login",
+      "gates": {
+        "operations": [
+          "auth_api_v1_password_reset_email_request_create",
+          "auth_api_v1_password_reset_email_verify_create",
+          "auth_api_v1_password_reset_phone_request_create",
+          "auth_api_v1_password_reset_phone_verify_create"
+        ],
+        "co_gates": [
+          "AUTH_PASSWORD_LOGIN",
+          "AUTH_PASSWORD_REGISTRATION"
+        ],
+        "behavior": "Reset verify signs the caller in: whoever proves the e-mail or phone gets a session, so on its own this is a one-time-code sign-in door."
+      },
+      "curated": {
+        "summary": "Opens the forgotten-password flow while password sign-in and registration are off. Off by default; password sign-in or registration already opens it.",
+        "business_label": "Password reset without password sign-in"
       }
     },
     {

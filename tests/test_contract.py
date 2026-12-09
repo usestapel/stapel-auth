@@ -64,7 +64,7 @@ TRIAD = ("schema.json", "flows.json", "errors.json")
 # schema.v2.json: the same surface in contract profile 2 (stapel-tools
 # codegen), next to the profile-1 schema.json existing consumers pin.
 ARTIFACTS = TRIAD + ("schema.v2.json", "capabilities.json", "llms.txt")
-LLMS_TXT_BUDGET = "8400"
+LLMS_TXT_BUDGET = "8600"
 
 
 def _emit(out_dir: Path) -> None:
@@ -226,6 +226,9 @@ _EXPECTED_AXES = {
     # staff admin API, RFC 7662 introspection, OpenID discovery.
     "AUTH_SERVICE_API_KEYS", "AUTH_ADMIN_API", "AUTH_TOKEN_INTROSPECTION",
     "AUTH_OPENID_DISCOVERY",
+    # The password routes beside the password doors (0.55.1): management for
+    # a signed-in account (on by default) and reset opened on its own (off).
+    "AUTH_PASSWORD_MANAGEMENT", "AUTH_PASSWORD_RESET",
 }
 
 #: Placement axes are enum-kind (string default) and gate no operations —
@@ -244,10 +247,11 @@ def _capabilities() -> dict:
 def test_capabilities_axes_inventory():
     """13 method gates + anonymous + totp + 3 step-up + 8 placement +
     password-deanonymizes, closed-registration-behavior and
-    login-grant-existing-accounts policy, all grouped."""
+    login-grant-existing-accounts policy + four surface doors + password
+    management and reset, all grouped."""
     doc = _capabilities()
     assert {a["key"] for a in doc["axes"]} == _EXPECTED_AXES
-    assert len(doc["axes"]) == 36
+    assert len(doc["axes"]) == 38
     for axis in doc["axes"]:
         expected_kind = "enum" if axis["key"] in _ENUM_AXES else "bool"
         assert axis["kind"] == expected_kind, axis["key"]
@@ -265,11 +269,37 @@ def test_capabilities_password_axis_gates_password_operations():
     doc = _capabilities()
     axis = next(a for a in doc["axes"] if a["key"] == "AUTH_PASSWORD_LOGIN")
     ops = axis["gates"]["operations"]
-    assert len(ops) == 11  # 10 legacy + forced-change (org-program §C2)
-    assert all(op.startswith("auth_api_v1_password_") for op in ops)
-    assert "auth_api_v1_password_forced_change_create" in ops
-    # Co-gated with registration: the factory stays mounted while EITHER is on.
-    assert axis["gates"]["co_gates"] == ["AUTH_PASSWORD_REGISTRATION"]
+    # The two password doors plus reset, which they open.
+    assert ops == [
+        "auth_api_v1_password_login_create",
+        "auth_api_v1_password_register_create",
+        "auth_api_v1_password_reset_email_request_create",
+        "auth_api_v1_password_reset_email_verify_create",
+        "auth_api_v1_password_reset_phone_request_create",
+        "auth_api_v1_password_reset_phone_verify_create",
+    ]
+    # Co-gated with registration (both blocks) and the reset axis.
+    assert axis["gates"]["co_gates"] == ["AUTH_PASSWORD_REGISTRATION", "AUTH_PASSWORD_RESET"]
+
+
+def test_capabilities_password_management_and_reset_axes():
+    doc = _capabilities()
+    manage = next(a for a in doc["axes"] if a["key"] == "AUTH_PASSWORD_MANAGEMENT")
+    assert manage["default"] is True
+    assert manage["gates"]["operations"] == [
+        "auth_api_v1_password_change_create",
+        "auth_api_v1_password_change_otp_request_create",
+        "auth_api_v1_password_change_otp_verify_create",
+        "auth_api_v1_password_methods_retrieve",
+    ]
+    assert manage["gates"]["co_gates"] == []
+    reset = next(a for a in doc["axes"] if a["key"] == "AUTH_PASSWORD_RESET")
+    assert reset["default"] is False
+    assert all(op.startswith("auth_api_v1_password_reset_") for op in reset["gates"]["operations"])
+    assert len(reset["gates"]["operations"]) == 4
+    # The first-login challenge resolver is always on: no axis gates it.
+    for axis in doc["axes"]:
+        assert "auth_api_v1_password_forced_change_create" not in axis["gates"].get("operations", [])
 
 
 def test_capabilities_anonymous_and_totp_axes():

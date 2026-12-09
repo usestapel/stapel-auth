@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.55.1] — Unreleased
+
+Patch. No migration. Requires stapel-core 0.101.0.
+
+### Fixed — password management survives password login being off
+
+0.55.0 mounted all eleven password routes under one gate, `AUTH_PASSWORD_LOGIN`
+or `AUTH_PASSWORD_REGISTRATION`. A deployment that signs users in by OTP or
+OAuth and keeps password login closed lost `password/methods/`,
+`password/change/` and `password/change/otp/*` (404, absent from the schema):
+an account that had a password could no longer change it. 0.54.1 mounted them
+whatever the flags.
+
+`password/forced-change/` went with them. Every sign-in door answers an
+account flagged `password_change_required` with a challenge whose only
+resolver is that route, so on 0.55.0 a flagged user arriving by OTP or magic
+link with password login off hit a 404 — the dead end the first-login gate
+exists to prevent. It is now always on (it refuses without a valid challenge
+token).
+
+The password routes are four blocks (`password`, `password.manage`,
+`password.reset`, `password.forced_change`; table in MODULE.md). With password
+login or registration on, the URL map and `docs/schema.json` are what 0.55.0
+served. With both off, a deployment now serves `password/methods/`,
+`password/change/`, `password/change/otp/{request,verify}/` and
+`password/forced-change/`. Every one of the manage routes needs a session.
+
+`password/reset/*` keeps its 0.55.0 behaviour: mounted only while a password
+door is on. Reset verify issues a session to whoever proves the e-mail or
+phone, so it is not reopened by default.
+
+### Added — two axes
+
+- `AUTH_PASSWORD_MANAGEMENT` (default `True`) — the four manage routes. Off:
+  they are not mounted.
+- `AUTH_PASSWORD_RESET` (default `False`) — opens `password/reset/*` while
+  password login and registration are off. Reset verify signs the caller in,
+  so this is a one-time-code sign-in door; the block is sensitive, and forcing
+  it open with `get_password_urls(enabled=True)` against its flags is the boot
+  error `stapel_core.surface.E001`.
+
+`llms.txt` budget raised to 8600 tokens for the two axes.
+
 ## [0.55.0] — 2026-12-07
 
 Minor, **breaking defaults**. No migration. Requires stapel-core 0.101.0

@@ -70,7 +70,9 @@ Public package API (`stapel_auth/__init__.py`, lazy `__all__`): `auth_settings`,
 | `AUTH_PHONE_LOGIN` / `AUTH_EMAIL_LOGIN` / `AUTH_SSO_LOGIN` / `AUTH_QR_LOGIN` / `AUTH_PASSKEY_LOGIN` / `AUTH_MAGIC_LINK_LOGIN` | `True` | Login method gates |
 | `AUTH_OAUTH_LOGIN` | `True` | Gates both OAuth doors. The redirect flow (`/oauth/{provider}/authorize/` → `/callback/`) is safe by construction. **`POST /oauth/login/` — the token-body endpoint — is only safe once `OAUTH_ACCEPTED_AUDIENCES` pins which client IDs may vouch for an identity**; unpinned or unverifiable it refuses. See "The token-body OAuth endpoint" below |
 | `OAUTH_ACCEPTED_AUDIENCES` | `{}` | `{provider_id: [client_id, ...]}` — the OAuth client IDs a caller-supplied access token may have been issued to. A **list**, because one project legitimately has separate client IDs per platform (Google issues distinct Web / iOS / Android IDs). Unset for a provider = its own `client_id` from `OAUTH_PROVIDERS`. `no_env` — it is the trust anchor of the token-body endpoint |
-| `AUTH_PASSWORD_LOGIN` | `False` | Password login gate |
+| `AUTH_PASSWORD_LOGIN` | `False` | Password login gate. With `AUTH_PASSWORD_REGISTRATION` it also mounts `password/reset/*` (see "The password routes" below) |
+| `AUTH_PASSWORD_MANAGEMENT` | `True` | `GET password/methods/`, `password/change/`, `password/change/otp/{request,verify}/` — a signed-in account's own password, whatever method it signed in by. Every route needs a session |
+| `AUTH_PASSWORD_RESET` | `False` | Opens `password/reset/*` while password login and registration are both off. **`reset/{email,phone}/verify/` issue a session** to whoever proves the e-mail or phone, so on its own this axis is a one-time-code sign-in door. Sensitive block: forcing it open with `enabled=True` against its flags is `stapel_core.surface.E001` |
 | `AUTH_LEGACY_TOKEN_LOGIN` | `False` | The deprecated `POST /token/` alias of `/password/login/`. Off: the route answers 403 (and is not mounted at all by `get_sessions_urls()`). When on it also requires `AUTH_PASSWORD_LOGIN`, and applies the same lockout and the same `PASSWORD_LOGIN_STEP_UP` challenge as the dedicated path |
 | `OAUTH_STEP_UP` | `False` | TOTP challenge after OAuth login |
 | `PASSWORD_LOGIN_STEP_UP` | `True` | TOTP challenge after password login |
@@ -83,6 +85,26 @@ Public package API (`stapel_auth/__init__.py`, lazy `__all__`): `auth_settings`,
 The `AUTH_*` gates also drive the URL factories in `urls.py`: `include('stapel_auth.urls')` mounts everything (per-request 403 gating), or compose your own URLconf from `get_*_urls()` factories so disabled features 404.
 
 The boolean gates above are this module's **config axes** (capability-config.md §1 in the stapel workspace root): machine-readable metadata over `STAPEL_AUTH`, published as the fourth contract artifact `docs/capabilities.json` (see below). Each factory declares its gating flags and contributed URL patterns in `urls.py: GATE_REGISTRY` via the `_gated()` helper — the declaration lives where the gating executes, so the artifact cannot drift from the code.
+
+### The password routes — four blocks
+
+| Route | Block | Axis | Default | Issues a session? |
+|---|---|---|---|---|
+| `password/login/` | `password` | `AUTH_PASSWORD_LOGIN` or `AUTH_PASSWORD_REGISTRATION` | off | yes |
+| `password/register/` | `password` | same | off | yes |
+| `password/methods/` | `password.manage` | `AUTH_PASSWORD_MANAGEMENT` | **on** | no (session required) |
+| `password/change/` | `password.manage` | same | on | no (session required; keeps the caller's own session) |
+| `password/change/otp/request/` | `password.manage` | same | on | no (session required) |
+| `password/change/otp/verify/` | `password.manage` | same | on | re-mints a pair for the caller who already holds a session (a guest is promoted); never without one |
+| `password/reset/{email,phone}/request/` | `password.reset` | `AUTH_PASSWORD_LOGIN` or `AUTH_PASSWORD_REGISTRATION` or `AUTH_PASSWORD_RESET` | off | no |
+| `password/reset/{email,phone}/verify/` | `password.reset` | same | off | **yes**, public, on `SessionPath.PASSWORD_RESET` |
+| `password/forced-change/` | `password.forced_change` | none (always on) | on | yes, only for a valid first-login `challenge_token` |
+
+`password/forced-change/` is always on because every sign-in door — OTP,
+magic link, OAuth, SSO, QR, passkey, login grant, guest, not only the password
+ones — answers a flagged account with a `requires=password_change` challenge,
+and this route is its only resolver. Without a challenge token minted by one of
+those doors it refuses.
 
 ### The token-body OAuth endpoint — `OAUTH_ACCEPTED_AUDIENCES`
 

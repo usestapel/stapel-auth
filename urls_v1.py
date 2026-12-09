@@ -7,7 +7,7 @@ Composable per-feature urlpatterns factories. Hosts can either
 or assemble their own URLconf from the factories:
 
     from stapel_auth.urls import get_otp_urls, get_password_urls
-    urlpatterns = [*get_otp_urls(), *get_password_urls(enabled=True)]
+    urlpatterns = [*get_otp_urls(), *get_password_urls()]
 
 Each factory is gated by the corresponding AUTH_* feature flags from
 stapel_auth.conf (``enabled=None`` — the default — consults the flags,
@@ -74,6 +74,9 @@ GATE_REGISTRY: dict = {}
 #: turns into an unsilenceable boot error (stapel_core.surface.E001).
 _BLOCK_META = {
     'anonymous': (True, ''),
+    # Reset verify issues a session: forced open, it is a sign-in by
+    # one-time code that the configuration did not ask for.
+    'password.reset': (True, ''),
     'sso': (True, ''),
     'service_keys': (True, ''),
     'admin_api': (True, ''),
@@ -85,6 +88,7 @@ _BLOCK_META = {
     'capabilities': (False, "the frontend asks which doors exist before it can show any sign-in form"),
     'error_keys': (False, "internal registry read by the translation collector; out of the product contract"),
     'site': (False, "host to brand, asked before the first paint with no cookie and no account"),
+    'password.forced_change': (False, "resolves the first-login challenge any sign-in door answers a flagged account with; inert without a challenge token one of them minted"),
 }
 
 
@@ -228,26 +232,50 @@ def get_oauth_urls(enabled=None):
     ])
 
 
+#: The password doors. Reset rides them by default: a deployment that signs
+#: users in with a password lets them recover it.
+_PASSWORD_DOORS = ('AUTH_PASSWORD_LOGIN', 'AUTH_PASSWORD_REGISTRATION')
+
+
 def get_password_urls(enabled=None):
-    """Password login/change/reset/registration."""
-    return _gated('password', enabled, ('AUTH_PASSWORD_LOGIN', 'AUTH_PASSWORD_REGISTRATION'), [
+    """Password sign-in, account password management, reset, forced change.
+
+    Four blocks:
+
+    * ``password`` — ``login`` and ``register``, the password doors.
+    * ``password.manage`` — ``methods``, ``change``, ``change/otp/*``. Every
+      route needs a session, so it serves whoever signed in by any method:
+      ``AUTH_PASSWORD_MANAGEMENT``, on by default.
+    * ``password.reset`` — public, and ``reset/{email,phone}/verify/`` issue a
+      session: a reset is a sign-in by one-time code. Mounted while a password
+      door is on, or when ``AUTH_PASSWORD_RESET`` opens it on its own.
+    * ``password.forced_change`` — resolves the first-login challenge. Always
+      on: every sign-in door, not only the password ones, answers a flagged
+      account with a ``requires=password_change`` challenge
+      (``sessions.guard.first_login_error``), and this is its only resolver.
+
+    The routes keep their 0.55.0 order.
+    """
+    doors = _gated('password', enabled, _PASSWORD_DOORS, [
         path('password/login/', PasswordViewSet.as_view({'post': 'login'}), name='password_login'),
+        path('password/register/', PasswordViewSet.as_view({'post': 'register'}), name='password_register'),
+    ])
+    manage = _gated('password.manage', enabled, ('AUTH_PASSWORD_MANAGEMENT',), [
         path('password/methods/', PasswordViewSet.as_view({'get': 'methods'}), name='password_methods'),
         path('password/change/', PasswordViewSet.as_view({'post': 'change_direct'}), name='password_change'),
         path('password/change/otp/request/', PasswordViewSet.as_view({'post': 'change_otp_request'}), name='password_change_otp_request'),
         path('password/change/otp/verify/', PasswordViewSet.as_view({'post': 'change_otp_verify'}), name='password_change_otp_verify'),
+    ])
+    reset = _gated('password.reset', enabled, (*_PASSWORD_DOORS, 'AUTH_PASSWORD_RESET'), [
         path('password/reset/email/request/', PasswordViewSet.as_view({'post': 'reset_email_request'}), name='password_reset_email_request'),
         path('password/reset/email/verify/', PasswordViewSet.as_view({'post': 'reset_email_verify'}), name='password_reset_email_verify'),
         path('password/reset/phone/request/', PasswordViewSet.as_view({'post': 'reset_phone_request'}), name='password_reset_phone_request'),
         path('password/reset/phone/verify/', PasswordViewSet.as_view({'post': 'reset_phone_verify'}), name='password_reset_phone_verify'),
-        path('password/register/', PasswordViewSet.as_view({'post': 'register'}), name='password_register'),
-        # Forced first-login password change (org-program §C2). No conf flag
-        # of its own: the intermediate is driven by USER flags
-        # (password_change_required) — without a flagged account the endpoint
-        # is unreachable-in-practice and harmless, and it is only ever
-        # entered from a password login, so it rides this factory's gate.
+    ])
+    forced = _gated('password.forced_change', enabled, (), [
         path('password/forced-change/', PasswordViewSet.as_view({'post': 'forced_change'}), name='password_forced_change'),
     ])
+    return doors[:1] + manage + reset + doors[1:] + forced
 
 
 def get_qr_urls(enabled=None):

@@ -2,7 +2,7 @@
 
 User authentication and account access: sign-up and sign-in with email or phone one-time codes, passwords, social (OAuth) accounts, corporate SSO (SAML/OIDC), magic links, QR hand-off and passkeys; guest (anonymous) access; two-factor authentication and step-up verification; session and device management with a security audit trail.
 
-Contract: axes 36 · surface 18 · extension points 7 · operations 122 · error codes 147 · flows 4.
+Contract: axes 38 · surface 18 · extension points 7 · operations 122 · error codes 147 · flows 4.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -52,13 +52,19 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
 - AUTH_PASSWORD_DEANONYMIZES [bool, default false] — A password counts as signing up (90s-style accounts)
   When on, setting a password on a guest session turns it into a full registered account (login/password IS the identity). Off by default — a password is normally just a credential that makes a guest account portable, and only a verified anchor (email/phone/social) registers.
 - AUTH_PASSWORD_LOGIN [bool, default false] — Sign-in with a password
-  Existing users sign in with login and password (plus change/reset flows). Off by default.
-  gates 11 operation(s); kept mounted by AUTH_PASSWORD_REGISTRATION
+  Existing users sign in with login and password; password reset comes with it. Off by default.
+  gates 6 operation(s); kept mounted by AUTH_PASSWORD_REGISTRATION, AUTH_PASSWORD_RESET
+- AUTH_PASSWORD_MANAGEMENT [bool, default true] — Change your own password
+  A signed-in user sees which ways to change the password exist and changes it, by the current password or a one-time code. Needs a session, whatever the sign-in method. On by default.
+  gates 4 operation(s)
 - AUTH_PASSWORD_PLACEMENT [enum, default "overflow"] — Where the password sign-in method appears
   Controls whether password sign-in renders inline in the primary sign-in tabs, behind the "more" menu, or in the bottom button row. Purely presentational.
 - AUTH_PASSWORD_REGISTRATION [bool, default false] — Classic sign-up with a password
   New users can register with a login and password. Off by default — passwordless methods are the house default.
-  gates 11 operation(s); kept mounted by AUTH_PASSWORD_LOGIN
+  gates 6 operation(s); kept mounted by AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_RESET
+- AUTH_PASSWORD_RESET [bool, default false] — Password reset without password sign-in
+  Opens the forgotten-password flow while password sign-in and registration are off. Off by default; password sign-in or registration already opens it.
+  gates 4 operation(s); kept mounted by AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION
 - AUTH_PHONE_LOGIN [bool, default false] — Sign-in with a phone number
   Existing users sign in by receiving a one-time SMS code.
   gates 12 operation(s); kept mounted by AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_PHONE_REGISTRATION

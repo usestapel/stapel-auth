@@ -333,6 +333,17 @@ DEFAULTS = {
     'AUTH_OAUTH_LOGIN':      False,
     'AUTH_SSO_LOGIN':        False,
     'AUTH_PASSWORD_LOGIN':   False,
+    # Password management for a signed-in user: GET password/methods/,
+    # password/change/, password/change/otp/{request,verify}/. Every route
+    # needs a session, so it is independent of how the user signed in: a
+    # deployment with password login off still lets an account that has a
+    # password change it.
+    'AUTH_PASSWORD_MANAGEMENT': True,
+    # Opens password/reset/* while password login and password registration
+    # are both off. Those doors already mount reset. Reset verify ISSUES A
+    # SESSION to whoever proves the e-mail or phone, so on its own it is a
+    # one-time-code sign-in door; off until a deployment asks for it.
+    'AUTH_PASSWORD_RESET':   False,
     'AUTH_QR_LOGIN':         False,
     'AUTH_PASSKEY_LOGIN':    False,
     'AUTH_MAGIC_LINK_LOGIN': False,

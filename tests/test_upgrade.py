@@ -600,9 +600,22 @@ class URLFactoryEquivalenceTests(TestCase):
     def test_factories_gated_by_feature_flags(self):
         from stapel_auth import urls_v1 as auth_urls
 
-        # Password auth is disabled by default → factory yields nothing.
+        # Password doors are off by default: the factory yields the account's
+        # own password management and the first-login resolver, nothing else.
         with override_settings(STAPEL_AUTH={}):
-            self.assertEqual(auth_urls.get_password_urls(), [])
+            self.assertEqual(
+                set(self._collect(auth_urls.get_password_urls())),
+                {
+                    'password_methods', 'password_change',
+                    'password_change_otp_request', 'password_change_otp_verify',
+                    'password_forced_change',
+                },
+            )
+        with override_settings(STAPEL_AUTH={'AUTH_PASSWORD_MANAGEMENT': False}):
+            self.assertEqual(
+                set(self._collect(auth_urls.get_password_urls())),
+                {'password_forced_change'},
+            )
             self.assertTrue(auth_urls.get_qr_urls())  # default True
         with override_settings(STAPEL_AUTH={'AUTH_PASSWORD_LOGIN': True}):
             self.assertTrue(auth_urls.get_password_urls())
