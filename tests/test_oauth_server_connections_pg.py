@@ -322,24 +322,79 @@ def held_under_lock(monkeypatch):
     return state
 
 
-def _race_holder_first(holder, ender, state):
-    """*holder* takes the connection lock and waits; *ender* starts and
-    blocks on that lock; then the holder goes on."""
+def _lock_waiters() -> int:
+    """Backends of this database waiting for a row lock right now."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        return cursor.fetchone()[0]
 
-    def end_when_held():
-        state["holding"].wait(10)
-        timer = threading.Timer(0.3, state["release"].set)
-        timer.start()
-        ender()
 
-    errors, finished = _run_pair(holder, end_when_held)
-    assert finished, "deadlock or hang"
+def _race_holder_first(holder, ender, state, monkeypatch):
+    """*holder* takes the connection lock and pauses; *ender* starts and is
+    seen by PostgreSQL waiting for that lock; the holder goes on and gives
+    its answer, and only then does the ender, granted the lock, end the
+    connection. Every step waits on an event or on the server's lock
+    table, never on a clock, so the order is the same in every round."""
+    from stapel_auth.oauth_server import connections
+
+    answered = threading.Event()
+    ender_thread = {}
+    real_lock = connections.lock
+
+    def lock(pk, *args, **kwargs):
+        row = real_lock(pk, *args, **kwargs)
+        if threading.current_thread() is ender_thread.get("thread"):
+            assert answered.wait(20), "the holder never answered"
+        return row
+
+    monkeypatch.setattr(connections, "lock", lock)
+
+    def hold_then_answer():
+        try:
+            holder()
+        finally:
+            answered.set()
+
+    errors = []
+
+    def run(target):
+        def body():
+            from django.db import connection as own
+
+            try:
+                target()
+            except Exception as exc:  # noqa: BLE001 - a 500 in production
+                errors.append(repr(exc))
+            finally:
+                own.close()
+
+        return body
+
+    holding = threading.Thread(target=run(hold_then_answer))
+    holding.start()
+    assert state["holding"].wait(10), "the holder never took the lock"
+    ending = threading.Thread(target=run(ender))
+    ender_thread["thread"] = ending
+    ending.start()
+    for _ in range(2000):
+        if _lock_waiters():
+            break
+        threading.Event().wait(0.005)
+    else:
+        raise AssertionError("the ender never waited for the connection lock")
+    state["release"].set()
+    for thread in (holding, ending):
+        thread.join(30)
+    assert not holding.is_alive() and not ending.is_alive(), "deadlock or hang"
     assert not errors, errors
+    monkeypatch.setattr(connections, "lock", real_lock)
     state["holding"].clear()
     state["release"].clear()
 
 
-def test_exchange_holding_the_lock_then_disconnect(server, owner, settings, held_under_lock):
+def test_exchange_holding_the_lock_then_disconnect(server, owner, settings, held_under_lock, monkeypatch):
     """The exchange wins the lock: its token is minted, then the disconnect
     that waited blacklists it."""
     from stapel_auth.oauth_server.connections import end_connection
@@ -353,13 +408,14 @@ def test_exchange_holding_the_lock_then_disconnect(server, owner, settings, held
             lambda: answers.append(_exchange(tokens["access_token"])),
             lambda: end_connection(target.pk, "user_revoked"),
             held_under_lock,
+            monkeypatch,
         )
         (response,) = answers
         assert response.status_code == 200, response.content
         assert resource_service_status(response.json()["access_token"], settings) == 401
 
 
-def test_refresh_holding_the_lock_then_disconnect(server, owner, held_under_lock):
+def test_refresh_holding_the_lock_then_disconnect(server, owner, held_under_lock, monkeypatch):
     """The refresh wins the lock and rotates; the disconnect that waited
     revokes the new tokens too."""
     from stapel_auth.oauth_server.connections import end_connection
@@ -373,6 +429,7 @@ def test_refresh_holding_the_lock_then_disconnect(server, owner, held_under_lock
             lambda: answers.append(refresh(Client(), app, tokens["refresh_token"])),
             lambda: end_connection(target.pk, "user_revoked"),
             held_under_lock,
+            monkeypatch,
         )
         (response,) = answers
         assert response.status_code == 200, response.content
