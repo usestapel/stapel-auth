@@ -84,7 +84,10 @@ from .checks import login_url_problem, mount_refusal
 from .config import SERVED_GRANT_TYPES, default_resource
 from . import connections
 from .validators import (
+    begin_token_request,
     end_replayed_code,
+    end_token_request,
+    presented,
     principal_refusal,
     redirect_scheme_allowed,
     server_config,
@@ -820,7 +823,11 @@ class TokenView(ServedByPosture, DotTokenView):
         refusal = client_id_from_assertion(request)
         if refusal is not None:
             return refusal
-        return super().post(request, *args, **kwargs)
+        handle = begin_token_request()
+        try:
+            return super().post(request, *args, **kwargs)
+        finally:
+            end_token_request(handle)
 
     @method_decorator(sensitive_post_parameters("password", "client_secret"))
     def authorization_flow_token_response(self, request, *args, **kwargs):
@@ -843,28 +850,35 @@ class TokenView(ServedByPosture, DotTokenView):
                     return _oauth_error("invalid_grant", 400)
                 app_authorized.send(sender=self, request=request, token=token)
         else:
-            self._end_if_replayed(request, body)
+            self._end_if_replayed(status, body)
         response = HttpResponse(content=body, status=status)
         for key, value in headers.items():
             response[key] = value
         return response
 
     @staticmethod
-    def _end_if_replayed(request, body) -> None:
-        """A code exchange refused as ``invalid_grant`` for a code already
-        redeemed is a replay (OAuth 2.1 §4.1.3), whichever grant check
-        refused it: a concurrent exchange can redeem the code after this
-        request passed the code checks, so they alone cannot see it. A
-        refused client (``invalid_client``) never reaches the code, as in
-        the sequential case."""
-        if request.POST.get("grant_type") != "authorization_code":
+    def _end_if_replayed(status, body) -> None:
+        """A code exchange refused (any 400 but ``invalid_client``) for a
+        code already redeemed, presented by the application that redeemed it
+        (a confidential one authenticated), is a replay (OAuth 2.1 §4.1.3),
+        whichever check refused it: a concurrent exchange can redeem the
+        code after this request passed the code checks, so they alone cannot
+        see it. The client, grant type and code are the ones the validator
+        authenticated and read (:func:`.validators.presented`), never
+        re-read from the form: a request refused before its client was
+        authenticated or identified ends nothing."""
+        if status != 400:
             return
         try:
             error = json.loads(body).get("error")
         except (TypeError, ValueError, AttributeError):
             return
-        if error == "invalid_grant":
-            end_replayed_code(request.POST.get("code"))
+        if error == "invalid_client":
+            return
+        seen = presented()
+        if seen.get("grant_type") != "authorization_code":
+            return
+        end_replayed_code(seen.get("code"), seen.get("client"), authenticated=bool(seen.get("authenticated")))
 
 
 @method_decorator(csrf_exempt, name="dispatch")

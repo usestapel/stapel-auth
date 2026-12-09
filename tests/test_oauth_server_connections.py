@@ -1075,6 +1075,132 @@ def test_a_refused_client_presenting_a_redeemed_code_ends_nothing(server, browse
     assert _only_connection().status == "active"
 
 
+OTHER_PUBLIC_REDIRECT = "https://other.example.net/cb"
+VICTIM_SECRET = "confidential-client-secret-0123456789"
+
+
+def _present_spent_code(code, client_id, *, redirect_uri=APP_REDIRECT, **extra):
+    """The spent *code* presented again by *client_id*, with a verifier
+    that is not the code's."""
+    return Client().post(
+        "/token/",
+        {"grant_type": "authorization_code", "code": code, "client_id": client_id,
+         "redirect_uri": redirect_uri, "code_verifier": pkce_pair()[0]},
+        **extra,
+    )
+
+
+def test_a_spent_code_presented_by_another_client_ends_nothing(server, browser, app, settings):
+    """Only the application that redeemed the code ends its connection by
+    presenting it again: another client holding the leaked code is refused
+    and the connection stays."""
+    other = make_application(client_id="other-public-client", redirect_uris=(OTHER_PUBLIC_REDIRECT,))
+    code, verifier = obtain_code(browser, app)
+    tokens = exchange(Client(), app, code, verifier).json()
+    stranger = _present_spent_code(code, other.client_id, redirect_uri=OTHER_PUBLIC_REDIRECT)
+    assert stranger.status_code == 400 and _error(stranger) == "invalid_grant"
+    assert _only_connection().status == "active"
+    assert refresh(Client(), app, tokens["refresh_token"]).status_code == 200
+    own = _present_spent_code(code, app.client_id)
+    assert own.status_code == 400
+    assert _only_connection().end_reason == "token_replay", "inversion: the redeeming client does end it"
+
+
+def test_a_confidential_clients_spent_code_ends_only_with_its_secret(server, browser):
+    """A confidential application's code ends its connection only when the
+    presenting request authenticated as that application."""
+    victim = make_application(client_id="confidential-client", confidential=True, secret=VICTIM_SECRET)
+    public_twin = make_application(client_id="public-twin", redirect_uris=(APP_REDIRECT,))
+    code, verifier = obtain_code(browser, victim)
+    first = Client().post(
+        "/token/",
+        {"grant_type": "authorization_code", "code": code, "redirect_uri": APP_REDIRECT, "code_verifier": verifier},
+        HTTP_AUTHORIZATION=basic(victim.client_id, VICTIM_SECRET),
+    )
+    assert first.status_code == 200, first.content
+    wrong_secret = _present_spent_code(code, victim.client_id, HTTP_AUTHORIZATION=basic(victim.client_id, "wrong"))
+    assert wrong_secret.status_code == 401 and _error(wrong_secret) == "invalid_client"
+    no_secret = _present_spent_code(code, victim.client_id)
+    assert no_secret.status_code == 401 and _error(no_secret) == "invalid_client"
+    assert _present_spent_code(code, public_twin.client_id).status_code == 400
+    assert _only_connection().status == "active"
+    authenticated = _present_spent_code(code, victim.client_id, HTTP_AUTHORIZATION=basic(victim.client_id, VICTIM_SECRET))
+    assert authenticated.status_code == 400
+    assert _only_connection().end_reason == "token_replay"
+
+
+def test_a_refresh_grant_carrying_a_spent_code_ends_nothing(server, browser, app):
+    """Only a code exchange presents a code: ``code=`` on a refused refresh
+    request is not a replay."""
+    code, verifier = obtain_code(browser, app)
+    assert exchange(Client(), app, code, verifier).status_code == 200
+    refused = Client().post(
+        "/token/", {"grant_type": "refresh_token", "refresh_token": "not-a-token", "code": code, "client_id": app.client_id}
+    )
+    assert refused.status_code == 400 and _error(refused) == "invalid_grant"
+    assert _only_connection().status == "active"
+
+
+def test_a_replay_after_the_record_lifetime_ends_nothing(server, browser, app, clock):
+    """The redemption record lives the code lifetime (60 s) from the
+    exchange; a presentation after it is a plain refusal."""
+    code, verifier = obtain_code(browser, app)
+    assert exchange(Client(), app, code, verifier).status_code == 200
+    clock.advance(timedelta(seconds=61))
+    assert exchange(Client(), app, code, verifier).status_code == 400
+    assert _only_connection().status == "active"
+    second, second_verifier = obtain_code(browser, app)
+    assert exchange(Client(), app, second, second_verifier).status_code == 200
+    clock.advance(timedelta(seconds=59))
+    assert exchange(Client(), app, second, second_verifier).status_code == 400
+    assert _connections().get(status="ended").end_reason == "token_replay", "inversion: inside the lifetime it ends"
+
+
+@pytest.mark.parametrize("refusal", ["wrong_redirect", "no_verifier"])
+def test_a_presentation_refused_as_invalid_request_after_the_redemption_is_a_replay(
+    server, browser, app, monkeypatch, settings, refusal
+):
+    """The first exchange commits its tokens and has not deleted the grant
+    yet when a second presentation of the code, already past the code
+    checks, is refused by the redirect or PKCE check (``invalid_request``):
+    a refusal of a redeemed code by the client that redeemed it is a replay,
+    whatever error it carries."""
+    from stapel_auth.oauth_server.validators import StapelOAuth2Validator
+
+    code, verifier = obtain_code(browser, app)
+    original_challenge = StapelOAuth2Validator.get_code_challenge
+    original_invalidate = StapelOAuth2Validator.invalidate_authorization_code
+    first = {}
+
+    def grant_kept_while_the_first_answers(self, *args, **kwargs):
+        if first.get("running"):
+            return None
+        return original_invalidate(self, *args, **kwargs)
+
+    def first_exchange_lands_here(self, *args, **kwargs):
+        challenge = original_challenge(self, *args, **kwargs)
+        if not first:
+            first["running"] = True
+            first["response"] = exchange(Client(), app, code, verifier)
+            first["running"] = False
+        return challenge
+
+    monkeypatch.setattr(StapelOAuth2Validator, "get_code_challenge", first_exchange_lands_here)
+    monkeypatch.setattr(StapelOAuth2Validator, "invalidate_authorization_code", grant_kept_while_the_first_answers)
+    data = {"grant_type": "authorization_code", "code": code, "client_id": app.client_id,
+            "redirect_uri": APP_REDIRECT, "code_verifier": verifier}
+    if refusal == "wrong_redirect":
+        data["redirect_uri"] = "https://elsewhere.example.org/cb"
+    else:
+        del data["code_verifier"]
+    second = Client().post("/token/", data)
+    assert first["response"].status_code == 200
+    assert second.status_code == 400 and _error(second) == "invalid_request", second.content
+    connection = _only_connection()
+    assert (connection.status, connection.end_reason) == ("ended", "token_replay")
+    _assert_dead(first["response"].json(), app, settings)
+
+
 def test_a_refused_code_never_redeemed_ends_nothing(server, browser, app):
     """The catch-all acts on a redeemed code only: a wrong verifier for a
     fresh code is a plain refusal and the code still redeems."""

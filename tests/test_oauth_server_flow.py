@@ -317,14 +317,16 @@ def test_code_replay_revokes_what_the_code_minted(oauth_server, signed_in, clien
         assert not AccessToken.objects.filter(token_checksum=checksum(access)).exists()
 
 
-def test_code_replay_by_another_client_still_revokes(oauth_server, signed_in, client):
-    """The code leaked: whoever replays it, the first use's tokens die."""
+def test_code_replay_by_another_client_revokes_nothing(oauth_server, signed_in, client):
+    """The code leaked to another client: that client is refused, and the
+    tokens of the first use stay. Only the application that redeemed the
+    code ends them by presenting it again."""
     app = make_application()
     other = make_application(client_id="other-public-client")
     code, verifier = obtain_code(signed_in, app)
     tokens = exchange(client, app, code, verifier).json()
     assert exchange(client, other, code, verifier).status_code == 400
-    assert refresh(client, app, tokens["refresh_token"]).status_code == 400
+    assert refresh(client, app, tokens["refresh_token"]).status_code == 200
 
 
 def test_redeemed_codes_are_kept_only_for_the_code_lifetime(oauth_server, signed_in, client):

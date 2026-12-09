@@ -395,6 +395,18 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   the `ISSUER`'s, or that carries any userinfo, empty included (the rule of
   `LOGIN_URL`, `E025`); a malformed URL is reported, not raised.
 
+### Seventh review fixes (same unreleased slice)
+
+- A spent authorization code ends its connection only when the application
+  that redeemed it presents it again (a confidential application
+  authenticated): the redemption record stores the application
+  (`RedeemedAuthorizationCode.application_pk`, migration `0006`). Another
+  client holding a leaked code is refused and ends nothing. Such a
+  presentation ends the connection on any 400 but `invalid_client`
+  (`invalid_request` from the redirect or PKCE check included), judged once
+  in the token view from what the validator authenticated and read; the
+  validator no longer ends anything on its own.
+
 ## [0.55.0] — 2026-12-07
 
 Minor, **breaking defaults**. No migration. Requires stapel-core 0.101.0

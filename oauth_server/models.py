@@ -17,6 +17,11 @@ class RedeemedAuthorizationCode(models.Model):
     """
 
     code_checksum = models.CharField(max_length=64, unique=True)
+    # The pk of the django-oauth-toolkit application that redeemed the code:
+    # only that application presenting the code again ends what it minted.
+    # Not a foreign key: this table stays free of django-oauth-toolkit's
+    # migrations, and a row lives 60 s.
+    application_pk = models.BigIntegerField(null=True, blank=True)
     # The refresh-token family the exchange started; revoking it takes every
     # access and refresh token of the chain, rotated descendants included.
     token_family = models.UUIDField(null=True, blank=True)
