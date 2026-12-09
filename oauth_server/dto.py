@@ -103,11 +103,11 @@ class ConnectionActivityItem:
 
     Attributes:
         connection_id: The connection that read. Example: 550e8400-e29b-41d4-a716-446655440000
-        service: The service that answered (its service name). Example: recordings
-        route: The service's name for what was read (a route name, never a path or a query); the screen maps it to a label, an unknown one reads as "read data". Example: recording-transcript
-        object_id: The object read (the first identifier of the request's path), null for a list. Example: 7d1f3c2e-8a4b-4c6d-9e0f-1a2b3c4d5e6f
+        service: The service that answered (its service name); empty for an overflow row. Example: recordings
+        route: The service's name for what was read (a route name, never a path or a query); the screen maps it to a label, an unknown one reads as "read data"; empty for an overflow row. Example: recording-transcript
+        object_id: The object read (the first identifier of the request's path), null for a list and for an overflow row. Example: 7d1f3c2e-8a4b-4c6d-9e0f-1a2b3c4d5e6f
         workspace_id: The workspace the request named, null when it named none. Example: null
-        outcome: ok (answered), refused (outside the granted access) or error. Example: ok
+        outcome: ok (answered), refused (outside the granted access), error, or overflow (more distinct reads in this minute than are kept one by one, counted together). Example: ok
         count: Reads of this kind in this minute. Example: 3
         first_at: The first of them. Example: 2026-12-02T08:30:04Z
         last_at: The last of them. Example: 2026-12-02T08:30:41Z
@@ -124,6 +124,21 @@ class ConnectionActivityItem:
 
 
 @dataclass
+class ConnectionActivityTrimmed:
+    """
+    Activity of one connection that is no longer kept because the connection reached its row limit.
+
+    Attributes:
+        connection_id: The connection. Example: 550e8400-e29b-41d4-a716-446655440000
+        rows: Rows removed, oldest written first. Example: 12
+        last_at: The latest time any removed row recorded. Example: 2026-12-02T08:30:41Z
+    """
+    connection_id: str
+    rows: int
+    last_at: Optional[str] = None
+
+
+@dataclass
 class ConnectionActivityPage:
     """
     One page of the activity log, newest first.
@@ -135,6 +150,7 @@ class ConnectionActivityPage:
         has_next: Whether older rows exist. Example: false
         has_prev: Whether newer rows exist. Example: false
         count: Rows in this page. Example: 1
+        trimmed: For each connection in scope that reached its row limit, how many older rows were removed and the latest time they recorded; empty when none was.
     """
     items: list[ConnectionActivityItem] = field(default_factory=list)
     next_anchor: Optional[str] = None
@@ -142,3 +158,4 @@ class ConnectionActivityPage:
     has_next: bool = field(default=False, metadata={'example': False})
     has_prev: bool = field(default=False, metadata={'example': False})
     count: int = 0
+    trimmed: list[ConnectionActivityTrimmed] = field(default_factory=list)

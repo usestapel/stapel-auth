@@ -6,7 +6,11 @@ activity log (``stapel_auth.oauth_server.activity``), on a broker bus.
 Refuses to start unless ``AUTH_OAUTH_SERVER`` is on, the server's apps are
 installed and ``OAUTH_SERVER["ACTIVITY_TOPIC"]`` is set. On an in-process
 bus no consumer process can run; ``apps.ready`` subscribes the same function
-in-process instead.
+in-process instead. Every 1000 records, or ten minutes after it last did,
+it also deletes consumed record ids past the accept window and activity rows
+past ``RETENTION_DAYS`` (``activity.forget_if_due``), batch after batch until
+none is left; it waits for a connection lock (the in-process subscriber does
+not).
 """
 from django.core.management.base import CommandError
 
@@ -30,6 +34,7 @@ class Command(BaseBusConsumerCommand):
         return [topic]
 
     def handle_event(self, event: Event) -> None:
-        from stapel_auth.oauth_server.activity import consume
+        from stapel_auth.oauth_server.activity import consume, forget_if_due
 
         consume(event)
+        forget_if_due()

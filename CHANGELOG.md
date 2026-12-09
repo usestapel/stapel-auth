@@ -406,6 +406,22 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   (`invalid_request` from the redirect or PKCE check included), judged once
   in the token view from what the validator authenticated and read; the
   validator no longer ends anything on its own.
+- Activity log: a record is accepted only while its token lived
+  (`issued_at - 30 s <= occurred_at <= expires_at + 30 s`, else
+  `after_token`) and is stored at `min(occurred_at, now)`; a connection opens
+  at most `OAUTH_SERVER["ACTIVITY_MAX_NEW_ROWS_PER_MINUTE"]` (20; 1..1000)
+  distinct rows a minute, the rest of that minute counted in one `overflow`
+  row; the row cap trims by insertion order, never by a publisher's time,
+  and the connection keeps how many rows went and the latest time they
+  recorded (migration `0007`), which `GET connections/activity/` returns as
+  `trimmed`. The API lists nothing past `RETENTION_DAYS`.
+- Activity log: no record raises (a `jti` outside `[A-Za-z0-9_-]{1,64}`, a
+  lone surrogate in any text, a time that does not convert to UTC, any
+  non-database error and a `DataError` are `malformed`); the after-end
+  ERROR line is logged at most once per connection per 10 minutes (the
+  counter counts each record); the in-process subscriber never waits for a
+  connection lock (`busy`); the consumer forgets consumed ids and rows past
+  the retention itself, in batches, without consent-page traffic.
 
 ## [0.55.0] — 2026-12-07
 

@@ -137,9 +137,13 @@ CONFIG_DEFAULTS: dict = {
     # serves. A record from a service not listed here, or for a token minted
     # for another resource, is dropped. Needed with ACTIVITY_TOPIC (E032).
     "ACTIVITY_SERVICES": {},
-    # Activity rows one connection keeps at most; the oldest go first.
+    # Activity rows one connection keeps at most; the first written go first.
     # Bounds ACTIVITY_ROWS_BOUNDS.
     "ACTIVITY_MAX_ROWS_PER_CONNECTION": 2000,
+    # Distinct new activity rows one connection opens in one minute at most;
+    # further distinct reads of that minute are counted in one overflow row.
+    # Bounds ACTIVITY_NEW_ROWS_BOUNDS.
+    "ACTIVITY_MAX_NEW_ROWS_PER_MINUTE": 20,
     # Days an ended connection, and any activity row, is kept before the
     # sweep deletes it. Bounds RETENTION_DAYS_BOUNDS.
     "RETENTION_DAYS": 30,
@@ -163,6 +167,7 @@ CONNECTION_ABSOLUTE_BOUNDS = (24 * 3600, 366 * 24 * 3600)
 CONNECTION_CAP_BOUNDS = (1, 100)
 DELEGATION_LIFETIME_BOUNDS = (30, 300)
 ACTIVITY_ROWS_BOUNDS = (100, 100_000)
+ACTIVITY_NEW_ROWS_BOUNDS = (1, 1000)
 RETENTION_DAYS_BOUNDS = (7, 365)
 
 #: The only grants the token endpoint serves, for every client.
@@ -310,6 +315,7 @@ CONFIG_TYPES: dict = {
         isinstance(k, str) and _is_str_sequence(r) for k, r in v.items()
     )),
     "ACTIVITY_MAX_ROWS_PER_CONNECTION": ("an int (not a bool)", _is_int),
+    "ACTIVITY_MAX_NEW_ROWS_PER_MINUTE": ("an int (not a bool)", _is_int),
     "RETENTION_DAYS": ("an int (not a bool)", _is_int),
 }
 
@@ -492,13 +498,17 @@ def lifetime_problems(config: dict) -> list[str]:
         ("CONNECTION_MAX_PER_USER", CONNECTION_CAP_BOUNDS),
         ("DELEGATION_LIFETIME_SECONDS", DELEGATION_LIFETIME_BOUNDS),
         ("ACTIVITY_MAX_ROWS_PER_CONNECTION", ACTIVITY_ROWS_BOUNDS),
+        ("ACTIVITY_MAX_NEW_ROWS_PER_MINUTE", ACTIVITY_NEW_ROWS_BOUNDS),
         ("RETENTION_DAYS", RETENTION_DAYS_BOUNDS),
     ):
         value = resolved[key]
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-            unit = {"CONNECTION_MAX_PER_USER": "", "ACTIVITY_MAX_ROWS_PER_CONNECTION": " rows", "RETENTION_DAYS": " days"}.get(
-                key, " seconds"
-            )
+            unit = {
+                "CONNECTION_MAX_PER_USER": "",
+                "ACTIVITY_MAX_ROWS_PER_CONNECTION": " rows",
+                "ACTIVITY_MAX_NEW_ROWS_PER_MINUTE": " rows a minute",
+                "RETENTION_DAYS": " days",
+            }.get(key, " seconds")
             problems.append(f"{key}={value!r} is outside {low}..{high}{unit}")
     fresh = resolved["CONSENT_FRESH_LOGIN_SECONDS"]
     low, high = FRESH_LOGIN_BOUNDS

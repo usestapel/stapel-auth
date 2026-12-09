@@ -338,9 +338,11 @@ def touch(connection: Connection, now=None) -> None:
 # ---------------------------------------------------------------- lookups
 
 
-def lock(pk):
-    """The connection row *pk*, locked (call inside a transaction)."""
-    return Connection.objects.select_for_update().filter(pk=pk).first()
+def lock(pk, *, nowait: bool = False):
+    """The connection row *pk*, locked (call inside a transaction). With
+    *nowait* a row another transaction holds raises instead of waiting
+    (PostgreSQL: ``OperationalError``, SQLSTATE 55P03)."""
+    return Connection.objects.select_for_update(nowait=nowait).filter(pk=pk).first()
 
 
 def for_family(token_family, *, locked: bool = False):

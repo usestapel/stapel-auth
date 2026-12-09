@@ -40,7 +40,7 @@ from stapel_auth.tests.test_oauth_server_activity import (  # noqa: E402
     published,
     server,
 )
-from stapel_auth.tests.test_oauth_server_connections_pg import _together  # noqa: E402
+from stapel_auth.tests.test_oauth_server_connections_pg import _lock_waiters, _together  # noqa: E402
 
 __all__ = ["app", "published", "server"]
 
@@ -267,3 +267,65 @@ def test_a_late_record_for_an_already_ended_connection_during_erasure(server, ap
     assert results == ["unknown_connection"], results
     assert not Connection.objects.filter(pk=row.pk).exists()
     assert not _activity(connection_id=row.pk).exists()
+
+
+def test_the_in_process_consumer_never_waits_for_a_locked_connection(server, app, published):
+    """Inside a resource request the record is dropped (``busy``, counted)
+    while another transaction holds the connection; the broker consumer
+    waits for the lock and counts the record once it is released."""
+    import threading
+
+    from django.db import transaction
+
+    from stapel_auth.oauth_server import activity
+    from stapel_auth.oauth_server.models import Connection
+
+    person = _person(0)
+    _browser_, event = _one_record(person, app, published)
+    row = Connection.objects.get(user=person)
+    holding, release = threading.Event(), threading.Event()
+
+    def hold():
+        from django.db import connection as own
+
+        try:
+            with transaction.atomic():
+                Connection.objects.select_for_update().get(pk=row.pk)
+                holding.set()
+                assert release.wait(20)
+        finally:
+            own.close()
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert holding.wait(10)
+        before = _activity(connection=row).count()
+        assert activity.consume(_forge(event, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "busy"
+        activity.handle_in_process(_forge(event, path_params={"document_id": str(uuid.uuid4())}))
+        assert _activity(connection=row).count() == before
+        waited = []
+
+        def consume_waiting():
+            from django.db import connection as own
+
+            try:
+                waited.append(activity.consume(_forge(event, path_params={"document_id": str(uuid.uuid4())})))
+            finally:
+                own.close()
+
+        broker = threading.Thread(target=consume_waiting)
+        broker.start()
+        for _ in range(2000):
+            if _lock_waiters():
+                break
+            threading.Event().wait(0.005)
+        else:
+            raise AssertionError("the broker consumer did not wait for the lock")
+        assert waited == []
+    finally:
+        release.set()
+        holder.join(20)
+    broker.join(20)
+    assert waited == ["stored"]
+    assert _activity(connection=row).count() == before + 1

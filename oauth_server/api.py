@@ -231,6 +231,11 @@ class ConnectionViewSet(_ConnectedApplicationsAPI):
         return StapelResponse(status=204)
 
 
+#: Connections a page names in ``trimmed`` at most (a user holds at most
+#: CONNECTION_MAX_PER_USER live ones, plus the ended ones still kept).
+TRIMMED_LIMIT = 200
+
+
 class ActivityPagination(AnchorPagination):
     """Newest minute first, tie-safe on the row id. The minute a row was
     opened never moves, so a page boundary is stable while rows are counted.
@@ -261,8 +266,11 @@ class ConnectionActivityViewSet(_ConnectedApplicationsAPI):
         description=(
             "What connected applications read with the account's delegated access, newest first, "
             "counted per minute, service, route, object and outcome. Recent activity, not an audit "
-            "trail: a record a service could not deliver is missing. connection= narrows it to one "
-            "connection the user holds (404 otherwise). Refused (403) to a connected application itself."
+            "trail: a record a service could not deliver is missing, distinct reads past a per-minute "
+            "limit are counted in one overflow row, the oldest rows of a connection past its row limit "
+            "are removed (trimmed says how many), and nothing older than RETENTION_DAYS is listed. "
+            "connection= narrows it to one connection the user holds (404 otherwise). Refused (403) "
+            "to a connected application itself."
         ),
         parameters=[ConnectionActivityQuerySerializer],
         responses={
@@ -273,17 +281,32 @@ class ConnectionActivityViewSet(_ConnectedApplicationsAPI):
         },
     )
     def list_activity(self, request):
-        from .dto import ConnectionActivityItem, ConnectionActivityPage
+        from django.utils import timezone
+
+        from .connections import retention
+        from .dto import ConnectionActivityItem, ConnectionActivityPage, ConnectionActivityTrimmed
         from .models import Connection, ConnectionActivity
 
         query = self.get_list_query_serializer_class()(data=request.query_params)
         query.is_valid(raise_exception=True)
-        rows = ConnectionActivity.objects.filter(connection__user=request.user)
+        # The retention the purge applies, applied when reading too: a row
+        # past it is never shown, whether or not a sweep has deleted it yet.
+        rows = ConnectionActivity.objects.filter(
+            connection__user=request.user, bucket__gt=timezone.now() - retention()
+        )
+        held = Connection.objects.filter(user=request.user)
         connection_id = query.validated_data.get("connection")
         if connection_id is not None:
-            if not Connection.objects.filter(pk=connection_id, user=request.user).exists():
+            if not held.filter(pk=connection_id).exists():
                 return StapelErrorResponse(404, ERR_404_NOT_FOUND)
             rows = rows.filter(connection_id=connection_id)
+            held = held.filter(pk=connection_id)
+        trimmed = [
+            ConnectionActivityTrimmed(connection_id=str(pk), rows=count, last_at=_iso(last_at))
+            for pk, count, last_at in held.filter(activity_trimmed__gt=0)
+            .order_by("-activity_trimmed_last_at", "pk")
+            .values_list("pk", "activity_trimmed", "activity_trimmed_last_at")[:TRIMMED_LIMIT]
+        ]
         paginator = self.pagination_class()
         paginator.paginate_queryset(rows, request, view=self)
         state = paginator.page_state()
@@ -307,5 +330,6 @@ class ConnectionActivityViewSet(_ConnectedApplicationsAPI):
             has_next=state.has_next,
             has_prev=state.has_prev,
             count=len(paginator.page_items),
+            trimmed=trimmed,
         )
         return StapelResponse(self.get_list_response_serializer_class()(body))

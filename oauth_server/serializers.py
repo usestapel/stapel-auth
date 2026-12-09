@@ -7,6 +7,7 @@ from .dto import (
     ConnectedApplicationList,
     ConnectionActivityItem,
     ConnectionActivityPage,
+    ConnectionActivityTrimmed,
     ConnectionResource,
     ConnectionScope,
 )
@@ -45,6 +46,11 @@ class ConnectionListQuerySerializer(serializers.Serializer):
 class ConnectionActivityItemSerializer(StapelDataclassSerializer):
     class Meta:
         dataclass = ConnectionActivityItem
+
+
+class ConnectionActivityTrimmedSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = ConnectionActivityTrimmed
 
 
 class ConnectionActivityPageSerializer(StapelDataclassSerializer):

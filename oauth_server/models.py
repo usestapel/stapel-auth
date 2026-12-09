@@ -127,6 +127,10 @@ class Connection(models.Model):
     notified_at = models.DateTimeField(null=True, blank=True)
     # The per-user cap suppressed the notification: never requested later.
     notice_suppressed_at = models.DateTimeField(null=True, blank=True)
+    # Activity rows the per-connection cap trimmed, and the latest time one
+    # of them recorded: what the activity API says is missing.
+    activity_trimmed = models.PositiveIntegerField(default=0)
+    activity_trimmed_last_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         verbose_name = "connection"
@@ -194,16 +198,22 @@ class ConnectionActivity(models.Model):
     delegated token minted for it, a service bound to one of its resources).
     Never holds query text, titles, addresses, user agents, tokens or token
     ids. Goes with the connection (cascade); kept for ``RETENTION_DAYS``.
+    The minute and the times are never later than when the record was
+    consumed.
     """
 
     OK = "ok"
     REFUSED = "refused"
     ERROR = "error"
-    OUTCOMES = ((OK, "ok"), (REFUSED, "refused"), (ERROR, "error"))
+    # Distinct reads of a minute past ACTIVITY_MAX_NEW_ROWS_PER_MINUTE,
+    # counted in one row (no service, route or object).
+    OVERFLOW = "overflow"
+    OUTCOMES = ((OK, "ok"), (REFUSED, "refused"), (ERROR, "error"), (OVERFLOW, "overflow"))
 
     # Indexed by the unique constraint, whose leading column it is.
     connection = models.ForeignKey(Connection, on_delete=models.CASCADE, related_name="activity", db_index=False)
-    # The minute the first record of this row happened in.
+    # The minute the first record of this row happened in (never later than
+    # when it was consumed).
     bucket = models.DateTimeField()
     service = models.CharField(max_length=64)
     # The resource service's URL name (resolver view_name), never a path.

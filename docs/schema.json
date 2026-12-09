@@ -372,7 +372,7 @@
     "/auth/api/v1/connections/activity/": {
       "get": {
         "operationId": "auth_api_v1_connections_activity_retrieve",
-        "description": "What connected applications read with the account's delegated access, newest first, counted per minute, service, route, object and outcome. Recent activity, not an audit trail: a record a service could not deliver is missing. connection= narrows it to one connection the user holds (404 otherwise). Refused (403) to a connected application itself.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser, FirstPartyPrincipalOnly`",
+        "description": "What connected applications read with the account's delegated access, newest first, counted per minute, service, route, object and outcome. Recent activity, not an audit trail: a record a service could not deliver is missing, distinct reads past a per-minute limit are counted in one overflow row, the oldest rows of a connection past its row limit are removed (trimmed says how many), and nothing older than RETENTION_DAYS is listed. connection= narrows it to one connection the user holds (404 otherwise). Refused (403) to a connected application itself.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser, FirstPartyPrincipalOnly`",
         "summary": "Recent activity of connected applications",
         "parameters": [
           {
@@ -7978,18 +7978,18 @@
           },
           "service": {
             "type": "string",
-            "description": "The service that answered (its service name)",
+            "description": "The service that answered (its service name); empty for an overflow row",
             "example": "recordings"
           },
           "route": {
             "type": "string",
-            "description": "The service's name for what was read (a route name, never a path or a query); the screen maps it to a label, an unknown one reads as \"read data\"",
+            "description": "The service's name for what was read (a route name, never a path or a query); the screen maps it to a label, an unknown one reads as \"read data\"; empty for an overflow row",
             "example": "recording-transcript"
           },
           "object_id": {
             "type": "string",
             "nullable": true,
-            "description": "The object read (the first identifier of the request's path), null for a list",
+            "description": "The object read (the first identifier of the request's path), null for a list and for an overflow row",
             "example": "7d1f3c2e-8a4b-4c6d-9e0f-1a2b3c4d5e6f"
           },
           "workspace_id": {
@@ -7999,7 +7999,7 @@
           },
           "outcome": {
             "type": "string",
-            "description": "ok (answered), refused (outside the granted access) or error",
+            "description": "ok (answered), refused (outside the granted access), error, or overflow (more distinct reads in this minute than are kept one by one, counted together)",
             "example": "ok"
           },
           "count": {
@@ -8059,8 +8059,41 @@
             "type": "integer",
             "description": "Rows in this page",
             "example": 1
+          },
+          "trimmed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionActivityTrimmed"
+            },
+            "description": "For each connection in scope that reached its row limit, how many older rows were removed and the latest time they recorded; empty when none was"
           }
         }
+      },
+      "ConnectionActivityTrimmed": {
+        "type": "object",
+        "description": "Activity of one connection that is no longer kept because the connection reached its row limit.",
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "description": "The connection",
+            "example": "550e8400-e29b-41d4-a716-446655440000"
+          },
+          "rows": {
+            "type": "integer",
+            "description": "Rows removed, oldest written first",
+            "example": 12
+          },
+          "last_at": {
+            "type": "string",
+            "nullable": true,
+            "description": "The latest time any removed row recorded",
+            "example": "2026-12-02T08:30:41Z"
+          }
+        },
+        "required": [
+          "connection_id",
+          "rows"
+        ]
       },
       "ConnectionResource": {
         "type": "object",

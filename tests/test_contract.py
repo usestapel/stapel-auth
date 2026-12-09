@@ -128,6 +128,7 @@ OAUTH_SERVER_COMPONENTS = {
     "ConnectedApplicationList",
     "ConnectionActivityItem",
     "ConnectionActivityPage",
+    "ConnectionActivityTrimmed",
     "ConnectionResource",
     "ConnectionScope",
 }

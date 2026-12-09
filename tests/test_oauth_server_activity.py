@@ -10,6 +10,7 @@ from the record.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from datetime import timedelta
 
@@ -663,18 +664,22 @@ def test_the_sweep_runs_the_purge(record, user, monkeypatch):
 # ---------------------------------------------------------------- volume
 
 
-def test_rows_per_connection_are_capped_oldest_first(record, user, settings):
+def test_rows_per_connection_are_capped_first_written_first(record, user, settings):
+    """The trim follows insertion (pk), never a minute a publisher's clock
+    supplied: the record's own row, written first, goes first although the
+    rows written after it carry older minutes."""
     from stapel_auth.oauth_server.activity import consume
 
     _configure(settings, {**ACTIVITY_CONFIG, "ACTIVITY_MAX_ROWS_PER_CONNECTION": 100})
     mine = _connection(user)
-    oldest = _old_rows(mine, 2, n=100)
+    [first] = _rows()
+    older_minutes = _old_rows(mine, 2, n=100)
     assert len(_rows()) == 101
     assert consume(_forge(record, path_params={"document_id": str(uuid.uuid4())})) == "stored"
     rows = _rows()
     assert len(rows) == 100
-    gone = {row.pk for row in oldest} - {row.pk for row in rows}
-    assert gone == {min(oldest, key=lambda row: row.bucket).pk, sorted(oldest, key=lambda r: r.bucket)[1].pk}
+    gone = {first.pk, *(row.pk for row in older_minutes)} - {row.pk for row in rows}
+    assert gone == {first.pk, older_minutes[0].pk}
 
 
 def test_a_count_on_an_existing_row_trims_nothing(record, user, settings):
@@ -1097,3 +1102,302 @@ def test_the_defaults():
         CONFIG_DEFAULTS["ACTIVITY_MAX_ROWS_PER_CONNECTION"],
         CONFIG_DEFAULTS["RETENTION_DAYS"],
     ) == (None, {}, 2000, 30)
+
+
+# ---------------------------------------------------------------- poison records
+
+
+POISON = {
+    "lone surrogate in jti": {"jti": "ab\ud800cd"},
+    "jti outside its alphabet": {"jti": "ab cd/ef"},
+    "lone surrogate in actor": {"actor": "x\udfff"},
+    "lone surrogate in user_id": {"user_id": "1\ud800"},
+    "earliest datetime with an offset": {"occurred_at": "0001-01-01T00:00:00+23:59"},
+    "latest datetime with an offset": {"occurred_at": "9999-12-31T23:59:59-23:59"},
+    "status as float": {"status": 200.0},
+    "status huge": {"status": 10**30},
+    "user_id huge": {"user_id": 10**40},
+    "service with a non-ASCII digit": {"service": "docs-service١"},
+    "route with a newline": {"route": "docs-detail\n"},
+}
+
+
+@pytest.mark.parametrize("name", list(POISON))
+def test_a_poison_record_is_dropped_and_never_raises(record, name, counter):
+    """The broker command lets an exception through for redelivery: a record
+    that raised every time would block its partition, so no value may reach
+    the database in a shape it refuses."""
+    from stapel_auth.oauth_server.activity import consume
+
+    outcome = consume(_forge(record, **POISON[name]))
+    assert outcome not in {"stored", "duplicate"} or name in {"route with a newline"}, outcome
+    if name.startswith(("lone", "jti", "earliest", "latest", "status", "service")):
+        assert outcome == "malformed"
+    assert [row.count for row in _rows()][0] == 1
+
+
+def test_an_unexpected_error_while_judging_is_malformed_not_raised(record, monkeypatch, counter):
+    from django.db import OperationalError
+
+    from stapel_auth.oauth_server import activity
+
+    def broken(record, now, **kwargs):
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(activity, "_consume_locked", broken)
+    assert activity.consume(_forge(record)) == "malformed"
+    assert counter()[-1] == "malformed"
+
+    def database_down(record, now, **kwargs):
+        raise OperationalError("server closed the connection")
+
+    monkeypatch.setattr(activity, "_consume_locked", database_down)
+    with pytest.raises(OperationalError):
+        activity.consume(_forge(record))
+
+
+# ---------------------------------------------------------------- the token's lifetime bounds a record
+
+
+def _mint_of(record):
+    from stapel_auth.oauth_server.models import DelegatedMint
+
+    return DelegatedMint.objects.get(jti=record.payload["jti"])
+
+
+def test_a_record_after_its_token_expired_is_dropped(record):
+    from stapel_auth.oauth_server.activity import CLOCK_SKEW, consume
+
+    mint = _mint_of(record)
+    late = mint.expires_at + CLOCK_SKEW + timedelta(seconds=1)
+    assert consume(_forge(record, occurred_at=late.isoformat()), now=late) == "after_token"
+    edge = mint.expires_at + CLOCK_SKEW
+    assert consume(_forge(record, occurred_at=edge.isoformat()), now=edge) == "stored"
+
+
+def test_a_record_stamped_ahead_is_stored_at_the_time_it_was_consumed(record):
+    """A publisher's clock cannot place a row in the future: the minute and
+    the times stored are never later than the consumer's now."""
+    from stapel_auth.oauth_server.activity import consume
+
+    now = timezone.now()
+    ahead = now + timedelta(minutes=4)
+    assert consume(_forge(record, occurred_at=ahead.isoformat(), path_params={"document_id": str(uuid.uuid4())}),
+                   now=now) == "stored"
+    newest = _rows()[-1]
+    assert newest.bucket == now.replace(second=0, microsecond=0)
+    assert newest.first_at == newest.last_at == now
+
+
+# ---------------------------------------------------------------- new rows per minute
+
+
+def _minute_after_the_mint(record, minutes=2):
+    mint = _mint_of(record)
+    return mint.issued_at.replace(second=0, microsecond=0) + timedelta(minutes=minutes, seconds=5)
+
+
+def test_new_rows_per_minute_are_bounded_and_the_rest_fold_into_one_overflow_row(record, settings, browser, user):
+    from stapel_auth.oauth_server.activity import consume
+
+    _configure(settings, {**ACTIVITY_CONFIG, "ACTIVITY_MAX_NEW_ROWS_PER_MINUTE": 5})
+    at = _minute_after_the_mint(record)
+    documents = [str(uuid.uuid4()) for _ in range(12)]
+    outcomes = [
+        consume(_forge(record, occurred_at=at.isoformat(), path_params={"document_id": document}), now=at)
+        for document in documents
+    ]
+    assert outcomes == ["stored"] * 12
+    minute = at.replace(second=0, microsecond=0)
+    rows = _rows(bucket=minute)
+    assert len(rows) == 6
+    [overflow] = [row for row in rows if row.outcome == "overflow"]
+    assert (overflow.count, overflow.service, overflow.route, overflow.object_id, overflow.workspace_id) == (
+        7, "", "", "", "")
+    assert consume(_forge(record, occurred_at=at.isoformat(), path_params={"document_id": documents[0]}), now=at) == "stored"
+    [known] = _rows(bucket=minute, object_id=documents[0])
+    assert known.count == 2, "a row already open is counted on, never folded"
+    assert _rows(bucket=minute, outcome="overflow")[0].count == 7
+    listed = browser.get(ACTIVITY, {"limit": 200}).json()["items"]
+    [item] = [item for item in listed if item["outcome"] == "overflow"]
+    assert (item["route"], item["object_id"], item["count"]) == ("", None, 7)
+
+
+def test_the_bound_is_per_minute_and_per_connection(record, settings):
+    from stapel_auth.oauth_server.activity import consume
+
+    _configure(settings, {**ACTIVITY_CONFIG, "ACTIVITY_MAX_NEW_ROWS_PER_MINUTE": 2})
+    at = _minute_after_the_mint(record)
+    later = at + timedelta(minutes=1)
+    for when in (at, at, at, later, later):
+        consume(_forge(record, occurred_at=when.isoformat(), path_params={"document_id": str(uuid.uuid4())}), now=when)
+    assert sorted(row.outcome for row in _rows(bucket=at.replace(second=0, microsecond=0))) == ["ok", "ok", "overflow"]
+    assert sorted(row.outcome for row in _rows(bucket=later.replace(second=0, microsecond=0))) == ["ok", "ok"]
+
+
+@pytest.mark.parametrize("value, refused", [(0, True), (1, False), (20, False), (1000, False), (1001, True), (True, True)])
+def test_new_rows_per_minute_is_bounded(value, refused):
+    from stapel_auth.oauth_server.config import CONFIG_DEFAULTS, lifetime_problems, type_problems
+
+    assert CONFIG_DEFAULTS["ACTIVITY_MAX_NEW_ROWS_PER_MINUTE"] == 20
+    config = {**ACTIVITY_CONFIG, "ACTIVITY_MAX_NEW_ROWS_PER_MINUTE": value}
+    assert bool(lifetime_problems(config) or type_problems(config)) is refused
+
+
+# ---------------------------------------------------------------- trimming: insertion order, and a marker
+
+
+def test_the_trim_follows_insertion_order_and_future_stamps_shield_nothing(server, browser, app, user, published, settings):
+    """A publisher holding a jti stamps rows ahead of time; the trim keeps
+    the newest INSERTED rows, so a real read made afterwards stays."""
+    from stapel_auth.oauth_server.activity import consume
+
+    _configure(settings, {**ACTIVITY_CONFIG, "ACTIVITY_MAX_ROWS_PER_CONNECTION": 100,
+                          "ACTIVITY_MAX_NEW_ROWS_PER_MINUTE": 1000})
+    token = _connected(browser, app)
+    assert _read(token, f"/docs/{uuid.uuid4()}/").status_code == 200
+    [event] = published
+    ahead = (timezone.now() + timedelta(minutes=4)).isoformat()
+    for _ in range(100):
+        assert consume(_forge(event, occurred_at=ahead, path_params={"document_id": str(uuid.uuid4())})) == "stored"
+    real = uuid.uuid4()
+    assert _read(token, f"/docs/{real}/").status_code == 200
+    kept = _rows()
+    assert len(kept) == 100
+    assert any(row.object_id == str(real) for row in kept)
+
+
+def test_the_trim_leaves_a_marker_the_api_shows(record, user, settings, browser):
+    from stapel_auth.oauth_server.activity import consume
+
+    _configure(settings, {**ACTIVITY_CONFIG, "ACTIVITY_MAX_ROWS_PER_CONNECTION": 100})
+    mine = _connection(user)
+    first = _rows()[0]
+    _old_rows(mine, 1, n=99)
+    assert consume(_forge(record, path_params={"document_id": str(uuid.uuid4())})) == "stored"
+    assert consume(_forge(record, path_params={"document_id": str(uuid.uuid4())})) == "stored"
+    mine.refresh_from_db()
+    assert len(_rows()) == 100
+    assert first.pk not in {row.pk for row in _rows()}
+    assert mine.activity_trimmed == 2
+    body = browser.get(ACTIVITY).json()
+    assert body["trimmed"] == [{
+        "connection_id": str(mine.pk), "rows": 2,
+        "last_at": mine.activity_trimmed_last_at.isoformat(),
+    }]
+    narrowed = browser.get(ACTIVITY, {"connection": str(mine.pk)}).json()
+    assert narrowed["trimmed"] == body["trimmed"]
+
+
+def test_no_marker_while_nothing_was_trimmed(record, browser):
+    assert browser.get(ACTIVITY).json()["trimmed"] == []
+
+
+# ---------------------------------------------------------------- the alarm is rate-limited in the log
+
+
+def test_the_after_end_alarm_is_logged_once_per_connection_per_window(record, user, caplog, counter):
+    from stapel_auth.oauth_server.activity import ALARM_LOG_WINDOW, CLOCK_SKEW, consume
+
+    ended = _end(user)
+    late = ended.ended_at + timedelta(seconds=300) + CLOCK_SKEW + timedelta(seconds=1)
+    with caplog.at_level(logging.INFO, logger="stapel_auth.oauth_server.activity"):
+        results = [consume(_forge(record, occurred_at=late.isoformat()), now=late) for _ in range(20)]
+    assert results == ["after_end"] * 20
+    assert counter().count("after_end") == 20
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and "ALARM" in errors[0].getMessage()
+    from django.core.cache import cache
+
+    cache.clear()
+    with caplog.at_level(logging.INFO, logger="stapel_auth.oauth_server.activity"):
+        consume(_forge(record, occurred_at=late.isoformat()), now=late)
+    assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 2, (
+        f"a new window ({ALARM_LOG_WINDOW}) logs again"
+    )
+
+
+# ---------------------------------------------------------------- forgetting without consent-page traffic
+
+
+def test_the_broker_consumer_forgets_old_ids_and_rows_in_batches_until_done(record, user, monkeypatch):
+    from stapel_auth.management.commands.consume_oauth_activity import Command
+    from stapel_auth.oauth_server import activity
+    from stapel_auth.oauth_server.models import ConsumedAccessRecord
+
+    mine = _connection(user)
+    long_ago = timezone.now() - activity.ACCEPT_WINDOW - activity.FUTURE_SKEW - timedelta(minutes=1)
+    ConsumedAccessRecord.objects.bulk_create(
+        ConsumedAccessRecord(event_id=uuid.uuid4(), consumed_at=long_ago) for _ in range(25)
+    )
+    _old_rows(mine, 31, n=25)
+    monkeypatch.setattr(activity, "FORGET_BATCH", 10)
+    monkeypatch.setattr(activity, "FORGET_EVERY_RECORDS", 2)
+    monkeypatch.setattr(activity, "_forget_state", {"records": 0, "at": time.monotonic()})
+    command = Command()
+    command.handle_event(_forge(record))
+    assert ConsumedAccessRecord.objects.count() == 27, "not due after one record"
+    command.handle_event(_forge(record))
+    assert ConsumedAccessRecord.objects.count() == 3
+    assert len(_rows()) == 1
+    assert sum(row.count for row in _rows()) == 3
+
+
+def test_the_in_process_consumer_forgets_one_batch_when_due(record, user, monkeypatch):
+    from stapel_auth.oauth_server import activity
+    from stapel_auth.oauth_server.models import ConsumedAccessRecord
+
+    long_ago = timezone.now() - activity.ACCEPT_WINDOW - activity.FUTURE_SKEW - timedelta(minutes=1)
+    ConsumedAccessRecord.objects.bulk_create(
+        ConsumedAccessRecord(event_id=uuid.uuid4(), consumed_at=long_ago) for _ in range(25)
+    )
+    monkeypatch.setattr(activity, "FORGET_BATCH", 10)
+    monkeypatch.setattr(activity, "FORGET_EVERY_RECORDS", 1)
+    monkeypatch.setattr(activity, "_forget_state", {"records": 0, "at": time.monotonic()})
+    activity.handle_in_process(_forge(record))
+    assert ConsumedAccessRecord.objects.count() == 17, "one batch of 10 inside a resource request"
+
+
+def test_forgetting_is_due_on_a_timer_too(record, monkeypatch):
+    from stapel_auth.oauth_server import activity
+
+    calls = []
+    monkeypatch.setattr(activity, "forget_expired", lambda now=None, max_batches=None: calls.append(max_batches) or 0)
+    monkeypatch.setattr(activity, "FORGET_EVERY_RECORDS", 10**9)
+    monkeypatch.setattr(activity, "_forget_state", {"records": 0, "at": 0.0})
+    activity.forget_if_due()
+    assert calls == [None], "the interval since the last run has passed"
+    activity.forget_if_due()
+    assert calls == [None], "not again inside the interval"
+
+
+# ---------------------------------------------------------------- the in-process consumer never waits on the lock
+
+
+def test_the_in_process_consumer_asks_for_the_lock_without_waiting(record, monkeypatch):
+    from stapel_auth.oauth_server import activity, connections
+
+    seen = []
+    real = connections.lock
+
+    def lock(pk, *, nowait=False):
+        seen.append(nowait)
+        return real(pk, nowait=nowait)
+
+    monkeypatch.setattr(connections, "lock", lock)
+    activity.handle_in_process(_forge(record))
+    activity.consume(_forge(record))
+    assert seen == [True, False]
+
+
+# ---------------------------------------------------------------- the API honours the retention
+
+
+def test_the_api_lists_only_rows_inside_the_retention(record, user, browser, settings):
+    mine = _connection(user)
+    _old_rows(mine, 31)
+    _old_rows(mine, 29)
+    assert len(_rows()) == 3
+    assert browser.get(ACTIVITY).json()["count"] == 2
+    _configure(settings, {**ACTIVITY_CONFIG, "RETENTION_DAYS": 30})
+    assert browser.get(ACTIVITY, {"connection": str(mine.pk)}).json()["count"] == 2

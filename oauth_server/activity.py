@@ -20,26 +20,30 @@ counted only when, under the connection's row lock:
 
 - the connection ``connection_id`` names exists (an erased one is gone, so a
   late record never recreates anything; this module never creates or changes
-  a connection);
+  a connection, the trim counters below aside);
 - its user is the record's ``user_id`` and its client the record's ``actor``;
 - the record's ``jti`` is a delegated token minted for THIS connection
   (``DelegatedMint``): a publisher cannot write for a connection whose token
   it never saw;
 - the record's ``service`` is bound (``ACTIVITY_SERVICES``) to the resource
-  the token was minted for, and that resource is one the connection granted.
+  the token was minted for, and that resource is one the connection granted;
+- the record happened while that token lived: ``issued_at - CLOCK_SKEW <=
+  occurred_at <= expires_at + CLOCK_SKEW``.
 
 What the bus cannot tell: who published. A service allowed to publish to the
 topic that saw a connection's token can claim another bound service's name
-for it. Anything else is dropped, counted
-(``stapel_auth_oauth_activity_total{outcome=...}``) and logged at INFO.
+for it, and add rows for that token's lifetime. Anything else is dropped,
+counted (``stapel_auth_oauth_activity_total{outcome=...}``) and logged at
+INFO.
 
 **What is stored**: the connection, the minute, the service, the route name
 (the resolver's ``view_name``, ``[A-Za-z0-9_.:-]``, at most 128), the first
 UUID path parameter that is not ``workspace_id``, the workspace id the
 request named (path or query ``workspace_id``), the outcome (``ok`` below
 400, ``refused`` for 401/403, ``error`` otherwise) and counts with first and
-last times. Never the method, query values, titles, addresses, user agents,
-tokens or token ids.
+last times. The minute and the times are ``min(occurred_at, now)``: a
+publisher's clock never places a row in the future. Never the method, query
+values, titles, addresses, user agents, tokens or token ids.
 
 **Idempotent**: a record's ``event_id`` is remembered
 (``ConsumedAccessRecord``) for :data:`ACCEPT_WINDOW`, and a record older than
@@ -48,26 +52,42 @@ that is not accepted at all, so a redelivery is never counted twice.
 **Late records**: one after the connection ended is kept while it could
 still be a read made before the end (``ended_at`` + ``DELEGATION_LIFETIME_SECONDS``
 + :data:`CLOCK_SKEW`). An ``ok`` read later than that means a revoked token
-was admitted: it is not stored, it is logged at ERROR and counted
-(``outcome="after_end"``). That counter is an alarm.
+was admitted: it is not stored, it is counted (``outcome="after_end"``, every
+record) and logged at ERROR at most once per connection per
+:data:`ALARM_LOG_WINDOW`. That counter is an alarm.
 
-**Volume**: at most ``ACTIVITY_MAX_ROWS_PER_CONNECTION`` rows per connection,
-the oldest trimmed when a new row is written. Write cost per delegated
-request: one connection row lock, one mint lookup, one consumed-id insert,
-one row update (or insert, plus a bounded trim query), one commit.
+**Volume**: a connection opens at most ``ACTIVITY_MAX_NEW_ROWS_PER_MINUTE``
+distinct rows in one minute; further distinct reads of that minute are
+counted in one ``overflow`` row (no service, route or object). At most
+``ACTIVITY_MAX_ROWS_PER_CONNECTION`` rows per connection: when a row is
+added past it, the first INSERTED rows go (never ordered by a time a
+publisher supplied), and the connection keeps how many were trimmed and the
+latest time they recorded (``activity_trimmed``,
+``activity_trimmed_last_at``), which the API shows. Write cost per delegated
+request: one connection row lock, one mint lookup, one consumed-id lookup and
+insert, one row update (or a count, an insert and a bounded trim), one
+commit.
+
+**Forgetting**: consumed ids past the accept window and rows past
+``RETENTION_DAYS`` are deleted by the consumer itself
+(:func:`forget_if_due`, every :data:`FORGET_EVERY_RECORDS` records or
+:data:`FORGET_INTERVAL`), in batches, as well as by the consent page's sweep.
 
 **Lock order**: the connection row first, then this module's rows; the
-consumer never takes a connection lock while holding an activity row.
+consumer never takes a connection lock while holding an activity row. The
+in-process subscriber runs inside a resource request: it never waits for a
+connection lock another transaction holds, it drops the record (``busy``).
 """
 from __future__ import annotations
 
 import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone as dt_timezone
 
-from django.db import IntegrityError, transaction
+from django.db import DatabaseError, DataError, IntegrityError, transaction
 from django.db.models import F
 from django.db.models.functions import Greatest, Least
 from django.utils import timezone
@@ -89,14 +109,29 @@ FUTURE_SKEW = timedelta(minutes=5)
 CLOCK_SKEW = timedelta(seconds=30)
 #: Rows one trim deletes at most.
 TRIM_BATCH = 100
+#: The ERROR line of the after-end alarm, at most once per connection per
+#: this window (the counter counts every record).
+ALARM_LOG_WINDOW = timedelta(minutes=10)
+#: The consumer forgets expired ids and rows every this many records ...
+FORGET_EVERY_RECORDS = 1000
+#: ... or when this long has passed since it last did.
+FORGET_INTERVAL = timedelta(minutes=10)
+#: Rows one forgetting statement deletes at most.
+FORGET_BATCH = 500
 #: Prometheus counter of consumed records by outcome.
 METRIC = "stapel_auth_oauth_activity_total"
 
 STORED = "stored"
 DUPLICATE = "duplicate"
 AFTER_END = "after_end"
+MALFORMED = "malformed"
+#: The in-process subscriber found the connection locked: dropped, never waited for.
+BUSY = "busy"
 
 _ROUTE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+#: A delegated token id as stapel-core mints it (a UUID); anything else is
+#: not a token this server minted.
+_JTI = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 WORKSPACE_KEY = "workspace_id"
 
@@ -119,7 +154,13 @@ class AccessRecord:
 
 
 def _text(value, limit: int) -> str | None:
+    """*value* when it is non-empty text of at most *limit* characters that
+    every database stores (no NUL, no lone surrogate), else ``None``."""
     if not isinstance(value, str) or not value or len(value) > limit or "\x00" in value:
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
         return None
     return value
 
@@ -159,7 +200,8 @@ def parse(event) -> AccessRecord | None:
         user_id = str(user_id)
     user_id = _text(user_id, 64)
     actor = _text(payload.get("actor"), 255)
-    jti = _text(payload.get("jti"), 64)
+    jti = payload.get("jti")
+    jti = jti if isinstance(jti, str) and _JTI.fullmatch(jti) else None
     outcome = _outcome(payload.get("status"))
     if not (event_id and connection_id and user_id and actor and jti and occurred and outcome):
         return None
@@ -167,9 +209,10 @@ def parse(event) -> AccessRecord | None:
         return None
     try:
         occurred_at = datetime.fromisoformat(occurred)
-    except ValueError:
-        return None
-    if occurred_at.tzinfo is None:
+        if occurred_at.tzinfo is None:
+            return None
+        occurred_at = occurred_at.astimezone(dt_timezone.utc)
+    except (ValueError, OverflowError):
         return None
     route = payload.get("route")
     route = route if isinstance(route, str) and _ROUTE.fullmatch(route) else ""
@@ -237,23 +280,49 @@ def _drop(outcome: str, record: AccessRecord | None = None) -> str:
     return outcome
 
 
-def consume(event, now=None) -> str:
+def _lock_unavailable(exc: DatabaseError) -> bool:
+    """*exc* is PostgreSQL refusing to wait for a row lock (``NOWAIT``)."""
+    cause = exc.__cause__
+    return getattr(cause, "sqlstate", None) == "55P03" or getattr(cause, "pgcode", None) == "55P03"
+
+
+def consume(event, now=None, *, wait: bool = True) -> str:
     """Count one access record, or drop it. Returns the outcome label
     (``stored``, ``duplicate`` or the reason it was dropped). A malformed or
-    foreign record never raises; a database failure does (the caller's bus
-    redelivers, and the consumed id makes that safe)."""
+    foreign record never raises: any error that is not the database's while
+    judging or writing it is ``malformed`` (counted), and so is a value the
+    database refuses (``DataError``). Any other database failure raises (the
+    caller's bus redelivers, and the consumed id makes that safe). With
+    *wait* false (the in-process subscriber, inside a resource request) a
+    connection row another transaction holds drops the record (``busy``)
+    instead of waiting for it."""
     if activity_topic() is None:
         return _drop("not_served")
-    record = parse(event)
+    try:
+        record = parse(event)
+    except Exception:
+        log.debug("oauth_server activity: an access record could not be read", exc_info=True)
+        record = None
     if record is None:
-        return _drop("malformed")
+        return _drop(MALFORMED)
     now = now or timezone.now()
     if record.occurred_at > now + FUTURE_SKEW:
         return _drop("future", record)
     if record.occurred_at < now - ACCEPT_WINDOW:
         return _drop("too_old", record)
-    with transaction.atomic(using=connections._db()):
-        outcome = _consume_locked(record, now)
+    try:
+        with transaction.atomic(using=connections._db()):
+            outcome = _consume_locked(record, now, wait=wait)
+    except DataError:
+        log.debug("oauth_server activity: the database refused a value of a record", exc_info=True)
+        return _drop(MALFORMED, record)
+    except DatabaseError as exc:
+        if not wait and _lock_unavailable(exc):
+            return _drop(BUSY, record)
+        raise
+    except Exception:
+        log.debug("oauth_server activity: a record could not be judged", exc_info=True)
+        return _drop(MALFORMED, record)
     if outcome == STORED:
         _count(STORED)
         return STORED
@@ -263,8 +332,8 @@ def consume(event, now=None) -> str:
     return _drop(outcome, record)
 
 
-def _consume_locked(record: AccessRecord, now) -> str:
-    connection = connections.lock(record.connection_id)
+def _consume_locked(record: AccessRecord, now, *, wait: bool = True) -> str:
+    connection = connections.lock(record.connection_id, nowait=not wait)
     if connection is None:
         return "unknown_connection"
     if str(connection.user_id) != record.user_id:
@@ -284,17 +353,34 @@ def _consume_locked(record: AccessRecord, now) -> str:
         return DUPLICATE
     ConsumedAccessRecord.objects.create(event_id=record.event_id, consumed_at=now)
     if connection.status == Connection.ENDED and record.occurred_at > _last_possible_read(connection):
+        # Judged before the token's own lifetime: a service that claims an
+        # admitted read this late is the alarm, whatever the token said.
         if record.outcome == ConnectionActivity.OK:
-            log.error(
-                "oauth_server activity: ALARM: %s answered an admitted read for connection %s at %s, "
-                "after it ended at %s (%s); its delegated tokens should have been refused",
-                record.service, connection.pk, record.occurred_at.isoformat(),
-                connection.ended_at.isoformat(), connection.end_reason,
-            )
+            _alarm(connection, record)
             return AFTER_END
         return "late"
-    _upsert(connection, record)
+    if record.occurred_at > mint.expires_at + CLOCK_SKEW:
+        return "after_token"
+    _upsert(connection, record, now)
     return STORED
+
+
+def _alarm(connection, record: AccessRecord) -> None:
+    """The ERROR line of an admitted read after the end, at most once per
+    connection per :data:`ALARM_LOG_WINDOW` (the counter counts each)."""
+    from django.core.cache import cache
+
+    try:
+        first = cache.add(f"stapel_auth:oauth_server:after_end:{connection.pk}", 1, int(ALARM_LOG_WINDOW.total_seconds()))
+    except Exception:
+        first = True
+    log_at = log.error if first else log.info
+    log_at(
+        "oauth_server activity: ALARM: %s answered an admitted read for connection %s at %s, "
+        "after it ended at %s (%s); its delegated tokens should have been refused",
+        record.service, connection.pk, record.occurred_at.isoformat(),
+        connection.ended_at.isoformat(), connection.end_reason,
+    )
 
 
 def _service_bound(service: str, mint, connection) -> bool:
@@ -313,8 +399,9 @@ def _last_possible_read(connection) -> datetime:
     return connection.ended_at + lifetime + CLOCK_SKEW
 
 
-def _upsert(connection, record: AccessRecord) -> None:
-    bucket = record.occurred_at.astimezone(dt_timezone.utc).replace(second=0, microsecond=0)
+def _upsert(connection, record: AccessRecord, now) -> None:
+    at = min(record.occurred_at, now)
+    bucket = at.astimezone(dt_timezone.utc).replace(second=0, microsecond=0)
     key = {
         "connection": connection,
         "bucket": bucket,
@@ -324,16 +411,39 @@ def _upsert(connection, record: AccessRecord) -> None:
         "workspace_id": record.workspace_id,
         "outcome": record.outcome,
     }
-    at = record.occurred_at
     if _bump(key, at):
         return
+    opened = (
+        ConnectionActivity.objects.filter(connection_id=connection.pk, bucket=bucket)
+        .exclude(outcome=ConnectionActivity.OVERFLOW)
+        .count()
+    )
+    if opened >= _config()["ACTIVITY_MAX_NEW_ROWS_PER_MINUTE"]:
+        key = {
+            "connection": connection,
+            "bucket": bucket,
+            "service": "",
+            "route": "",
+            "object_id": "",
+            "workspace_id": "",
+            "outcome": ConnectionActivity.OVERFLOW,
+        }
+        if _bump(key, at):
+            return
+    if _insert(key, at):
+        _trim(connection)
+
+
+def _insert(key: dict, at) -> bool:
+    """Insert the row *key*; True when this call inserted it (a concurrent
+    insert of the same key is counted on instead)."""
     try:
         with transaction.atomic(using=connections._db()):
             ConnectionActivity.objects.create(**key, count=1, first_at=at, last_at=at)
     except IntegrityError:
         _bump(key, at)
-        return
-    _trim(connection)
+        return False
+    return True
 
 
 def _bump(key: dict, at) -> bool:
@@ -345,21 +455,36 @@ def _bump(key: dict, at) -> bool:
 
 
 def _trim(connection) -> None:
+    """Keep the connection's newest ``ACTIVITY_MAX_ROWS_PER_CONNECTION``
+    rows by insertion (pk), never by a time a publisher supplied; count what
+    goes on the (locked) connection."""
     cap = _config()["ACTIVITY_MAX_ROWS_PER_CONNECTION"]
     excess = list(
         ConnectionActivity.objects.filter(connection_id=connection.pk)
-        .order_by("-bucket", "-pk")
-        .values_list("pk", flat=True)[cap : cap + TRIM_BATCH]
+        .order_by("-pk")
+        .values_list("pk", "last_at")[cap : cap + TRIM_BATCH]
     )
-    if excess:
-        ConnectionActivity.objects.filter(pk__in=excess).delete()
+    if not excess:
+        return
+    deleted, _ = ConnectionActivity.objects.filter(pk__in=[pk for pk, _ in excess]).delete()
+    latest = max(last_at for _, last_at in excess)
+    if connection.activity_trimmed_last_at is not None:
+        latest = max(latest, connection.activity_trimmed_last_at)
+    connection.activity_trimmed += deleted
+    connection.activity_trimmed_last_at = latest
+    Connection.objects.filter(pk=connection.pk).update(
+        activity_trimmed=connection.activity_trimmed, activity_trimmed_last_at=latest
+    )
 
 
 def handle_in_process(event) -> None:
     """The in-process subscriber: never lets a failure reach the publisher
-    (the resource service's response)."""
+    (the resource service's response), never waits for a connection lock
+    (a locked connection drops the record, ``busy``), and forgets at most one
+    batch when forgetting is due."""
     try:
-        consume(event)
+        consume(event, wait=False)
+        forget_if_due(max_batches=1)
     except Exception:
         _count("failed")
         log.exception("oauth_server activity: an access record could not be counted")
@@ -377,14 +502,64 @@ def ensure_in_process_consumer() -> bool:
     return True
 
 
-def forget_consumed(now=None) -> int:
-    """Delete consumed ids older than the accept window (bounded)."""
+def forget_consumed(now=None, *, batch: int | None = None) -> int:
+    """Delete one batch of consumed ids older than the accept window, by
+    ``consumed_at``. Returns how many went."""
     now = now or timezone.now()
     stale = list(
-        ConsumedAccessRecord.objects.filter(consumed_at__lt=now - ACCEPT_WINDOW - FUTURE_SKEW).values_list(
-            "pk", flat=True
-        )[: connections.SWEEP_LIMIT]
+        ConsumedAccessRecord.objects.filter(consumed_at__lt=now - ACCEPT_WINDOW - FUTURE_SKEW)
+        .order_by("consumed_at")
+        .values_list("pk", flat=True)[: batch or FORGET_BATCH]
     )
     if stale:
         ConsumedAccessRecord.objects.filter(pk__in=stale).delete()
     return len(stale)
+
+
+def forget_rows(now=None, *, batch: int | None = None) -> int:
+    """Delete one batch of activity rows opened before ``RETENTION_DAYS``,
+    skipping rows the consumer holds. Returns how many went."""
+    now = now or timezone.now()
+    with transaction.atomic(using=connections._db()):
+        stale = list(
+            ConnectionActivity.objects.select_for_update(skip_locked=True)
+            .filter(bucket__lt=now - connections.retention())
+            .values_list("pk", flat=True)[: batch or FORGET_BATCH]
+        )
+        if stale:
+            ConnectionActivity.objects.filter(pk__in=stale).delete()
+    return len(stale)
+
+
+def forget_expired(now=None, max_batches: int | None = None) -> int:
+    """Forget consumed ids past the accept window and activity rows past the
+    retention, in batches of :data:`FORGET_BATCH`, until none is left (or
+    *max_batches* of each ran). Returns how many rows went."""
+    now = now or timezone.now()
+    gone = 0
+    for forget in (forget_consumed, forget_rows):
+        rounds = 0
+        while max_batches is None or rounds < max_batches:
+            rounds += 1
+            deleted = forget(now, batch=FORGET_BATCH)
+            gone += deleted
+            if deleted < FORGET_BATCH:
+                break
+    return gone
+
+
+#: Records consumed and the monotonic time of the last forgetting, per process.
+_forget_state = {"records": 0, "at": time.monotonic()}
+
+
+def forget_if_due(max_batches: int | None = None) -> int:
+    """Run :func:`forget_expired` every :data:`FORGET_EVERY_RECORDS` calls or
+    when :data:`FORGET_INTERVAL` has passed since the last run; the consumers
+    call it after each record. Returns how many rows went."""
+    _forget_state["records"] += 1
+    elapsed = time.monotonic() - _forget_state["at"]
+    if _forget_state["records"] < FORGET_EVERY_RECORDS and elapsed < FORGET_INTERVAL.total_seconds():
+        return 0
+    _forget_state["records"] = 0
+    _forget_state["at"] = time.monotonic()
+    return forget_expired(max_batches=max_batches)
