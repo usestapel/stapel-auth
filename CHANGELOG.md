@@ -474,7 +474,12 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   turn, and only for a record whose token was minted for that connection.
   A record on the thread that holds its connection's turn is dropped at
   once (`reentrant`) instead of waiting 1 s for itself; the busy WARNING
-  says whether the row lock or the in-process queue was the cause.
+  says whether the row lock or the in-process queue was the cause. After a
+  stall (no turn finished for 1 s) the records of that connection skip the
+  queue wait for 5 s (`IN_PROCESS_QUEUE_STALL_SKIP`): dropped at once while
+  the turn is held, so a stuck holder no longer costs every later request
+  of that connection a second. MODULE.md states the subscriber's response
+  latency and its worst case.
 - The sweep a consent page runs is small (at most 5 connections ended, 25
   rows of each kind deleted); `manage.py oauth_server_sweep` drains a
   backlog step after step until nothing is due.

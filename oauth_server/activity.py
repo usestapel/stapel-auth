@@ -166,6 +166,16 @@ IN_PROCESS_QUEUE_TIMEOUT = timedelta(seconds=1)
 #: The longest a record waits in its queue however the queue moves: the
 #: resource request it rides on is never held longer.
 IN_PROCESS_QUEUE_LIMIT = timedelta(seconds=5)
+#: After a stall (no turn finished for :data:`IN_PROCESS_QUEUE_TIMEOUT`), the
+#: records of that connection do not wait for this long: each takes the turn
+#: if it is free and is dropped (``busy``) at once if not. A turn takes
+#: milliseconds and its database wait is bounded (250 ms), so a holder
+#: stuck for a whole second is stuck on something outside these bounds (a
+#: hung statement, a lost database connection, a paused process) that
+#: rarely clears within seconds; this many is the longest any record may
+#: wait anyway (:data:`IN_PROCESS_QUEUE_LIMIT`), and a holder that finishes
+#: ends the skip at the next record.
+IN_PROCESS_QUEUE_STALL_SKIP = timedelta(seconds=5)
 
 _ROUTE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 #: A delegated token id as stapel-core mints it (a UUID); anything else is
@@ -467,13 +477,14 @@ class _Queue:
     a waiter watches) and how many records hold or wait for a turn (the
     queue goes at none)."""
 
-    __slots__ = ("lock", "owner", "done", "users")
+    __slots__ = ("lock", "owner", "done", "users", "skip_until")
 
     def __init__(self):
         self.lock = threading.Lock()
         self.owner = None
         self.done = 0
         self.users = 0
+        self.skip_until = 0.0
 
 
 def _join(connection_id) -> _Queue:
@@ -502,16 +513,25 @@ def _part(connection_id, queue: _Queue) -> None:
 
 def _wait_turn(queue: _Queue) -> bool:
     """Take *queue*'s lock. False when no turn finished for
-    :data:`IN_PROCESS_QUEUE_TIMEOUT`, or after :data:`IN_PROCESS_QUEUE_LIMIT`
-    in all."""
+    :data:`IN_PROCESS_QUEUE_TIMEOUT` (a stall: for
+    :data:`IN_PROCESS_QUEUE_STALL_SKIP` after it the lock is only tried,
+    never waited for), or after :data:`IN_PROCESS_QUEUE_LIMIT` in all."""
     stall = IN_PROCESS_QUEUE_TIMEOUT.total_seconds()
     began = time.monotonic()
+    if queue.skip_until > began:
+        if not queue.lock.acquire(blocking=False):
+            return False
+        queue.skip_until = 0.0
+        queue.owner = threading.get_ident()
+        return True
     limit = began + IN_PROCESS_QUEUE_LIMIT.total_seconds()
     seen, moved = queue.done, began
     while True:
         now = time.monotonic()
         left = min(moved + stall, limit) - now
         if left <= 0:
+            if moved + stall <= limit:
+                queue.skip_until = now + IN_PROCESS_QUEUE_STALL_SKIP.total_seconds()
             return False
         if queue.lock.acquire(timeout=min(left, stall / 4)):
             queue.owner = threading.get_ident()

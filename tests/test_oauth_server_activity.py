@@ -1542,6 +1542,57 @@ def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(recor
     assert "queue" in warnings[0].getMessage() and "locked" not in warnings[0].getMessage(), warnings[0].getMessage()
 
 
+def _timed(call):
+    began = time.monotonic()
+    return call(), time.monotonic() - began
+
+
+def test_after_a_stall_records_of_that_connection_skip_the_wait(record, monkeypatch):
+    """A holder that does not finish its turn for IN_PROCESS_QUEUE_TIMEOUT
+    (1 s, the real value) costs the next record that second; for
+    IN_PROCESS_QUEUE_STALL_SKIP after it the records of that connection do
+    not wait: dropped at once while the turn is still held, taken at once
+    when it is free, and the queue waits normally again after that."""
+    from stapel_auth.oauth_server import activity
+
+    def fresh():
+        return _forge(record, path_params={"document_id": str(uuid.uuid4())})
+
+    connection_id = record.payload["connection_id"]
+    holder = activity._join(connection_id)
+    holder.lock.acquire()
+    try:
+        first, stalled = _timed(lambda: activity.consume(fresh(), wait=False))
+        outcome, waited = _timed(lambda: activity.consume(fresh(), wait=False))
+        assert first == "busy" and stalled >= 0.8, (first, stalled)
+        assert outcome == "busy" and waited < 0.2, (outcome, waited)
+        began = time.monotonic()
+        assert [activity.consume(fresh(), wait=False) for _ in range(3)] == ["busy"] * 3
+        assert time.monotonic() - began < 0.3
+    finally:
+        holder.lock.release()
+        activity._part(connection_id, holder)
+    assert activity.consume(fresh(), wait=False) == "stored"
+
+
+def test_the_queue_stall_bound_is_one_second(record):
+    """IN_PROCESS_QUEUE_TIMEOUT as shipped: a record behind a holder that
+    does not finish is dropped after about 1 s, not later."""
+    from stapel_auth.oauth_server import activity
+
+    connection_id = record.payload["connection_id"]
+    holder = activity._join(connection_id)
+    holder.lock.acquire()
+    try:
+        outcome, waited = _timed(
+            lambda: activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+        )
+    finally:
+        holder.lock.release()
+        activity._part(connection_id, holder)
+    assert outcome == "busy" and 0.8 <= waited < 2.0, (outcome, waited)
+
+
 def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
     """The queue bound counts time without progress: a record behind a burst
     that drains one by one waits its turn past IN_PROCESS_QUEUE_TIMEOUT (a
