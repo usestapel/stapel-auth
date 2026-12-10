@@ -73,6 +73,9 @@
 - ``stapel_auth.E032`` — the activity log cannot be served:
   ``ACTIVITY_TOPIC`` is not a topic name, or is set with no service in
   ``ACTIVITY_SERVICES``, or a service name or bound resource is invalid.
+- ``stapel_auth.E033`` — no sign-in door is on (``urls_v1.ANY_SIGN_IN_FLAGS``):
+  the signed-out user sent to ``LOGIN_URL`` cannot get the first-party
+  session consent needs.
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 
@@ -408,6 +411,17 @@ def login_url_problem() -> str | None:
     return None
 
 
+def sign_in_door_open() -> bool:
+    """Whether any first-party sign-in door is on: consent needs a session
+    one of them issued."""
+    from stapel_core.django.surface import flags_on
+
+    from stapel_auth.conf import auth_settings
+    from stapel_auth.urls_v1 import ANY_SIGN_IN_FLAGS
+
+    return flags_on(auth_settings, ANY_SIGN_IN_FLAGS)
+
+
 def mounted_under_api() -> str | None:
     """The authorize path when it contains ``/api/`` (stapel-core's
     ``CsrfExemptAPIMiddleware`` keys on ``'/api/' in request.path``)."""
@@ -452,6 +466,18 @@ def check_oauth_server(app_configs=None, **kwargs):
                 hint="Set LOGIN_URL to a path on the authorization server's origin (such as '/signin/') "
                 "or to a URL on the ISSUER's origin.",
                 id="stapel_auth.E025",
+            )
+        )
+
+    if not sign_in_door_open():
+        errors.append(
+            checks.Error(
+                "AUTH_OAUTH_SERVER is on but no sign-in door is: the authorize view sends a "
+                "signed-out user to LOGIN_URL, and nothing there can issue the first-party "
+                "session that consent needs (me/ and logout/ are not mounted either).",
+                hint="Turn on at least one sign-in door (stapel_auth.urls_v1.ANY_SIGN_IN_FLAGS), "
+                "such as AUTH_EMAIL_LOGIN or AUTH_PASSWORD_LOGIN.",
+                id="stapel_auth.E033",
             )
         )
 

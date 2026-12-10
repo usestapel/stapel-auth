@@ -13,6 +13,7 @@ from importlib.util import find_spec
 import pytest
 
 from stapel_auth.oauth_server.config import FIXED, build_oauth2_provider_settings
+from stapel_auth.urls_v1 import ANY_SIGN_IN_FLAGS
 
 HAS_DOT = find_spec("oauth2_provider") is not None
 needs_dot = pytest.mark.skipif(not HAS_DOT, reason="needs the oauth-server extra")
@@ -111,6 +112,29 @@ def test_checks_silent_while_the_gate_is_off(settings):
 @needs_dot
 def test_checks_clean_on_a_built_config(settings):
     _configure(settings)
+    assert _run_check() == []
+
+
+def _doors_off(settings):
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, **{flag: False for flag in ANY_SIGN_IN_FLAGS}}
+
+
+@needs_dot
+def test_a_server_with_no_sign_in_door_is_a_check_error(settings):
+    """The authorize view sends a signed-out user to LOGIN_URL to sign in by
+    a first-party door. With every door off nothing there issues a session,
+    and me/ and logout/ are not mounted either (ANY_SIGN_IN_FLAGS)."""
+    _configure(settings)
+    _doors_off(settings)
+    assert _ids(_run_check()) == ["stapel_auth.E033"]
+
+
+@needs_dot
+@pytest.mark.parametrize("door", ANY_SIGN_IN_FLAGS)
+def test_any_one_sign_in_door_serves_the_server(settings, door):
+    _configure(settings)
+    _doors_off(settings)
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, door: True}
     assert _run_check() == []
 
 
