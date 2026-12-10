@@ -356,11 +356,10 @@ def touch(connection: Connection, now=None) -> None:
 # ---------------------------------------------------------------- lookups
 
 
-def lock(pk, *, nowait: bool = False):
-    """The connection row *pk*, locked (call inside a transaction). With
-    *nowait* a row another transaction holds raises instead of waiting
-    (PostgreSQL: ``OperationalError``, SQLSTATE 55P03)."""
-    return Connection.objects.select_for_update(nowait=nowait).filter(pk=pk).first()
+def lock(pk):
+    """The connection row *pk*, locked ``FOR UPDATE`` (call inside a
+    transaction)."""
+    return Connection.objects.select_for_update().filter(pk=pk).first()
 
 
 def for_family(token_family, *, locked: bool = False):
@@ -552,10 +551,14 @@ def blacklist_mints(minted, now=None) -> list:
     """Put every ``(jti, expires_at)`` into stapel-core's revocation store
     for the rest of its lifetime, in order: every service that admits
     delegated tokens refuses them from then on. Returns the ``(jti,
-    expires_at)`` the store did not take. A refusal (the store answered no)
-    moves on to the next; the first exception (the store unreachable, a
-    timeout) stops, and every id not yet written is returned, so a store
-    that is down costs one failed call, not one per id. Never raises."""
+    expires_at)`` the store did not take. The first write the store does not
+    take stops the call, whether it answered False (stapel-core's
+    ``TokenBlacklist`` turns its cache's errors into False) or raised, and
+    so does :data:`STORE_BUDGET` of wall-clock time: every id not yet
+    written is returned, so a store that is down costs one failed write per
+    call, and a slow one at most about the budget. Never raises."""
+    import time
+
     if not minted:
         return []
     now = now or timezone.now()
@@ -567,16 +570,23 @@ def blacklist_mints(minted, now=None) -> list:
     except Exception:
         log.debug("oauth_server: the revocation store is unavailable", exc_info=True)
         return live_ones
-    refused = []
+    deadline = time.monotonic() + STORE_BUDGET.total_seconds()
     for index, (jti, expires_at) in enumerate(live_ones):
+        if index and time.monotonic() >= deadline:
+            return live_ones[index:]
         try:
             written = blacklist.blacklist_token(jti, expires_at - now + timedelta(seconds=1))
         except Exception:
             log.debug("oauth_server: the revocation store raised on a write", exc_info=True)
-            return refused + live_ones[index:]
+            written = False
         if not written:
-            refused.append((jti, expires_at))
-    return refused
+            return live_ones[index:]
+    return []
+
+
+#: Wall-clock time one flush or retry spends writing to the revocation
+#: store, at most (checked before each write); the rest stays pending.
+STORE_BUDGET = timedelta(seconds=1)
 
 
 def record_pending(connection_pk, minted, now) -> None:
@@ -663,32 +673,46 @@ def retry_pending_revocations(now=None, *, user_id=None) -> int:
     return _write_pending(rows, now)
 
 
-#: The connection list retries the user's pending revocations at most once
-#: per this many seconds (a GET never turns into a stream of store writes).
+#: A request path (the connection list, the token exchange, the consent
+#: page's sweep) retries pending revocations at most once per this many
+#: seconds per mark: no hot path repeats a failing burst.
 LIST_RETRY_INTERVAL_SECONDS = 30
+#: The mark the token exchange and the consent page's sweep share (they
+#: retry every user's pending ids).
+SHARED_RETRY_KEY = "stapel_auth:oauth_server:pending_retry:all"
 
 
 def list_retry_key(user_id) -> str:
     return f"stapel_auth:oauth_server:pending_retry:{user_id}"
 
 
-def retry_pending_for_list(user_id) -> int | None:
-    """The connection list's retry of the user's pending revocations, at
-    most once per :data:`LIST_RETRY_INTERVAL_SECONDS` per user (``None`` when
-    skipped). The sweep and the token exchange retry without this limit."""
+def retry_pending_throttled(key: str, now=None, *, user_id=None) -> int | None:
+    """:func:`retry_pending_revocations` (the user's, or every one), at most
+    once per :data:`LIST_RETRY_INTERVAL_SECONDS` per *key*; ``None`` when
+    skipped. Nothing pending costs one query and sets no mark. A cache that
+    fails counts as due: the store's own budget still bounds the call."""
     from django.core.cache import cache
 
     from .models import PendingRevocation
 
-    if not PendingRevocation.objects.filter(connection__user_id=user_id).exists():
+    pending = PendingRevocation.objects.all()
+    if user_id is not None:
+        pending = pending.filter(connection__user_id=user_id)
+    if not pending.exists():
         return 0
     try:
-        due = cache.add(list_retry_key(user_id), 1, LIST_RETRY_INTERVAL_SECONDS)
+        due = cache.add(key, 1, LIST_RETRY_INTERVAL_SECONDS)
     except Exception:
         due = True
     if not due:
         return None
-    return retry_pending_revocations(user_id=user_id)
+    return retry_pending_revocations(now, user_id=user_id)
+
+
+def retry_pending_for_list(user_id) -> int | None:
+    """The connection list's retry of the user's pending revocations, one
+    mark per user (:func:`retry_pending_throttled`)."""
+    return retry_pending_throttled(list_retry_key(user_id), user_id=user_id)
 
 
 def pending_revocation_ids(connection_pks, now=None) -> set:
@@ -806,7 +830,7 @@ def sweep(now=None) -> None:
     now = now or timezone.now()
     end_due(now, SWEEP_ENDS_PER_REQUEST)
     purge_retained(now, batch=SWEEP_DELETES_PER_REQUEST)
-    retry_pending_revocations(now)
+    retry_pending_throttled(SHARED_RETRY_KEY, now)
     retry_notifications(now)
 
 
@@ -890,7 +914,7 @@ def purge_retained(now=None, *, batch: int | None = None) -> int:
 def purge_mints(now=None, *, retry: bool = True) -> int:
     now = now or timezone.now()
     if retry:
-        retry_pending_revocations(now)
+        retry_pending_throttled(SHARED_RETRY_KEY, now)
     stale = list(
         DelegatedMint.objects.filter(expires_at__lte=now - MINT_RETENTION).values_list("pk", flat=True)[:SWEEP_LIMIT]
     )

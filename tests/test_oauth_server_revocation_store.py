@@ -136,7 +136,7 @@ def test_the_list_retries_pending_ids_at_most_once_per_interval(server, owner, u
         before = len(store.calls)
         assert owner.get(LIST, {"include": "ended"}).status_code == 200
         writes.append(len(store.calls) - before)
-    assert writes == [4, 0, 0]
+    assert writes == [1, 0, 0], "the first refusal stops the retry"
     store.mode = "ok"
     owner.get(LIST)
     assert [resource_service_status(token, settings) for token in minted] == [200] * 4, "still inside the interval"
@@ -191,3 +191,133 @@ def _row_of_family(tokens):
     from stapel_auth.oauth_server.models import Connection
 
     return Connection.objects.filter(status="active").get()
+
+
+# ---------------------------------------------------------------- the store as stapel-core ships it
+
+
+class _Backend:
+    """The cache behind stapel-core's real ``TokenBlacklist``: ``down``
+    (every write costs *latency*, then raises, which the class turns into
+    False) or up (every write costs *latency*, then is kept)."""
+
+    def __init__(self, *, down, latency=0.0):
+        self.down, self.latency, self.sets, self.kept = down, latency, 0, {}
+
+    def set(self, key, value, timeout=None):
+        import time
+
+        self.sets += 1
+        time.sleep(self.latency)
+        if self.down:
+            raise ConnectionError("cache unreachable")
+        self.kept[key] = value
+
+    def get(self, key, default=None):
+        return self.kept.get(key, default)
+
+
+@pytest.fixture
+def backend(monkeypatch):
+    from stapel_core.core import token_blacklist
+
+    holder = {}
+
+    def use(**kwargs):
+        holder["backend"] = _Backend(**kwargs)
+        monkeypatch.setattr(token_blacklist, "revocation_cache", lambda: holder["backend"])
+        return holder["backend"]
+
+    return use
+
+
+def test_a_real_store_down_costs_one_write_per_call_and_no_hot_path_repeats_it(server, owner, user, settings, backend):
+    """The real class answers False when its cache raises. The flush, the
+    list's retry, the exchange's retry and the consent page's sweep each
+    stop at the first failed write; the exchange and the sweep share one
+    retry mark, the list has one per user."""
+    from stapel_auth.oauth_server import connections as lib
+
+    tokens = full_flow(owner, make_application())
+    for _ in range(12):
+        _mint(tokens)
+    other = full_flow(owner, make_application(client_id="second-client"))
+    down = backend(down=True)
+    costs = {}
+
+    def cost(name, call):
+        down.sets = 0
+        call()
+        costs[name] = down.sets
+
+    cost("disconnect", lambda: owner.delete(_detail(_row_of(tokens).pk)))
+    cost("list", lambda: owner.get(LIST))
+    cost("list again", lambda: owner.get(LIST))
+    cost("exchange", lambda: _exchange(other["access_token"]))
+    cost("sweep", lib.sweep)
+    cost("exchange again", lambda: _exchange(other["access_token"]))
+    assert costs == {"disconnect": 1, "list": 1, "list again": 0, "exchange": 1, "sweep": 0, "exchange again": 0}
+    assert _pending() == 12
+
+
+def test_a_slow_store_is_given_a_bounded_time_per_call(server, owner, user, settings, backend):
+    """Every write is slow but succeeds: a flush stops once
+    STORE_BUDGET has passed and leaves the rest pending for the retry."""
+    import time
+
+    from stapel_auth.oauth_server import connections as lib
+
+    tokens = full_flow(owner, make_application())
+    for _ in range(12):
+        _mint(tokens)
+    slow = backend(down=False, latency=lib.STORE_BUDGET.total_seconds() / 4)
+    started = time.monotonic()
+    assert owner.delete(_detail(_row_of(tokens).pk)).status_code == 204
+    took = time.monotonic() - started
+    assert took < lib.STORE_BUDGET.total_seconds() * 1.6, took
+    flushed = slow.sets
+    assert 3 <= flushed <= 5
+    assert _pending() == 12 - flushed
+    left = lib.retry_pending_revocations()
+    assert left == _pending() < 12 - flushed, "the retry goes on where the flush stopped"
+
+
+def test_the_exposure_bound_with_the_real_store_down(server, owner, user, settings, backend):
+    """Dead at once at the end whatever the store does; a delegated token
+    already minted is admitted until a retry after the store recovers
+    writes its id, and never past its own lifetime."""
+    from datetime import timedelta
+
+    from django.core.cache import cache
+    from django.utils import timezone
+
+    from stapel_auth.oauth_server import connections as lib
+
+    app = make_application()
+    tokens = full_flow(owner, app)
+    minted = [_mint(tokens) for _ in range(3)]
+    backend(down=True)
+    assert owner.delete(_detail(_row(user).pk)).status_code == 204
+    assert refresh(Client(), app, tokens["refresh_token"]).status_code == 400
+    assert _introspect(tokens["access_token"]) == {"active": False}
+    assert _pending() == 3
+    backend(down=False)
+    assert [resource_service_status(token, settings) for token in minted] == [200, 200, 200]
+    cache.delete(lib.SHARED_RETRY_KEY)
+    lib.sweep()
+    assert [resource_service_status(token, settings) for token in minted] == [401, 401, 401]
+    assert _pending() == 0
+    backend(down=True)
+    later = full_flow(owner, app)
+    _mint(later)
+    assert owner.delete(_detail(_row_of(later).pk)).status_code == 204
+    assert _pending() == 1
+    assert lib.retry_pending_revocations(now=timezone.now() + timedelta(seconds=301)) == 0
+    assert _pending() == 0
+
+
+def _row_of(tokens):
+    from stapel_auth.oauth_server.models import Connection
+    from stapel_auth.tests.test_oauth_server_connections_pg import _connection_of
+
+    return Connection.objects.get(pk=_connection_of(tokens["refresh_token"]).pk)

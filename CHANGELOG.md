@@ -432,6 +432,12 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   costs one call, not one per `jti`, and never holds the user's or the
   connection's lock. The connection list retries a user's pending ids at
   most once per 30 s.
+- Revocation store writes stop at the first id the store does not take,
+  whether it answered False (stapel-core's `TokenBlacklist` turns cache
+  errors into False) or raised, and after 1 s of wall-clock time per call
+  (`connections.STORE_BUDGET`); the rest stays pending. The token exchange
+  and the consent page's sweep retry pending ids at most once per 30 s
+  (one shared mark), like the connection list does per user.
 - The new-connection notification retry takes the connections attempted
   longest ago first (`notice_attempted_at`, migration `0008`): requests that
   keep failing no longer hold all ten slots of every sweep. The attempt is
