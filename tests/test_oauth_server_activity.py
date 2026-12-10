@@ -1470,6 +1470,24 @@ def test_off_postgresql_both_consumers_take_the_lock_as_the_backend_waits(record
     assert len(seen) == 2
 
 
+def test_inside_a_callers_transaction_the_record_waits_for_its_commit(record, user, django_capture_on_commit_callbacks):
+    """The in-process consumer writes nothing in its caller's transaction
+    (the test case's own wrapping aside): the record is consumed when the
+    caller commits. PostgreSQL tests: ``test_oauth_server_activity_pg.py``."""
+    from django.db import transaction
+
+    from stapel_auth.oauth_server import activity
+
+    inside = _forge(record, path_params={"document_id": str(uuid.uuid4())})
+    with django_capture_on_commit_callbacks(execute=True) as callbacks:
+        with transaction.atomic():
+            assert activity.consume(inside, wait=False) == "deferred"
+            assert not _rows(object_id=inside.payload["path_params"]["document_id"])
+    assert len(callbacks) == 1
+    assert len(_rows(object_id=inside.payload["path_params"]["document_id"])) == 1
+    assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "stored"
+
+
 def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(record, monkeypatch, caplog):
     """Records of one connection queue in the process; one that waits past
     IN_PROCESS_QUEUE_TIMEOUT is dropped (busy, one WARNING), the next one in

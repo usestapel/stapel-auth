@@ -463,7 +463,13 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   most 250 ms (`lock_timeout`, replacing `NOWAIT`), the subscriber's own
   transaction commits with `synchronous_commit = off`, and the mint is read
   before the lock. `busy` drops log one WARNING per connection per 10
-  minutes.
+  minutes. The subscriber never writes inside a transaction of its caller:
+  there the record is consumed after the caller commits
+  (`transaction.on_commit`; a rollback loses it), so a host's transaction
+  no longer keeps the connection row locked, drops parallel reads as
+  `busy` or delays the user's disconnect; with autocommit off and no
+  atomic block the record is dropped (`manual_transaction`, unsupported)
+  and no session setting leaks into the host's transaction.
 - The sweep a consent page runs is small (at most 5 connections ended, 25
   rows of each kind deleted); `manage.py oauth_server_sweep` drains a
   backlog step after step until nothing is due.

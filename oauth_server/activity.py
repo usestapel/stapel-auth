@@ -75,11 +75,15 @@ commit.
 
 **Lock order**: the connection row first, then this module's rows; the
 consumer never takes a connection lock while holding an activity row. The
-in-process subscriber runs inside a resource request: on PostgreSQL it waits
-at most :data:`IN_PROCESS_LOCK_TIMEOUT` for the connection lock (``SET LOCAL
-lock_timeout`` around that one statement) and drops the record (``busy``)
-only when that passes; an application's own parallel reads queue behind
-each other for milliseconds and are all counted. Other databases wait as
+in-process subscriber runs inside a resource request and never writes in a
+transaction of its caller: inside one it consumes the record once the
+caller commits (``transaction.on_commit``, in a transaction of its own; a
+rollback loses the record), and with autocommit off and no atomic block
+(manual transaction management, unsupported) it drops it. In its own
+transaction, on PostgreSQL, it waits at most :data:`IN_PROCESS_LOCK_TIMEOUT`
+for the connection lock (``SET LOCAL lock_timeout``) and drops the record
+(``busy``) only when that passes; an application's own parallel reads queue
+behind each other for milliseconds and are all counted. Other databases wait as
 their backend does (SQLite serialises writers under its own busy timeout).
 The lock stays exclusive: the per-minute bound and the trim count rows
 under it, and a shared lock would let two consumers pass the bound together
@@ -136,6 +140,15 @@ MALFORMED = "malformed"
 #: The in-process subscriber waited :data:`IN_PROCESS_LOCK_TIMEOUT` for the
 #: connection lock and did not get it: dropped.
 BUSY = "busy"
+#: The in-process subscriber found its caller's transaction open: the
+#: record is consumed once the caller commits, in a transaction of its own
+#: (``transaction.on_commit``), and counted then with the outcome it gets;
+#: a rollback of the caller's transaction loses it. Not counted itself.
+DEFERRED = "deferred"
+#: The in-process subscriber found autocommit off with no atomic block (the
+#: caller manages its transaction itself; ``on_commit`` is not available):
+#: dropped, without a lock or a session setting. Unsupported.
+MANUAL_TRANSACTION = "manual_transaction"
 #: How long the in-process subscriber (inside a resource request) waits for
 #: the connection lock, at most (PostgreSQL ``lock_timeout``).
 IN_PROCESS_LOCK_TIMEOUT = timedelta(milliseconds=250)
@@ -317,7 +330,10 @@ def consume(event, now=None, *, wait: bool = True) -> str:
     caller's bus redelivers, and the consumed id makes that safe). With
     *wait* false (the in-process subscriber, inside a resource request) the
     connection lock is waited for at most :data:`IN_PROCESS_LOCK_TIMEOUT`;
-    past it the record is dropped (``busy``)."""
+    past it the record is dropped (``busy``); and nothing is written inside
+    a transaction of the caller: inside one, the record is consumed after
+    its commit (``deferred``), and with autocommit off and no atomic block
+    it is dropped (``manual_transaction``)."""
     if activity_topic() is None:
         return _drop("not_served")
     try:
@@ -334,7 +350,16 @@ def consume(event, now=None, *, wait: bool = True) -> str:
         return _drop("too_old", record)
     from django.db import connections as databases
 
-    outermost = not databases[connections._db()].in_atomic_block
+    database = databases[connections._db()]
+    if not wait:
+        held = _caller_transaction(database)
+        if held == "atomic":
+            transaction.on_commit(lambda: handle_in_process(event), using=connections._db(), robust=True)
+            return DEFERRED
+        if held == "manual":
+            _warn_manual()
+            return _drop(MANUAL_TRANSACTION, record)
+    outermost = database.get_autocommit() and not database.in_atomic_block
     queued = None
     if not wait:
         queued = _queue_for(record.connection_id)
@@ -367,36 +392,53 @@ def consume(event, now=None, *, wait: bool = True) -> str:
     return _drop(outcome, record)
 
 
+def _caller_transaction(database) -> str | None:
+    """``"atomic"`` while the caller holds an atomic block on *database*,
+    ``"manual"`` with autocommit off and no atomic block, else ``None``. A
+    test case's own wrapping block is not the caller's (as Django's
+    ``durable`` check reads it)."""
+    if any(not getattr(block, "_from_testcase", False) for block in database.atomic_blocks):
+        return "atomic"
+    if not database.in_atomic_block and not database.get_autocommit():
+        return "manual"
+    return None
+
+
+def _warn_manual() -> None:
+    """One WARNING per process or cache per :data:`ALARM_LOG_WINDOW` for
+    records dropped ``manual_transaction`` (the counter counts each)."""
+    if connections.claim_mark("stapel_auth:oauth_server:manual_transaction", int(ALARM_LOG_WINDOW.total_seconds())):
+        log.warning(
+            "oauth_server activity: a delegated read arrived with autocommit off and no atomic block (manual "
+            "transaction management, unsupported by the in-process activity log): its access records are dropped "
+            "(manual_transaction)"
+        )
+
+
 def _lock_connection(pk, *, wait: bool, outermost: bool):
-    """The connection row, locked. Without *wait*, on PostgreSQL, the lock
-    is waited for at most :data:`IN_PROCESS_LOCK_TIMEOUT` (``lock_timeout``,
-    local to the transaction; a timeout raises ``OperationalError``,
-    SQLSTATE 55P03). In a transaction of its own the commit also skips the
-    wait for the WAL flush (``synchronous_commit = off``): the lock is held
-    until the commit, and the flush is most of that time; a crash can lose
-    the last records of the log (recent activity, never an audit trail),
-    never corrupt it. Nested in a caller's transaction, the caller's
-    settings are restored once the lock is held and its commit is left
-    alone."""
+    """The connection row, locked. Without *wait*, on PostgreSQL, in the
+    consumer's own transaction (*outermost*: autocommit on and no atomic
+    block when it began), the lock is waited for at most
+    :data:`IN_PROCESS_LOCK_TIMEOUT` (``lock_timeout``, local to the
+    transaction; a timeout raises ``OperationalError``, SQLSTATE 55P03) and
+    the commit skips the wait for the WAL flush (``synchronous_commit =
+    off``): the lock is held until the commit, and the flush is most of that
+    time; a crash can lose the last records of the log (recent activity,
+    never an audit trail), never corrupt it. Both settings end with that
+    transaction. Anywhere else (the broker consumer, other databases, a test
+    case's wrapping transaction) the lock is waited for as the backend
+    waits, and no setting is touched."""
     from django.db import connections as databases
 
     database = databases[connections._db()]
-    if wait or database.vendor != "postgresql":
+    if wait or not outermost or database.vendor != "postgresql":
         return connections.lock(pk)
     bound = f"{int(IN_PROCESS_LOCK_TIMEOUT.total_seconds() * 1000)}ms"
     with database.cursor() as cursor:
-        if outermost:
-            cursor.execute(
-                "SELECT set_config('lock_timeout', %s, true), set_config('synchronous_commit', 'off', true)", [bound]
-            )
-            return connections.lock(pk)
-        cursor.execute("SELECT current_setting('lock_timeout')")
-        previous = cursor.fetchone()[0]
-        cursor.execute("SELECT set_config('lock_timeout', %s, true)", [bound])
-    row = connections.lock(pk)
-    with database.cursor() as cursor:
-        cursor.execute("SELECT set_config('lock_timeout', %s, true)", [previous])
-    return row
+        cursor.execute(
+            "SELECT set_config('lock_timeout', %s, true), set_config('synchronous_commit', 'off', true)", [bound]
+        )
+    return connections.lock(pk)
 
 
 _queues: dict = {}
@@ -611,11 +653,13 @@ def _trim(connection) -> None:
 def handle_in_process(event) -> None:
     """The in-process subscriber: never lets a failure reach the publisher
     (the resource service's response), waits for a connection lock at most
-    :data:`IN_PROCESS_LOCK_TIMEOUT` (then drops the record, ``busy``), and
-    forgets at most one batch when forgetting is due."""
+    :data:`IN_PROCESS_LOCK_TIMEOUT` (then drops the record, ``busy``),
+    writes nothing inside its caller's transaction (``deferred`` to its
+    commit, or ``manual_transaction``), and forgets at most one batch when
+    forgetting is due."""
     try:
-        consume(event, wait=False)
-        forget_if_due(max_batches=1)
+        if consume(event, wait=False) not in (DEFERRED, MANUAL_TRANSACTION):
+            forget_if_due(max_batches=1)
     except Exception:
         _count("failed")
         log.exception("oauth_server activity: an access record could not be counted")

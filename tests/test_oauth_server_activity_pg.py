@@ -400,3 +400,209 @@ def test_an_applications_parallel_reads_are_all_counted(server, app, published, 
             thread.join(30)
     counted = (_activity(connection=row).aggregate(n=Sum("count"))["n"] or 0) - before
     assert counted == 5 * parallel
+
+
+# ---------------------------------------------------------------- the in-process consumer and the caller's transaction
+
+
+def _session_settings(using=None):
+    """``[lock_timeout, synchronous_commit]`` of this thread's connection."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT current_setting('lock_timeout'), current_setting('synchronous_commit')")
+        return list(cursor.fetchone())
+
+
+def _on_its_own_thread(target, timeout=20):
+    """Run *target* on a thread with its own database connection; returns
+    ``(result, seconds)`` or raises what it raised."""
+    import threading
+    import time
+
+    out = {}
+
+    def run():
+        from django.db import connection as own
+
+        started = time.monotonic()
+        try:
+            out["result"] = target()
+        except BaseException as exc:  # noqa: BLE001
+            out["error"] = exc
+        finally:
+            out["seconds"] = time.monotonic() - started
+            own.close()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join(timeout)
+    assert not thread.is_alive(), "still running"
+    if "error" in out:
+        raise out["error"]
+    return out["result"], out["seconds"]
+
+
+def _locked_elsewhere(pk) -> bool:
+    """Whether another transaction holds the connection row right now."""
+    from django.db import OperationalError, transaction
+
+    from stapel_auth.oauth_server.models import Connection
+
+    def probe():
+        try:
+            with transaction.atomic():
+                Connection.objects.select_for_update(nowait=True).get(pk=pk)
+            return False
+        except OperationalError:
+            return True
+
+    return _on_its_own_thread(probe)[0]
+
+
+def _fresh(event):
+    return _forge(event, path_params={"document_id": str(uuid.uuid4())})
+
+
+def _object(event):
+    return event.payload["path_params"]["document_id"]
+
+
+def test_in_its_own_transaction_the_consumer_bounds_its_lock_wait_and_skips_the_flush(server, app, published, monkeypatch):
+    """Outermost (autocommit on, no atomic block): the consumer's own
+    transaction runs with ``lock_timeout = 250ms`` and ``synchronous_commit
+    = off``, and the session is back to its own settings after it."""
+    from stapel_auth.oauth_server import activity, connections
+
+    person = _person(0)
+    _, event = _one_record(person, app, published)
+    seen = []
+    real = connections.lock
+
+    def lock(pk):
+        row = real(pk)
+        seen.append(_session_settings())
+        return row
+
+    monkeypatch.setattr(connections, "lock", lock)
+    before = _session_settings()
+    assert activity.consume(_fresh(event), wait=False) == "stored"
+    assert seen == [["250ms", "off"]]
+    assert _session_settings() == before == ["0", "on"]
+
+
+def test_a_record_inside_a_callers_transaction_is_consumed_after_its_commit(server, app, published):
+    """A caller's transaction is open (a host middleware wrapping the request
+    in ``atomic``): nothing is written in it and nothing of the connection is
+    locked by it; the record is consumed once the caller commits, in a
+    transaction of its own. Meanwhile another thread's record is stored and
+    the user's disconnect is not held up."""
+    from django.db import transaction
+
+    from stapel_auth.oauth_server import activity, connections
+    from stapel_auth.oauth_server.models import Connection
+
+    person = _person(0)
+    _, event = _one_record(person, app, published)
+    row = Connection.objects.get(user=person)
+    inside, parallel = _fresh(event), _fresh(event)
+    with transaction.atomic():
+        assert activity.consume(inside, wait=False) == "deferred"
+        assert _session_settings() == ["0", "on"]
+        assert not _locked_elsewhere(row.pk)
+        outcome, _ = _on_its_own_thread(lambda: activity.consume(parallel, wait=False))
+        assert outcome == "stored"
+        ended, took = _on_its_own_thread(lambda: connections.end_connection(row.pk, connections.USER_REVOKED))
+        assert ended is True and took < 2, took
+        assert not _activity(connection=row, object_id=_object(inside)).exists()
+    assert _session_settings() == ["0", "on"]
+    assert _activity(connection=row, object_id=_object(inside)).count() == 1
+    assert _activity(connection=row, object_id=_object(parallel)).count() == 1
+
+
+def test_a_record_inside_a_transaction_the_caller_rolls_back_is_lost(server, app, published):
+    """The accepted cost of deferring: the caller's rollback takes the record."""
+    from django.db import transaction
+
+    from stapel_auth.oauth_server import activity
+    from stapel_auth.oauth_server.models import Connection
+
+    person = _person(0)
+    _, event = _one_record(person, app, published)
+    row = Connection.objects.get(user=person)
+    lost = _fresh(event)
+    with pytest.raises(RuntimeError):
+        with transaction.atomic():
+            assert activity.consume(lost, wait=False) == "deferred"
+            raise RuntimeError("the host rolls back")
+    assert not _activity(connection=row, object_id=_object(lost)).exists()
+    assert _session_settings() == ["0", "on"]
+
+
+def test_a_nested_read_in_an_atomic_request_is_recorded_after_the_view_commits(server, app, published, monkeypatch):
+    """``ATOMIC_REQUESTS``: a host view makes a nested delegated read, then
+    does its own work in the same transaction. The connection row is not
+    locked by the view's transaction, a parallel read of the application is
+    stored, the host's settings are its own, and the nested read is counted
+    once the view commits."""
+    from django.db import transaction
+    from django.test import Client, override_settings
+
+    from stapel_auth.oauth_server.models import Connection
+    from stapel_auth.tests import oauth_server_activity_urls as urls
+    from stapel_auth.tests.test_oauth_server_activity import RESOURCE_SIDE
+
+    monkeypatch.setitem(connection.settings_dict, "ATOMIC_REQUESTS", True)
+    person = _person(0)
+    token = _connected(_browser(person), app)
+    row = Connection.objects.get(user=person)
+    nested, parallel = uuid.uuid4(), uuid.uuid4()
+
+    def host_work(out):
+        out["in_atomic"] = connection.in_atomic_block
+        out["settings"] = _session_settings()
+        out["locked"] = _locked_elsewhere(row.pk)
+        out["parallel"] = _on_its_own_thread(lambda: _read(token, f"/docs/{parallel}/").status_code)[0]
+        out["parallel_rows"] = _on_its_own_thread(
+            lambda: _activity(connection=row, object_id=str(parallel)).count()
+        )[0]
+        with transaction.atomic():
+            out["host_write"] = Connection.objects.filter(pk=row.pk).update(last_used_at=row.last_used_at)
+
+    monkeypatch.setitem(urls.OUTER_HOOK, "after", host_work)
+    with override_settings(STAPEL_DELEGATION=RESOURCE_SIDE):
+        answer = Client(HTTP_AUTHORIZATION=f"Bearer {token}").get(f"/docs/{nested}/outer/")
+    assert answer.status_code == 200, answer.content
+    out = answer.json()
+    assert out["nested_status"] == 200 and out["in_atomic"] is True
+    assert out["settings"] == ["0", "on"]
+    assert out["locked"] is False
+    assert (out["parallel"], out["parallel_rows"]) == (200, 1)
+    assert out["host_write"] == 1
+    assert _activity(connection=row, object_id=str(nested), route="docs-detail").count() == 1
+    assert _session_settings() == ["0", "on"]
+
+
+def test_with_manual_transactions_the_record_is_dropped_untouched(server, app, published, caplog):
+    """Autocommit off and no atomic block (the host manages the transaction
+    itself): ``on_commit`` is not available, so the record is dropped
+    (``manual_transaction``, one WARNING per window), no session setting is
+    changed and no lock is taken."""
+    from django.db import transaction
+
+    from stapel_auth.oauth_server import activity
+    from stapel_auth.oauth_server.models import Connection
+
+    person = _person(0)
+    _, event = _one_record(person, app, published)
+    row = Connection.objects.get(user=person)
+    dropped = [_fresh(event) for _ in range(3)]
+    transaction.set_autocommit(False)
+    try:
+        assert [activity.consume(record, wait=False) for record in dropped] == ["manual_transaction"] * 3
+        assert _session_settings() == ["0", "on"]
+        assert not _locked_elsewhere(row.pk)
+    finally:
+        transaction.rollback()
+        transaction.set_autocommit(True)
+    assert not any(_activity(connection=row, object_id=_object(record)).exists() for record in dropped)
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "manual" in r.getMessage()]
+    assert len(warnings) == 1, [r.getMessage() for r in warnings]
