@@ -1523,6 +1523,34 @@ def test_a_record_on_the_thread_that_holds_the_turn_is_dropped_at_once(record, c
     assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "stored"
 
 
+def test_the_busy_warning_is_kept_per_connection(record, other, app, published, monkeypatch, caplog):
+    """One WARNING per connection per window: a busy connection does not
+    silence the warning of another."""
+    from stapel_auth.oauth_server import activity
+
+    monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_TIMEOUT", timedelta(milliseconds=50))
+    token = _connected(_browser(other), app)
+    published.clear()
+    assert _read(token, f"/docs/{uuid.uuid4()}/").status_code == 200
+    theirs = published[-1]
+    held = []
+    for event in (record, theirs):
+        queue = activity._join(event.payload["connection_id"])
+        queue.lock.acquire()
+        held.append((event.payload["connection_id"], queue))
+    try:
+        for event in (record, theirs, record, theirs):
+            outcome = activity.consume(_forge(event, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+            assert outcome == "busy"
+    finally:
+        for connection_id, queue in held:
+            queue.lock.release()
+            activity._part(connection_id, queue)
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING" and "busy" in r.getMessage()]
+    assert len(warnings) == 2, warnings
+    assert all(any(str(uuid.UUID(cid)) in text for text in warnings) for cid, _ in held), warnings
+
+
 def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(record, monkeypatch, caplog):
     """Records of one connection queue in the process; one that waits past
     IN_PROCESS_QUEUE_TIMEOUT is dropped (busy, one WARNING), the next one in
@@ -1648,13 +1676,23 @@ def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
 
     worker = threading.Thread(target=turns_finish_ahead)
     worker.start()
-    began = time.monotonic()
+    answer = []
+
+    def waiter():  # on its own thread: without the overall limit it fails, it does not hang the suite
+        began = time.monotonic()
+        answer.append((activity._wait_turn(endless), time.monotonic() - began))
+
+    waiting = threading.Thread(target=waiter, daemon=True)
     try:
-        assert activity._wait_turn(endless) is False
-        assert 0.25 < time.monotonic() - began < 0.6
+        waiting.start()
+        waiting.join(3)
+        assert answer, "the overall limit did not end the wait"
+        assert answer[0][0] is False
+        assert 0.25 < answer[0][1] < 0.6, answer
     finally:
         stop.set()
         worker.join(5)
+        waiting.join(5)
         endless.lock.release()
 
 

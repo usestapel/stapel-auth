@@ -175,7 +175,7 @@ def test_a_cache_without_an_answer_falls_back_to_a_mark_in_the_process(server, o
     owner.get(LIST)
     assert resource_service_status(minted, settings) == 200, "still inside the interval"
     real = lib._clock
-    monkeypatch.setattr(lib, "_clock", lambda: real() + lib.LIST_RETRY_INTERVAL_SECONDS + 1)
+    monkeypatch.setattr(lib, "_clock", lambda: real() + 31)
     owner.get(LIST)
     assert _pending() == 0
 
@@ -198,7 +198,7 @@ def test_the_shared_mark_without_a_cache_answer_retries_once_per_interval(server
         writes.append(len(store.calls) - before)
     assert writes == [1, 0, 0]
     real = lib._clock
-    monkeypatch.setattr(lib, "_clock", lambda: real() + lib.LIST_RETRY_INTERVAL_SECONDS + 1)
+    monkeypatch.setattr(lib, "_clock", lambda: real() + 31)
     before = len(store.calls)
     lib.sweep()
     assert len(store.calls) - before == 1
@@ -506,7 +506,7 @@ def test_a_failed_marked_retry_keeps_its_mark_until_the_interval_passes(server, 
     writes = []
     for step in ("first", "inside the interval", "after it"):
         if step == "after it":
-            later(lib.LIST_RETRY_INTERVAL_SECONDS + 1)
+            later(31)  # the documented 30 s, as a number: the interval itself is under test
         before = len(store.calls)
         lib.sweep()
         writes.append(len(store.calls) - before)
