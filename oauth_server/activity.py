@@ -360,15 +360,21 @@ def consume(event, now=None, *, wait: bool = True) -> str:
             _warn_manual()
             return _drop(MANUAL_TRANSACTION, record)
     outermost = database.get_autocommit() and not database.in_atomic_block
-    queued = None
-    if not wait:
-        queued = _queue_for(record.connection_id)
-        if not _wait_turn(queued):
-            _warn_busy(record)
-            return _drop(BUSY, record)
+    queued, turn = None, False
     try:
+        # Read before the queue and the lock (a mint row never changes;
+        # erasure is caught by the connection checks under the lock): a
+        # record without one (an unknown connection, a forged token) never
+        # creates a queue, and the locked part stays short.
+        mint = DelegatedMint.objects.filter(connection_id=record.connection_id, jti=record.jti).first()
+        if not wait and mint is not None:
+            queued = _join(record.connection_id)
+            if not _wait_turn(queued):
+                _warn_busy(record)
+                return _drop(BUSY, record)
+            turn = True
         with transaction.atomic(using=connections._db()):
-            outcome = _consume_locked(record, now, wait=wait, outermost=outermost)
+            outcome = _consume_locked(record, now, mint, wait=wait, outermost=outermost)
     except DataError:
         log.debug("oauth_server activity: the database refused a value of a record", exc_info=True)
         return _drop(MALFORMED, record)
@@ -382,7 +388,9 @@ def consume(event, now=None, *, wait: bool = True) -> str:
         return _drop(MALFORMED, record)
     finally:
         if queued is not None:
-            _leave(queued)
+            if turn:
+                _leave(queued)
+            _part(record.connection_id, queued)
     if outcome == STORED:
         _count(STORED)
         return STORED
@@ -441,31 +449,47 @@ def _lock_connection(pk, *, wait: bool, outermost: bool):
     return connections.lock(pk)
 
 
+#: The in-process queues of this process, by connection id: only while a
+#: record of that connection holds or waits for its turn.
 _queues: dict = {}
 _queues_guard = threading.Lock()
 
 
 class _Queue:
     """A connection's in-process queue: the lock its records take in turn,
-    and how many turns have finished (the progress a waiter watches)."""
+    how many turns have finished (the progress a waiter watches) and how
+    many records hold or wait for a turn (the queue goes at none)."""
 
-    __slots__ = ("lock", "done")
+    __slots__ = ("lock", "done", "users")
 
     def __init__(self):
         self.lock = threading.Lock()
         self.done = 0
+        self.users = 0
 
 
-def _queue_for(connection_id) -> _Queue:
+def _join(connection_id) -> _Queue:
     """The queue the in-process records of *connection_id* wait on in this
-    process (created on first use, kept for the process's life: one small
-    object per connection seen)."""
+    process, created when there is none; the caller counts as one of its
+    users until :func:`_part`. Called only for a record whose token was
+    minted for that connection."""
     connection_id = str(connection_id)
     with _queues_guard:
         queue = _queues.get(connection_id)
         if queue is None:
             queue = _queues[connection_id] = _Queue()
+        queue.users += 1
         return queue
+
+
+def _part(connection_id, queue: _Queue) -> None:
+    """The caller is done with *queue*; the queue goes once no record holds
+    or waits for it."""
+    connection_id = str(connection_id)
+    with _queues_guard:
+        queue.users -= 1
+        if queue.users <= 0 and _queues.get(connection_id) is queue:
+            del _queues[connection_id]
 
 
 def _wait_turn(queue: _Queue) -> bool:
@@ -506,10 +530,7 @@ def _warn_busy(record: AccessRecord) -> None:
         )
 
 
-def _consume_locked(record: AccessRecord, now, *, wait: bool = True, outermost: bool = False) -> str:
-    # Read before the lock (a mint row never changes; erasure is caught by
-    # the connection checks under the lock): the locked part stays short.
-    mint = DelegatedMint.objects.filter(connection_id=record.connection_id, jti=record.jti).first()
+def _consume_locked(record: AccessRecord, now, mint, *, wait: bool = True, outermost: bool = False) -> str:
     connection = _lock_connection(record.connection_id, wait=wait, outermost=outermost)
     if connection is None:
         return "unknown_connection"

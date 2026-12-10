@@ -1141,14 +1141,14 @@ def test_an_unexpected_error_while_judging_is_malformed_not_raised(record, monke
 
     from stapel_auth.oauth_server import activity
 
-    def broken(record, now, **kwargs):
+    def broken(record, now, mint, **kwargs):
         raise ValueError("unexpected")
 
     monkeypatch.setattr(activity, "_consume_locked", broken)
     assert activity.consume(_forge(record)) == "malformed"
     assert counter()[-1] == "malformed"
 
-    def database_down(record, now, **kwargs):
+    def database_down(record, now, mint, **kwargs):
         raise OperationalError("server closed the connection")
 
     monkeypatch.setattr(activity, "_consume_locked", database_down)
@@ -1381,7 +1381,7 @@ def test_the_busy_warning_without_a_cache_answer_is_logged_once_per_window_in_th
 
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_TIMEOUT", timedelta(milliseconds=50))
     _cache_without_answer(monkeypatch, answer)
-    queue = activity._queue_for(record.payload["connection_id"])
+    queue = activity._join(record.payload["connection_id"])
 
     def busy():
         return activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
@@ -1488,6 +1488,22 @@ def test_inside_a_callers_transaction_the_record_waits_for_its_commit(record, us
     assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "stored"
 
 
+def test_the_in_process_queues_hold_only_connections_being_consumed(record):
+    """Records naming 200 connections that do not exist create no queue,
+    and a connection's queue goes once its records are done."""
+    from stapel_auth.oauth_server import activity
+
+    before = set(activity._queues)
+    unknown = [
+        activity.consume(_forge(record, connection_id=str(uuid.uuid4())), wait=False) for _ in range(200)
+    ]
+    assert set(unknown) == {"unknown_connection"}
+    assert set(activity._queues) == before
+    assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "stored"
+    assert set(activity._queues) == before
+    assert str(uuid.UUID(record.payload["connection_id"])) not in activity._queues
+
+
 def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(record, monkeypatch, caplog):
     """Records of one connection queue in the process; one that waits past
     IN_PROCESS_QUEUE_TIMEOUT is dropped (busy, one WARNING), the next one in
@@ -1497,7 +1513,7 @@ def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(recor
     from stapel_auth.oauth_server import activity
 
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_TIMEOUT", timedelta(milliseconds=50))
-    queue = activity._queue_for(record.payload["connection_id"])
+    queue = activity._join(record.payload["connection_id"])
     with queue.lock:
         assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "busy"
         assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "busy"
@@ -1537,13 +1553,13 @@ def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
         started.wait(5)
         return worker
 
-    moving = activity._queue_for(uuid.uuid4())
+    moving = activity._join(uuid.uuid4())
     worker = burst(moving, turns=8, each=0.08)  # 640 ms in all, 80 ms a turn
     assert activity._wait_turn(moving) is True
     activity._leave(moving)
     worker.join(5)
 
-    stuck = activity._queue_for(uuid.uuid4())
+    stuck = activity._join(uuid.uuid4())
     worker = burst(stuck, turns=1, each=0.6)
     began = time.monotonic()
     assert activity._wait_turn(stuck) is False
@@ -1551,7 +1567,7 @@ def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
     worker.join(5)
 
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_LIMIT", timedelta(milliseconds=300))
-    endless = activity._queue_for(uuid.uuid4())
+    endless = activity._join(uuid.uuid4())
     endless.lock.acquire()
     stop = threading.Event()
 

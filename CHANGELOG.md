@@ -469,7 +469,9 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   no longer keeps the connection row locked, drops parallel reads as
   `busy` or delays the user's disconnect; with autocommit off and no
   atomic block the record is dropped (`manual_transaction`, unsupported)
-  and no session setting leaks into the host's transaction.
+  and no session setting leaks into the host's transaction. A connection's
+  in-process queue exists only while a record of it holds or waits for a
+  turn, and only for a record whose token was minted for that connection.
 - The sweep a consent page runs is small (at most 5 connections ended, 25
   rows of each kind deleted); `manage.py oauth_server_sweep` drains a
   backlog step after step until nothing is due.
