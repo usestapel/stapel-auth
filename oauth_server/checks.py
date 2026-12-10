@@ -73,11 +73,13 @@
 - ``stapel_auth.E032`` — the activity log cannot be served:
   ``ACTIVITY_TOPIC`` is not a topic name, or is set with no service in
   ``ACTIVITY_SERVICES``, or a service name or bound resource is invalid.
-- ``stapel_auth.E033`` — no sign-in door is on (``urls_v1.ANY_SIGN_IN_FLAGS``):
-  the signed-out user sent to ``LOGIN_URL`` cannot get the first-party
-  session consent needs.
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
+- ``stapel_auth.W017`` — no door of this library can issue a first, non-guest
+  session (``urls_v1.FIRST_SESSION_FLAGS``): unless the host serves its own
+  sign-in at ``LOGIN_URL``, a signed-out user sent there cannot get the
+  first-party session consent needs. A Warning: a host with its own sign-in
+  is a valid deployment, and an Error would stop ``migrate``.
 
 E009–E018, E020, E022–E024 and E026–E032 are also verified when ``get_oauth_server_urls()`` builds the URL
 patterns (:func:`mount_refusal`): Django runs no system checks at WSGI/ASGI
@@ -411,15 +413,15 @@ def login_url_problem() -> str | None:
     return None
 
 
-def sign_in_door_open() -> bool:
-    """Whether any first-party sign-in door is on: consent needs a session
-    one of them issued."""
+def first_session_door_open() -> bool:
+    """Whether a door that can issue a first, non-guest, first-party
+    session on its own is on (``urls_v1.FIRST_SESSION_FLAGS``)."""
     from stapel_core.django.surface import flags_on
 
     from stapel_auth.conf import auth_settings
-    from stapel_auth.urls_v1 import ANY_SIGN_IN_FLAGS
+    from stapel_auth.urls_v1 import FIRST_SESSION_FLAGS
 
-    return flags_on(auth_settings, ANY_SIGN_IN_FLAGS)
+    return flags_on(auth_settings, FIRST_SESSION_FLAGS)
 
 
 def mounted_under_api() -> str | None:
@@ -469,15 +471,17 @@ def check_oauth_server(app_configs=None, **kwargs):
             )
         )
 
-    if not sign_in_door_open():
+    if not first_session_door_open():
         errors.append(
-            checks.Error(
-                "AUTH_OAUTH_SERVER is on but no sign-in door is: the authorize view sends a "
-                "signed-out user to LOGIN_URL, and nothing there can issue the first-party "
-                "session that consent needs (me/ and logout/ are not mounted either).",
-                hint="Turn on at least one sign-in door (stapel_auth.urls_v1.ANY_SIGN_IN_FLAGS), "
-                "such as AUTH_EMAIL_LOGIN or AUTH_PASSWORD_LOGIN.",
-                id="stapel_auth.E033",
+            checks.Warning(
+                "AUTH_OAUTH_SERVER is on but no door of stapel-auth can issue a first, non-guest "
+                "session (stapel_auth.urls_v1.FIRST_SESSION_FLAGS: e-mail, phone, password, social "
+                "login, SSO, magic link): the authorize view sends a signed-out user to LOGIN_URL, "
+                "and consent needs a first-party session. Anonymous, QR, passkey, legacy-token and "
+                "login-grant doors cannot start one on their own.",
+                hint="Turn on one of FIRST_SESSION_FLAGS, or ignore this warning if the host serves "
+                "its own sign-in at LOGIN_URL and issues the first-party session itself.",
+                id="stapel_auth.W017",
             )
         )
 

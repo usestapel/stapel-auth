@@ -119,19 +119,56 @@ def _doors_off(settings):
     settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, **{flag: False for flag in ANY_SIGN_IN_FLAGS}}
 
 
+def test_first_session_doors_are_the_sign_in_doors_minus_the_named_exceptions():
+    """Every sign-in door is classified: it can issue a first, non-guest,
+    first-party browser session on its own, or it is named as an exception
+    with its reason. A new door fails here until someone decides."""
+    from stapel_auth import urls_v1
+
+    assert set(urls_v1.FIRST_SESSION_FLAGS) | set(urls_v1.NOT_A_FIRST_SESSION_FLAGS) == set(ANY_SIGN_IN_FLAGS)
+    assert not set(urls_v1.FIRST_SESSION_FLAGS) & set(urls_v1.NOT_A_FIRST_SESSION_FLAGS)
+    assert set(urls_v1.NOT_A_FIRST_SESSION_FLAGS) == {
+        "AUTH_ANONYMOUS",  # a guest session
+        "AUTH_QR_LOGIN",  # needs a device that is already signed in
+        "AUTH_PASSKEY_LOGIN",  # a passkey is registered from a session
+        "AUTH_LEGACY_TOKEN_LOGIN",  # a token another system minted
+        "AUTH_LOGIN_GRANT",  # a grant a trusted issuer minted
+    }
+
+
 @needs_dot
-def test_a_server_with_no_sign_in_door_is_a_check_error(settings):
-    """The authorize view sends a signed-out user to LOGIN_URL to sign in by
-    a first-party door. With every door off nothing there issues a session,
-    and me/ and logout/ are not mounted either (ANY_SIGN_IN_FLAGS)."""
+def test_a_server_with_no_first_session_door_is_a_check_warning(settings):
+    """The authorize view sends a signed-out user to LOGIN_URL. With no door
+    that can issue a first, non-guest session, this library cannot serve
+    that page; the host may serve its own sign-in there, so it is a Warning
+    (an Error would stop ``migrate``)."""
+    from django.core import checks
+
     _configure(settings)
     _doors_off(settings)
-    assert _ids(_run_check()) == ["stapel_auth.E033"]
+    found = _run_check()
+    assert _ids(found) == ["stapel_auth.W017"]
+    assert found[0].level == checks.WARNING
+    assert "LOGIN_URL" in found[0].msg and "own sign-in" in found[0].hint
 
 
 @needs_dot
-@pytest.mark.parametrize("door", ANY_SIGN_IN_FLAGS)
-def test_any_one_sign_in_door_serves_the_server(settings, door):
+@pytest.mark.parametrize("door", ["AUTH_ANONYMOUS", "AUTH_QR_LOGIN", "AUTH_PASSKEY_LOGIN", "AUTH_LEGACY_TOKEN_LOGIN", "AUTH_LOGIN_GRANT"])
+def test_a_door_that_cannot_issue_a_first_session_does_not_serve_the_server(settings, door):
+    _configure(settings)
+    _doors_off(settings)
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, door: True}
+    assert _ids(_run_check()) == ["stapel_auth.W017"]
+
+
+@needs_dot
+@pytest.mark.parametrize(
+    "door",
+    ["AUTH_EMAIL_LOGIN", "AUTH_EMAIL_REGISTRATION", "AUTH_PHONE_LOGIN", "AUTH_PHONE_REGISTRATION",
+     "AUTH_PASSWORD_LOGIN", "AUTH_PASSWORD_REGISTRATION", "AUTH_OAUTH_LOGIN", "AUTH_OAUTH_REGISTRATION",
+     "AUTH_SSO_LOGIN", "AUTH_SSO_REGISTRATION", "AUTH_MAGIC_LINK_LOGIN"],
+)
+def test_any_one_first_session_door_serves_the_server(settings, door):
     _configure(settings)
     _doors_off(settings)
     settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, door: True}

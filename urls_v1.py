@@ -132,6 +132,21 @@ ANY_SIGN_IN_FLAGS = (
     + _PASSKEY_DOORS + _MAGIC_LINK_DOORS + LOGIN_GRANT_FLAGS
 )
 
+#: The doors that can issue a first, non-guest, first-party browser session
+#: on their own: what a signed-out user the authorization server sends to
+#: ``LOGIN_URL`` can use (stapel_auth.W017).
+FIRST_SESSION_FLAGS = (
+    _EMAIL_DOORS + _PHONE_DOORS + _PASSWORD_DOORS + _OAUTH_DOORS + _SSO_DOORS + _MAGIC_LINK_DOORS
+)
+#: The other sign-in doors: a guest session (anonymous), one that needs a
+#: device already signed in (QR), a passkey (registered from a session), and
+#: credentials another system minted (the legacy token, a login grant).
+#: tests/test_oauth_server_config.py pins that the two tuples cover
+#: ANY_SIGN_IN_FLAGS.
+NOT_A_FIRST_SESSION_FLAGS = (
+    _ANONYMOUS_DOORS + _QR_DOORS + _PASSKEY_DOORS + LEGACY_TOKEN_FLAGS + LOGIN_GRANT_FLAGS
+)
+
 
 def _gated(name, enabled, flags, patterns):
     """Register a gated URL block and apply its gate in one step.

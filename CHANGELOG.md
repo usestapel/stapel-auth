@@ -461,10 +461,14 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   which is when `connections/` is mounted. It reads the gate tuple
   `urls_v1.OAUTH_SERVER_FLAGS`, the one both server blocks are gated by.
   Off, the key is `false`; nothing else of the answer moves.
-- `stapel_auth.E033`: `AUTH_OAUTH_SERVER` on with every sign-in door off
-  (`urls_v1.ANY_SIGN_IN_FLAGS`). The authorize view sends a signed-out user
-  to `LOGIN_URL`, and nothing there could issue the session consent needs.
-  A system check only, like `E025`: mounting does not refuse it.
+- `stapel_auth.W017` (a Warning): `AUTH_OAUTH_SERVER` on with no door that
+  can issue a first, non-guest, first-party session on its own
+  (`urls_v1.FIRST_SESSION_FLAGS`: e-mail, phone, password, social login,
+  SSO, magic link; anonymous, QR, passkey, legacy token and login grant do
+  not count, `NOT_A_FIRST_SESSION_FLAGS`). The authorize view sends a
+  signed-out user to `LOGIN_URL`; the host may serve its own sign-in there,
+  so it does not stop `migrate`. A system check only: mounting does not
+  refuse it.
 - `llms.txt` budget raised to 10200 tokens: the server's axis, surface and
   error codes took it ~145 past 10000.
 
