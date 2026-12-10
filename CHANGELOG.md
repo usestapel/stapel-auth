@@ -439,6 +439,20 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   rows of each kind deleted); `manage.py oauth_server_sweep` drains a
   backlog step after step until nothing is due.
 
+### Added — the authorization server meets 0.55.1 and 0.55.2 (same unreleased slice)
+
+- `GET capabilities/` reports the server as `oauth_server.connections`:
+  true while `AUTH_OAUTH_SERVER` is on and the server's apps are installed,
+  which is when `connections/` is mounted. It reads the gate tuple
+  `urls_v1.OAUTH_SERVER_FLAGS`, the one both server blocks are gated by.
+  Off, the key is `false`; nothing else of the answer moves.
+- `stapel_auth.E033`: `AUTH_OAUTH_SERVER` on with every sign-in door off
+  (`urls_v1.ANY_SIGN_IN_FLAGS`). The authorize view sends a signed-out user
+  to `LOGIN_URL`, and nothing there could issue the session consent needs.
+  A system check only, like `E025`: mounting does not refuse it.
+- `llms.txt` budget raised to 10200 tokens: the server's axis, surface and
+  error codes took it ~145 past 10000.
+
 ## [0.55.2] — 2026-12-09
 
 Patch. No migration. Requires stapel-core 0.101.0.
