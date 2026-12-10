@@ -310,7 +310,7 @@ class OAuthServerCapabilities:
     applications.
 
     Attributes:
-        connections: The signed-in user's connected applications (connections/, connections/activity/) are mounted: the authorization server is on (AUTH_OAUTH_SERVER) and its apps are installed. Example: false
+        connections: The authorization server's axis is on (AUTH_OAUTH_SERVER) and its apps are installed, which is when this library's URL factory mounts connections/ and connections/activity/ (get_oauth_connections_urls()); it does not probe the host's URLconf. Example: false
     """
     connections: bool
 

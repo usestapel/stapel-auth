@@ -458,7 +458,8 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
 
 - `GET capabilities/` reports the server as `oauth_server.connections`:
   true while `AUTH_OAUTH_SERVER` is on and the server's apps are installed,
-  which is when `connections/` is mounted. It reads the gate tuple
+  which is when this library's URL factory (`get_oauth_connections_urls()`)
+  mounts `connections/`; it does not probe the host's URLconf. It reads the gate tuple
   `urls_v1.OAUTH_SERVER_FLAGS`, the one both server blocks are gated by.
   Off, the key is `false`; nothing else of the answer moves.
 - `stapel_auth.W017` (a Warning): `AUTH_OAUTH_SERVER` on with no door that
