@@ -368,7 +368,18 @@ HOSTILE = [
     "Open http://192.168.1.1:8080",
     "\\\\fileserver\\share\\reset",
     "Open \\\\\\10.0.0.1\\c$",
+    "evil\u3002com",  # U+3002 IDEOGRAPHIC FULL STOP: a dot to browsers and IDNA
+    "www\uff61evil\uff61com",  # U+FF61 HALFWIDTH IDEOGRAPHIC FULL STOP
+    "evil.\u0301com",  # a dot followed by a combining mark
+    "evil.\u0301\u0302com",
+    "Open 0177.0.0.1",  # octal
+    "Open 0x7f.0.0.1",  # hex
+    "Open 0x7F.0x0.0x0.0x1",
+    "1\u30022\u30023\u30024",
 ]
+
+#: A dot is a browser's and IDNA's: "." and the ideographic full stops.
+_ANY_DOT = "[.\u3002\uff61]"
 
 
 @pytest.mark.parametrize("name", LEGITIMATE)
@@ -390,8 +401,20 @@ def test_display_name_breaks_links_and_template_syntax(name):
     # shows then must still hold no link.
     for text in (shown, unicodedata.normalize("NFKC", shown), unicodedata.normalize("NFKD", shown)):
         assert "://" not in text
-        assert not re.search(r"[^\W_]\.[^\W\d_]{2,}", text), text  # no host-looking dotted word
-        assert not re.search(r"\d{1,3}(?:\.\d{1,3}){3}", text), text  # no dotted IPv4 address
+        dots = "".join(c for c in text if not unicodedata.category(c).startswith("M"))
+        assert not re.search(rf"[^\W_]{_ANY_DOT}[^\W\d_]{{2,}}", dots), text  # no host-looking dotted word
+        assert not re.search(rf"(?:0x[0-9a-f]+|\d+)(?:{_ANY_DOT}(?:0x[0-9a-f]+|\d+)){{3}}", dots, re.I), text  # no IPv4
         assert "\\\\" not in text, text  # no UNC path (two backslashes, then a host)
         assert not re.search(r"[{}]|%[(\w{]", text), text
     assert shown  # still something to show
+
+
+def test_a_four_part_version_reads_as_an_address_and_loses_its_dots():
+    """The accepted cost of breaking dotted quads: a four-part version
+    number with parts of up to three digits is indistinguishable from an
+    IPv4 address and shows with middle dots. Three parts stay."""
+    from stapel_auth.oauth_server.consent import display_name
+
+    assert display_name("MyApp 1.2.3.4") == "MyApp 1\u00b72\u00b73\u00b74"
+    assert display_name("Agent 1.2.3") == "Agent 1.2.3"
+    assert display_name("Build 10.0.19045.3803") == "Build 10.0.19045.3803"

@@ -87,12 +87,20 @@ _VERIFIED_WORD = re.compile(
 _EMPTY_BRACKETS = re.compile(r"[(\[{]\s*[)\]}]")
 #: A URL scheme marker ("https://"): dropped with its scheme.
 _SCHEME = re.compile(r"[^\W_][\w+.-]*://|://")
+#: What browsers and IDNA read as a label separator: "." and the
+#: ideographic full stops U+3002 and U+FF61 (NFKC leaves both; U+FF0E
+#: FULLWIDTH FULL STOP is "." after it).
+_DOTS = ".\u3002\uff61"
 #: A dot between a letter or digit and two or more letters: a host or a
 #: "www." prefix. Replaced by :data:`_SAFE_DOT`. Version numbers ("2.0",
 #: "1.2.3") stay.
-_LINK_DOT = re.compile(r"(?<=[^\W_])\.(?=[^\W\d_]{2,})")
-#: A dotted-quad IPv4 address: its dots are replaced too.
-_IPV4 = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d])")
+_LINK_DOT = re.compile(rf"(?<=[^\W_])[{_DOTS}](?=[^\W\d_]{{2,}})")
+#: A dotted-quad IPv4 address, each part decimal, octal ("0177") or hex
+#: ("0x7f") as inet_aton reads them: its dots are replaced too. A four-part
+#: version number with parts of up to three digits ("1.2.3.4") reads the
+#: same and loses its dots with it.
+_IPV4_PART = r"(?:0[xX][0-9a-fA-F]{1,2}|0[0-7]{1,3}|\d{1,3})"
+_IPV4 = re.compile(rf"(?<![\d{_DOTS}]){_IPV4_PART}(?:[{_DOTS}]{_IPV4_PART}){{3}}(?!\d)")
 #: Two or more backslashes (a UNC path: two backslashes, a host, a share):
 #: collapsed to one.
 _BACKSLASHES = re.compile(r"\\{2,}")
@@ -293,11 +301,13 @@ def display_name(raw, limit: int = NAME_LIMIT, *, links: bool = False) -> str:
     emoji, currency and math signs) code point removed; every word holding a
     "verified" stem of a shipped language (:data:`VERIFIED_STEMS`) removed,
     with the brackets it leaves empty; every kind of whitespace collapsed to
-    one space; at most two combining marks in a row; cut to *limit*
-    characters. Unless *links* (the account's own label): a URL scheme
-    marker removed, the dots of a host-looking word ("www.", "example.net")
-    and of a dotted IPv4 address replaced by U+00B7 (stable under NFKC, so a
-    renderer that normalises again gets no dot back), a run of backslashes
+    one space; at most two combining marks in a row, none on a dot; cut to
+    *limit* characters. Unless *links* (the account's own label): a URL
+    scheme marker removed, the dots ("." and the ideographic full stops
+    U+3002, U+FF61) of a host-looking word ("www.", "example.net") and of a
+    dotted-quad IPv4 address (decimal, octal or hex parts; a four-part
+    version such as "1.2.3.4" goes with it) replaced by U+00B7 (stable under
+    NFKC, so a renderer that normalises again gets no dot back), a run of backslashes
     collapsed to one (no UNC path), and template syntax removed (braces, a
     "%" opening a placeholder). Not handled: a host spelled with look-alike
     letters of another script and no dot. HTML escaping is the template's
@@ -315,6 +325,9 @@ def display_name(raw, limit: int = NAME_LIMIT, *, links: bool = False) -> str:
             # goes with it.
             dropped = True
             continue
+        if category.startswith("M") and kept and kept[-1] in _DOTS:
+            # A dot with marks on it is still a dot to a renderer.
+            continue
         dropped = False
         if category in ("Zs", "Zl", "Zp") or char.isspace():
             char = " "
@@ -328,7 +341,7 @@ def display_name(raw, limit: int = NAME_LIMIT, *, links: bool = False) -> str:
     cleaned = "".join(kept)
     if not links:
         cleaned = _TEMPLATE.sub("", _SCHEME.sub(" ", cleaned))
-        cleaned = _IPV4.sub(lambda match: match.group(0).replace(".", _SAFE_DOT), cleaned)
+        cleaned = _IPV4.sub(lambda match: re.sub(f"[{_DOTS}]", _SAFE_DOT, match.group(0)), cleaned)
         cleaned = _BACKSLASHES.sub("\\\\", _LINK_DOT.sub(_SAFE_DOT, cleaned))
     cleaned = _EMPTY_BRACKETS.sub(" ", _VERIFIED_WORD.sub(" ", cleaned))
     cleaned = re.sub(r" {2,}", " ", cleaned).strip()

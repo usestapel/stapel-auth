@@ -331,9 +331,12 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   request is asked again by the sweep within 24 hours; none for a connection
   no longer active. A failing request never fails the token response.
 - `client_name` loses URL scheme markers and template syntax, the dots of
-  host-looking words and of dotted IPv4 addresses become U+00B7 (stable
-  under NFKC), and runs of backslashes collapse to one, in every place it
-  is shown.
+  host-looking words and of dotted-quad IPv4 addresses become U+00B7
+  (stable under NFKC), and runs of backslashes collapse to one, in every
+  place it is shown. A dot is "." or an ideographic full stop (U+3002,
+  U+FF61), combining marks on it dropped; a quad's parts may be decimal,
+  octal ("0177") or hex ("0x7f"). A four-part version number such as
+  "1.2.3.4" reads as an address and shows as "1·2·3·4".
 - `stapel_auth.E031`: the type is not a type name, or is set without
   `CONNECTIONS_URL`.
 
