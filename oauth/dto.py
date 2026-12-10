@@ -305,6 +305,17 @@ class OpenIDCapabilities:
 
 
 @dataclass
+class OAuthServerCapabilities:
+    """This deployment as an OAuth authorization server for third-party
+    applications.
+
+    Attributes:
+        connections: The signed-in user's connected applications (connections/, connections/activity/) are mounted: the authorization server is on (AUTH_OAUTH_SERVER) and its apps are installed. Example: false
+    """
+    connections: bool
+
+
+@dataclass
 class AuthCapabilities:
     """Auth method availability for this deployment.
 
@@ -323,6 +334,7 @@ class AuthCapabilities:
         step_up: Which sign-in methods are followed by a TOTP challenge (StepUpCapabilities).
         admin: Which staff surfaces are mounted (AdminCapabilities).
         openid: Which token-verification surfaces are mounted (OpenIDCapabilities).
+        oauth_server: Whether this deployment serves third-party applications as an OAuth authorization server (OAuthServerCapabilities).
     """
     registration: RegistrationCapabilities
     login: LoginCapabilities
@@ -341,4 +353,7 @@ class AuthCapabilities:
     )
     openid: "OpenIDCapabilities" = field(
         default_factory=lambda: OpenIDCapabilities(discovery=False, introspection=False)
+    )
+    oauth_server: "OAuthServerCapabilities" = field(
+        default_factory=lambda: OAuthServerCapabilities(connections=False)
     )

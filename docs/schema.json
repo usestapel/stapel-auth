@@ -7699,6 +7699,14 @@
               }
             ],
             "description": "Which token-verification surfaces are mounted (OpenIDCapabilities)"
+          },
+          "oauth_server": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OAuthServerCapabilities"
+              }
+            ],
+            "description": "Whether this deployment serves third-party applications as an OAuth authorization server (OAuthServerCapabilities)"
           }
         },
         "required": [
@@ -7706,6 +7714,7 @@
           "login",
           "methods",
           "mfa",
+          "oauth_server",
           "openid",
           "otp",
           "password",
@@ -9507,6 +9516,20 @@
         "required": [
           "id",
           "name"
+        ]
+      },
+      "OAuthServerCapabilities": {
+        "type": "object",
+        "description": "This deployment as an OAuth authorization server for third-party\napplications.",
+        "properties": {
+          "connections": {
+            "type": "boolean",
+            "description": "The signed-in user's connected applications (connections/, connections/activity/) are mounted: the authorization server is on (AUTH_OAUTH_SERVER) and its apps are installed",
+            "example": false
+          }
+        },
+        "required": [
+          "connections"
         ]
       },
       "OpenIDCapabilities": {

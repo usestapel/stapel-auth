@@ -254,6 +254,19 @@ class OAuthLinkService:
         return 'ok'
 
 
+def _oauth_connections_mounted(s, gates) -> bool:
+    """What get_oauth_connections_urls() mounts: the gate on and the
+    server's apps installed. The server package is imported only once the
+    gate is on."""
+    from stapel_core.django.surface import flags_on
+
+    if not flags_on(s, gates.OAUTH_SERVER_FLAGS):
+        return False
+    from stapel_auth.oauth_server.api import server_installed
+
+    return server_installed()
+
+
 class AuthCapabilitiesService:
     """Builds the auth capabilities response based on current settings."""
 
@@ -267,6 +280,7 @@ class AuthCapabilitiesService:
             MFACapabilities,
             OAuthProviderInfo,
             AdminCapabilities,
+            OAuthServerCapabilities,
             OpenIDCapabilities,
             OtpMeta,
             PasswordCapabilities,
@@ -382,4 +396,5 @@ class AuthCapabilitiesService:
                 discovery=flags_on(s, gates.OPENID_DISCOVERY_FLAGS),
                 introspection=flags_on(s, gates.TOKEN_INTROSPECTION_FLAGS),
             ),
+            oauth_server=OAuthServerCapabilities(connections=_oauth_connections_mounted(s, gates)),
         )

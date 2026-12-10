@@ -11,6 +11,7 @@ imported here because it skips itself off the emission Python) and requires
 exactly one key that follows its axis.
 """
 import re
+from importlib.util import find_spec
 
 import pytest
 from django.test import override_settings
@@ -62,6 +63,7 @@ REPORTED = {
     "AUTH_TOKEN_INTROSPECTION": ("openid.introspection", None, {}),
     "AUTH_OPENID_DISCOVERY": ("openid.discovery", None, {}),
     "AUTH_PASSWORD_MANAGEMENT": ("password.management", None, {}),
+    "AUTH_OAUTH_SERVER": ("oauth_server.connections", None, {}),
 }
 
 #: Keys that report a block with no axis of its own: path -> the axes whose
@@ -82,6 +84,7 @@ SAME_TUPLE = {
     "openid.introspection": ("TOKEN_INTROSPECTION_FLAGS", "introspect"),
     "password.management": ("PASSWORD_MANAGEMENT_FLAGS", "password.manage"),
     "password.reset": ("PASSWORD_RESET_FLAGS", "password.reset"),
+    "oauth_server.connections": ("OAUTH_SERVER_FLAGS", "oauth_server_connections"),
 }
 
 _BOOL_AXES = [k for k, v in DEFAULTS.items() if IS_AXIS(k) and isinstance(v, bool)]
@@ -110,7 +113,7 @@ def _at(answer, dotted):
 
 def test_every_axis_has_exactly_one_key():
     axes = {k for k in DEFAULTS if IS_AXIS(k)}
-    assert len(axes) == 37, sorted(axes)
+    assert len(axes) == 38, sorted(axes)
     assert sorted(axes - set(REPORTED)) == [], "axes with no capabilities key"
     assert sorted(set(REPORTED) - axes) == [], "keys for axes that do not exist"
     paths = [p for p, _, _ in REPORTED.values()] + list(DERIVED)
@@ -119,6 +122,8 @@ def test_every_axis_has_exactly_one_key():
 
 @pytest.mark.parametrize("axis", sorted(REPORTED))
 def test_the_key_follows_its_axis(axis):
+    if axis == "AUTH_OAUTH_SERVER" and find_spec("oauth2_provider") is None:
+        pytest.skip("the connections block mounts only with the server's apps installed")
     path, values, prereq = REPORTED[axis]
     base = {**_ALL_OFF, **prereq}
     if values == "providers":
@@ -144,6 +149,19 @@ def test_the_answer_reads_the_tuple_that_gates_the_block(path):
     tuple_name, block = SAME_TUPLE[path]
     flags = getattr(urls_v1, tuple_name)
     assert urls_v1.GATE_REGISTRY[block].flags == flags
+
+
+def test_oauth_server_connections_are_off_without_the_servers_apps():
+    """The gate on without the server's apps (stapel_auth.E009): the block is
+    not mounted, and the answer says so."""
+    from unittest.mock import patch
+
+    from django.apps import apps
+
+    real = apps.is_installed
+    with patch.object(apps, "is_installed", lambda label: False if label == "stapel_auth.oauth_server" else real(label)):
+        answer = _answer({**_ALL_OFF, "AUTH_OAUTH_SERVER": True})
+    assert answer["oauth_server"]["connections"] is False
 
 
 def test_legacy_token_is_off_while_password_login_is_off():

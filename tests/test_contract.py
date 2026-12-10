@@ -60,11 +60,11 @@ TRIAD = ("schema.json", "flows.json", "errors.json")
 # budget (~7261 tokens, all real surface — 28 axes, 53 error codes). The
 # owner's call: raise the ceiling to 8000 for this module, do not shorten
 # intent/summary lines to fit. The budget stays enforced (8200 since 0.48.0:
-# the OTP_LOGIN_STEP_UP security axis).
+# the OTP_LOGIN_STEP_UP security axis; 10200 with the authorization server).
 # schema.v2.json: the same surface in contract profile 2 (stapel-tools
 # codegen), next to the profile-1 schema.json existing consumers pin.
 ARTIFACTS = TRIAD + ("schema.v2.json", "capabilities.json", "llms.txt")
-LLMS_TXT_BUDGET = "10000"
+LLMS_TXT_BUDGET = "10200"
 
 
 def _emit(out_dir: Path) -> None:

@@ -27,7 +27,8 @@ PYTHON ?= python3
 # point of use, which is the failure mode the hard-budget gate exists to
 # prevent. This is a deliberate, reviewed exception, not a workaround of the
 # gate: contract-check below enforces the same ceiling, it does not
-# disable the check. Raised to 10000 in 0.55.2: me/logout/verify follow every
+# disable the check. Raised to 10200 with the authorization server (its axis,
+# its surface entries and its error codes, ~145 tokens past 10000). Raised to 10000 in 0.55.2: me/logout/verify follow every
 # sign-in door, so each of the 16 door axes now lists the other 15 as co-gates
 # (derived, ~1160 tokens). Raised to 8800 in 0.55.1 (the password management axis,
 # the reset block, the always-on first-login resolver, ~120 tokens, and six
@@ -42,7 +43,7 @@ PYTHON ?= python3
 contract:
 	$(PYTHON) -m stapel_auth._codegen --out docs
 	$(PYTHON) -m stapel_auth._capabilities --out docs
-	$(PYTHON) -m stapel_tools.llms_txt . --budget 10000
+	$(PYTHON) -m stapel_tools.llms_txt . --budget 10200
 	$(PYTHON) -m stapel_tools.readme .
 
 # Drift gate: regenerate into a temp dir and diff against the committed docs/*.json
@@ -51,7 +52,7 @@ contract-check:
 	@tmp=$$(mktemp -d); \
 	$(PYTHON) -m stapel_auth._codegen --out "$$tmp" || { rm -rf "$$tmp"; exit 1; }; \
 	$(PYTHON) -m stapel_auth._capabilities --out "$$tmp" || { rm -rf "$$tmp"; exit 1; }; \
-	$(PYTHON) -m stapel_tools.llms_txt . --out "$$tmp" --budget 10000 || { rm -rf "$$tmp"; exit 1; }; \
+	$(PYTHON) -m stapel_tools.llms_txt . --out "$$tmp" --budget 10200 || { rm -rf "$$tmp"; exit 1; }; \
 	rc=0; \
 	for f in schema.json schema.v2.json flows.json errors.json capabilities.json llms.txt; do \
 		if ! diff -q "docs/$$f" "$$tmp/$$f" >/dev/null 2>&1; then \

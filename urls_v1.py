@@ -103,6 +103,8 @@ SERVICE_API_KEYS_FLAGS = ('AUTH_SERVICE_API_KEYS',)
 ADMIN_API_FLAGS = ('AUTH_ADMIN_API',)
 OPENID_DISCOVERY_FLAGS = ('AUTH_OPENID_DISCOVERY',)
 TOKEN_INTROSPECTION_FLAGS = ('AUTH_TOKEN_INTROSPECTION',)
+#: The authorization server and its connected-applications block.
+OAUTH_SERVER_FLAGS = ('AUTH_OAUTH_SERVER',)
 
 #: The gates of the sign-in doors: every block below whose views issue a
 #: session for a caller who holds none. A channel is open while its login OR
@@ -418,9 +420,9 @@ def get_oauth_server_urls(enabled=None):
 
     from .conf import auth_settings
 
-    on = bool(enabled) if enabled is not None else flags_on(auth_settings, ('AUTH_OAUTH_SERVER',))
+    on = bool(enabled) if enabled is not None else flags_on(auth_settings, OAUTH_SERVER_FLAGS)
     patterns = _oauth_server_patterns() if on else []
-    return _gated('oauth_server', enabled, ('AUTH_OAUTH_SERVER',), patterns)
+    return _gated('oauth_server', enabled, OAUTH_SERVER_FLAGS, patterns)
 
 
 def _oauth_server_patterns():
@@ -451,7 +453,7 @@ def _oauth_server_patterns():
 # Declared at import for the capabilities inventory; the full set below never
 # mounts it. Only GATE_REGISTRY: core's SURFACE_REGISTRY entry is written when
 # a host calls the factory, and a re-import of this module must not overwrite it.
-GATE_REGISTRY['oauth_server'] = GateEntry('oauth_server', ('AUTH_OAUTH_SERVER',), ())
+GATE_REGISTRY['oauth_server'] = GateEntry('oauth_server', OAUTH_SERVER_FLAGS, ())
 
 
 
@@ -488,7 +490,7 @@ def get_oauth_connections_urls(enabled=None):
     # The server factory's rule: without the server's apps nothing is
     # mounted (stapel_auth.E009 names it).
     patterns = oauth_connections_patterns() if server_installed() else []
-    return _gated('oauth_server_connections', enabled, ('AUTH_OAUTH_SERVER',), patterns)
+    return _gated('oauth_server_connections', enabled, OAUTH_SERVER_FLAGS, patterns)
 
 def get_sso_urls(enabled=None):
     """Enterprise SSO: SAML SP + OIDC RP + org admin CRUD."""
