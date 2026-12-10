@@ -282,6 +282,48 @@ def test_failing_notices_never_starve_the_newer_ones(notifying, browser, app, us
     assert notified == {rows[2].pk, rows[3].pk}
 
 
+def test_an_attempt_is_stamped_before_anything_can_raise(notifying, user, monkeypatch):
+    """A user over the daily cap goes through the suppression counter first;
+    with the counter's cache down that raises. The attempt is stamped
+    before, so those rows leave the head of the retry and another user's
+    due notice is still requested."""
+    from datetime import timedelta
+
+    from django.contrib.auth import get_user_model
+    from django.utils import timezone
+
+    import stapel_auth.counters as counters
+    from stapel_auth.oauth_server import connections
+    from stapel_auth.oauth_server.models import Connection
+
+    now = timezone.now()
+
+    def make(owner, n, **fields):
+        base = dict(
+            user=owner, client_id="c", redirect_uri="https://app.example.org/callback", status="active",
+            consented_at=now, activated_at=now, last_used_at=now, absolute_expires_at=now + timedelta(days=30),
+            scopes=["read"], resources=[],
+        )
+        base.update(fields)
+        return Connection.objects.bulk_create([Connection(**base) for _ in range(n)])
+
+    make(user, connections.NOTIFICATIONS_PER_DAY, notified_at=now)
+    capped = make(user, 12)
+    other = get_user_model().objects.create_user(username="other-owner", email="other@example.com", password="x" * 16)
+    (due,) = make(other, 1, notice_attempted_at=now - timedelta(minutes=5))
+    sent = []
+    monkeypatch.setattr("stapel_core.notifications.request_notification", lambda **kw: sent.append(kw["dedup_key"]) or True)
+
+    def down(*args, **kwargs):
+        raise ConnectionError("cache down")
+
+    monkeypatch.setattr(counters, "bump", down)
+    for _ in range(3):
+        connections.retry_notifications()
+    assert Connection.objects.get(pk=due.pk).notified_at is not None
+    assert not Connection.objects.filter(pk__in=[row.pk for row in capped], notice_attempted_at__isnull=True).exists()
+
+
 def test_no_notice_for_a_connection_ended_before_the_hook(notifying, browser, app, user, sent, django_capture_on_commit_callbacks):
     from stapel_auth.oauth_server.connections import end_connection
 

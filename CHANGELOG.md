@@ -434,7 +434,9 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   most once per 30 s.
 - The new-connection notification retry takes the connections attempted
   longest ago first (`notice_attempted_at`, migration `0008`): requests that
-  keep failing no longer hold all ten slots of every sweep.
+  keep failing no longer hold all ten slots of every sweep. The attempt is
+  stamped before anything that can raise (the suppression counter's cache
+  included).
 - Activity log: the in-process subscriber no longer drops an application's
   own parallel reads as `busy`. Records of one connection queue in the
   process (at most 1 s); on PostgreSQL the connection lock is waited for at

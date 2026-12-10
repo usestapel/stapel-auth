@@ -240,6 +240,12 @@ def _notify_created(pk) -> bool:
     if not notification_type:
         return False
     now = timezone.now()
+    # Stamped first, in a statement of its own: whatever raises below (the
+    # suppression counter's cache, the request), this connection has had
+    # its turn and the retry moves on to the others.
+    Connection.objects.filter(
+        pk=pk, status=ACTIVE, notified_at__isnull=True, notice_suppressed_at__isnull=True
+    ).update(notice_attempted_at=now)
     with transaction.atomic(using=_db()):
         row = (
             Connection.objects.select_related("user")
@@ -270,7 +276,7 @@ def _notify_created(pk) -> bool:
         # that ended meanwhile (a code redeemed twice at once).
         claimed = Connection.objects.filter(
             pk=pk, status=ACTIVE, notified_at__isnull=True, notice_suppressed_at__isnull=True
-        ).update(notified_at=now, notice_attempted_at=now)
+        ).update(notified_at=now)
         if not claimed:
             return False
     sent = False
