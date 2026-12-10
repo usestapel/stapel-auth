@@ -328,6 +328,7 @@ def test_the_in_process_consumer_waits_a_bounded_time_for_the_connection(server,
     assert _activity(connection=row).count() == before
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and "busy" in r.getMessage()]
     assert len(warnings) == 1, [r.getMessage() for r in warnings]
+    assert "locked" in warnings[0].getMessage() and "queue" not in warnings[0].getMessage()
 
     holder, release = _holding(row)
     threading.Timer(bound / 4, release.set).start()
@@ -606,3 +607,38 @@ def test_with_manual_transactions_the_record_is_dropped_untouched(server, app, p
     assert not any(_activity(connection=row, object_id=_object(record)).exists() for record in dropped)
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and "manual" in r.getMessage()]
     assert len(warnings) == 1, [r.getMessage() for r in warnings]
+
+
+def test_a_record_caused_by_a_record_on_the_same_thread_is_dropped_at_once(server, app, published, monkeypatch):
+    """A host receiver on the activity row makes another delegated read of
+    the same connection on the same thread: deferred to the consumer's own
+    commit, it finds its thread holding the connection's turn and is
+    dropped (``reentrant``) at once instead of waiting for itself."""
+    import time
+
+    from django.db.models.signals import post_save
+
+    from stapel_auth.oauth_server import activity
+    from stapel_auth.oauth_server.models import ConnectionActivity
+
+    person = _person(0)
+    _, event = _one_record(person, app, published)
+    outcomes = []
+    real = activity._drop
+    monkeypatch.setattr(activity, "_drop", lambda outcome, record=None: outcomes.append(outcome) or real(outcome, record))
+    inner = []
+
+    def receiver(sender, instance, created, **kwargs):
+        if created and not inner:
+            inner.append(activity.consume(_fresh(event), wait=False))
+
+    post_save.connect(receiver, sender=ConnectionActivity, weak=False, dispatch_uid="activity-pg-reentrant")
+    try:
+        began = time.monotonic()
+        assert activity.consume(_fresh(event), wait=False) == "stored"
+        took = time.monotonic() - began
+    finally:
+        post_save.disconnect(sender=ConnectionActivity, dispatch_uid="activity-pg-reentrant")
+    assert inner == ["deferred"]
+    assert outcomes == ["reentrant"]
+    assert took < 0.5, took

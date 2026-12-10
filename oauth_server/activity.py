@@ -149,6 +149,10 @@ DEFERRED = "deferred"
 #: caller manages its transaction itself; ``on_commit`` is not available):
 #: dropped, without a lock or a session setting. Unsupported.
 MANUAL_TRANSACTION = "manual_transaction"
+#: The in-process subscriber found its own thread holding the connection's
+#: turn (a host receiver causing another record of that connection while it
+#: is consumed): dropped at once rather than waiting for itself.
+REENTRANT = "reentrant"
 #: How long the in-process subscriber (inside a resource request) waits for
 #: the connection lock, at most (PostgreSQL ``lock_timeout``).
 IN_PROCESS_LOCK_TIMEOUT = timedelta(milliseconds=250)
@@ -369,8 +373,10 @@ def consume(event, now=None, *, wait: bool = True) -> str:
         mint = DelegatedMint.objects.filter(connection_id=record.connection_id, jti=record.jti).first()
         if not wait and mint is not None:
             queued = _join(record.connection_id)
+            if queued.owner == threading.get_ident():
+                return _drop(REENTRANT, record)
             if not _wait_turn(queued):
-                _warn_busy(record)
+                _warn_busy(record, "queue")
                 return _drop(BUSY, record)
             turn = True
         with transaction.atomic(using=connections._db()):
@@ -380,7 +386,7 @@ def consume(event, now=None, *, wait: bool = True) -> str:
         return _drop(MALFORMED, record)
     except DatabaseError as exc:
         if not wait and _lock_unavailable(exc):
-            _warn_busy(record)
+            _warn_busy(record, "lock")
             return _drop(BUSY, record)
         raise
     except Exception:
@@ -457,13 +463,15 @@ _queues_guard = threading.Lock()
 
 class _Queue:
     """A connection's in-process queue: the lock its records take in turn,
-    how many turns have finished (the progress a waiter watches) and how
-    many records hold or wait for a turn (the queue goes at none)."""
+    the thread holding the turn, how many turns have finished (the progress
+    a waiter watches) and how many records hold or wait for a turn (the
+    queue goes at none)."""
 
-    __slots__ = ("lock", "done", "users")
+    __slots__ = ("lock", "owner", "done", "users")
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.owner = None
         self.done = 0
         self.users = 0
 
@@ -506,27 +514,38 @@ def _wait_turn(queue: _Queue) -> bool:
         if left <= 0:
             return False
         if queue.lock.acquire(timeout=min(left, stall / 4)):
+            queue.owner = threading.get_ident()
             return True
         if queue.done != seen:
             seen, moved = queue.done, time.monotonic()
 
 
 def _leave(queue: _Queue) -> None:
+    queue.owner = None
     queue.done += 1
     queue.lock.release()
 
 
-def _warn_busy(record: AccessRecord) -> None:
-    """One WARNING per connection per :data:`ALARM_LOG_WINDOW` for records
-    dropped ``busy`` (the counter counts each; the mark is
-    :func:`connections.claim_mark`'s)."""
-    if connections.claim_mark(
-        f"stapel_auth:oauth_server:busy:{record.connection_id}", int(ALARM_LOG_WINDOW.total_seconds())
+def _warn_busy(record: AccessRecord, reason: str) -> None:
+    """One WARNING per connection and *reason* (``lock``: the database row
+    lock timed out; ``queue``: the in-process queue did not move) per
+    :data:`ALARM_LOG_WINDOW` for records dropped ``busy`` (the counter counts
+    each; the mark is :func:`connections.claim_mark`'s)."""
+    if not connections.claim_mark(
+        f"stapel_auth:oauth_server:busy:{reason}:{record.connection_id}", int(ALARM_LOG_WINDOW.total_seconds())
     ):
+        return
+    if reason == "lock":
         log.warning(
-            "oauth_server activity: connection %s stayed locked for more than %d ms during a delegated read: "
-            "its access records are dropped (busy) while that lasts",
+            "oauth_server activity: connection %s stayed locked by another transaction for more than %d ms during "
+            "a delegated read: its access records are dropped (busy) while that lasts",
             record.connection_id, int(IN_PROCESS_LOCK_TIMEOUT.total_seconds() * 1000),
+        )
+    else:
+        log.warning(
+            "oauth_server activity: the in-process queue of connection %s did not move for %d ms (a record of it "
+            "is stuck in this process): its access records are dropped (busy) while that lasts",
+            record.connection_id, int(IN_PROCESS_QUEUE_TIMEOUT.total_seconds() * 1000),
         )
 
 

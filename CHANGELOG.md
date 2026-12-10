@@ -472,6 +472,9 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   and no session setting leaks into the host's transaction. A connection's
   in-process queue exists only while a record of it holds or waits for a
   turn, and only for a record whose token was minted for that connection.
+  A record on the thread that holds its connection's turn is dropped at
+  once (`reentrant`) instead of waiting 1 s for itself; the busy WARNING
+  says whether the row lock or the in-process queue was the cause.
 - The sweep a consent page runs is small (at most 5 connections ended, 25
   rows of each kind deleted); `manage.py oauth_server_sweep` drains a
   backlog step after step until nothing is due.

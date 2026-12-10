@@ -1504,6 +1504,25 @@ def test_the_in_process_queues_hold_only_connections_being_consumed(record):
     assert str(uuid.UUID(record.payload["connection_id"])) not in activity._queues
 
 
+def test_a_record_on_the_thread_that_holds_the_turn_is_dropped_at_once(record, counter):
+    """Re-entrancy (a host receiver that causes another record of the same
+    connection on the same thread) never waits for itself."""
+    from stapel_auth.oauth_server import activity
+
+    connection_id = record.payload["connection_id"]
+    queue = activity._join(connection_id)
+    assert activity._wait_turn(queue)
+    try:
+        began = time.monotonic()
+        assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "reentrant"
+        assert time.monotonic() - began < 0.3
+    finally:
+        activity._leave(queue)
+        activity._part(connection_id, queue)
+    assert counter()[-1] == "reentrant"
+    assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "stored"
+
+
 def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(record, monkeypatch, caplog):
     """Records of one connection queue in the process; one that waits past
     IN_PROCESS_QUEUE_TIMEOUT is dropped (busy, one WARNING), the next one in
@@ -1520,6 +1539,7 @@ def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(recor
     assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "stored"
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and "busy" in r.getMessage()]
     assert len(warnings) == 1
+    assert "queue" in warnings[0].getMessage() and "locked" not in warnings[0].getMessage(), warnings[0].getMessage()
 
 
 def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
