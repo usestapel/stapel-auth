@@ -559,10 +559,14 @@ def blacklist_mints(minted, now=None) -> list:
     so does :data:`STORE_BUDGET` of wall-clock time: every id not yet
     written is returned, so a store that is down costs one failed write per
     call, and a slow one at most about the budget. Never raises."""
-    import time
+    return _blacklist(minted, now, time.monotonic() + STORE_BUDGET.total_seconds())[0]
 
+
+def _blacklist(minted, now, deadline: float) -> tuple[list, bool]:
+    """:func:`blacklist_mints` until the monotonic *deadline*: ``(the ids
+    not written, whether a write failed)``. At least one write is tried."""
     if not minted:
-        return []
+        return [], False
     now = now or timezone.now()
     live_ones = [(jti, expires_at) for jti, expires_at in minted if expires_at > now]
     try:
@@ -571,24 +575,26 @@ def blacklist_mints(minted, now=None) -> list:
         blacklist = TokenBlacklist()
     except Exception:
         log.debug("oauth_server: the revocation store is unavailable", exc_info=True)
-        return live_ones
-    deadline = time.monotonic() + STORE_BUDGET.total_seconds()
+        return live_ones, bool(live_ones)
     for index, (jti, expires_at) in enumerate(live_ones):
         if index and time.monotonic() >= deadline:
-            return live_ones[index:]
+            return live_ones[index:], False
         try:
             written = blacklist.blacklist_token(jti, expires_at - now + timedelta(seconds=1))
         except Exception:
             log.debug("oauth_server: the revocation store raised on a write", exc_info=True)
             written = False
         if not written:
-            return live_ones[index:]
-    return []
+            return live_ones[index:], True
+    return [], False
 
 
 #: Wall-clock time one flush or retry spends writing to the revocation
 #: store, at most (checked before each write); the rest stays pending.
 STORE_BUDGET = timedelta(seconds=1)
+#: The same for ``manage.py oauth_server_sweep``, which writes until nothing
+#: is pending or the store refuses.
+DRAIN_STORE_BUDGET = timedelta(minutes=2)
 
 
 def record_pending(connection_pk, minted, now) -> None:
@@ -613,9 +619,9 @@ def flush_pending(connection_pk, jtis) -> int:
 
     try:
         now = timezone.now()
-        rows = list(PendingRevocation.objects.filter(jti__in=list(jtis)).order_by("expires_at", "pk").values_list(
+        rows = list(PendingRevocation.objects.filter(jti__in=list(jtis)).order_by("-expires_at", "pk").values_list(
             "pk", "jti", "expires_at"))
-        refused = _write_pending(rows, now)
+        refused, _ = _write_pending(rows, now, time.monotonic() + STORE_BUDGET.total_seconds())
     except Exception:
         log.exception("oauth_server: the pending revocations of connection %s could not be written", connection_pk)
         return len(jtis)
@@ -624,16 +630,18 @@ def flush_pending(connection_pk, jtis) -> int:
     return refused
 
 
-def _write_pending(rows, now) -> int:
-    """Write the pending ``(pk, jti, expires_at)`` *rows*; delete what the
-    store took and what has expired. Returns how many are still pending."""
+def _write_pending(rows, now, deadline: float) -> tuple[int, bool]:
+    """Write the pending ``(pk, jti, expires_at)`` *rows* until the
+    monotonic *deadline*; delete what the store took and what has expired.
+    Returns ``(how many of them are still pending, whether a write failed)``."""
     from .models import PendingRevocation
 
-    refused = {jti for jti, _ in blacklist_mints([(jti, expires_at) for _, jti, expires_at in rows], now)}
-    done = [pk for pk, jti, _ in rows if jti not in refused]
+    left, failed = _blacklist([(jti, expires_at) for _, jti, expires_at in rows], now, deadline)
+    left = {jti for jti, _ in left}
+    done = [pk for pk, jti, _ in rows if jti not in left]
     if done:
         PendingRevocation.objects.filter(pk__in=done).delete()
-    return len(refused)
+    return len(left), failed
 
 
 def _report_refused(connection_pk, refused: int, minted: int) -> None:
@@ -655,24 +663,39 @@ def _report_refused(connection_pk, refused: int, minted: int) -> None:
 MINTED_LIFETIME_CEILING = 300
 
 
-def retry_pending_revocations(now=None, *, user_id=None) -> int:
-    """Write the pending revocations again (every one, or the user's): the
-    ones the store takes, and the ones whose token has expired, are deleted.
-    Returns how many are still pending (bounded per call; never raises for
-    the store)."""
+def retry_pending_revocations(now=None, *, user_id=None, budget: timedelta | None = None) -> int:
+    """Write the pending revocations again (every one, or the user's),
+    latest expiry first, :data:`SWEEP_LIMIT` at a time, batch after batch
+    until none is left, a write fails, or *budget* (:data:`STORE_BUDGET`) of
+    wall-clock time has passed: the ones the store takes, and the ones whose
+    token has expired, are deleted. Returns how many are still pending
+    (never raises for the store)."""
+    return _retry_pending(now, user_id=user_id, budget=budget or STORE_BUDGET)[0]
+
+
+def _retry_pending(now, *, user_id, budget: timedelta) -> tuple[int, bool]:
+    """:func:`retry_pending_revocations`: ``(how many are still pending,
+    whether it stopped on a failed write)``."""
     from .models import PendingRevocation
 
     now = now or timezone.now()
-    moot = list(PendingRevocation.objects.filter(expires_at__lte=now).values_list("pk", flat=True)[:SWEEP_LIMIT])
-    if moot:
-        PendingRevocation.objects.filter(pk__in=moot).delete()
+    deadline = time.monotonic() + budget.total_seconds()
+    while True:
+        moot = list(PendingRevocation.objects.filter(expires_at__lte=now).values_list("pk", flat=True)[:SWEEP_LIMIT])
+        if moot:
+            PendingRevocation.objects.filter(pk__in=moot).delete()
+        if len(moot) < SWEEP_LIMIT or time.monotonic() >= deadline:
+            break
     queryset = PendingRevocation.objects.filter(expires_at__gt=now)
     if user_id is not None:
         queryset = queryset.filter(connection__user_id=user_id)
-    rows = list(queryset.order_by("expires_at", "pk").values_list("pk", "jti", "expires_at")[:SWEEP_LIMIT])
-    if not rows:
-        return 0
-    return _write_pending(rows, now)
+    while True:
+        rows = list(queryset.order_by("-expires_at", "pk").values_list("pk", "jti", "expires_at")[:SWEEP_LIMIT])
+        if not rows:
+            return 0, False
+        left, failed = _write_pending(rows, now, deadline)
+        if failed or left or time.monotonic() >= deadline:
+            return queryset.count(), failed
 
 
 #: A request path (the connection list, the token exchange, the consent
@@ -693,7 +716,10 @@ def retry_pending_throttled(key: str, now=None, *, user_id=None) -> int | None:
     once per :data:`LIST_RETRY_INTERVAL_SECONDS` per *key*; ``None`` when
     skipped. Nothing pending costs one query and sets no mark. The mark is
     :func:`claim_mark`'s: a cache without an answer falls back to a mark in
-    this process."""
+    this process. A retry that wrote everything drops its mark (the next
+    call is due at once); one that stopped on a failed write, or ran out of
+    its :data:`STORE_BUDGET`, keeps it for the interval: no hot path repeats
+    a failing burst or spends the budget on every call."""
     from .models import PendingRevocation
 
     pending = PendingRevocation.objects.all()
@@ -703,7 +729,10 @@ def retry_pending_throttled(key: str, now=None, *, user_id=None) -> int | None:
         return 0
     if not claim_mark(key, LIST_RETRY_INTERVAL_SECONDS):
         return None
-    return retry_pending_revocations(now, user_id=user_id)
+    left, _ = _retry_pending(now, user_id=user_id, budget=STORE_BUDGET)
+    if not left:
+        release_mark(key)
+    return left
 
 
 #: Marks held in this process while the cache gives no answer: key ->
@@ -742,6 +771,18 @@ def claim_mark(key: str, seconds: int) -> bool:
                 del _local_marks[stale]
         _local_marks[key] = now + seconds
     return True
+
+
+def release_mark(key: str) -> None:
+    """Drop the throttle mark *key* (the cache's and this process's)."""
+    from django.core.cache import cache
+
+    try:
+        cache.delete(key)
+    except Exception:
+        log.debug("oauth_server: the mark %s could not be dropped", key, exc_info=True)
+    with _local_marks_guard:
+        _local_marks.pop(key, None)
 
 
 def retry_pending_for_list(user_id) -> int | None:
@@ -894,8 +935,10 @@ def end_due(now, budget: int) -> int:
 
 def drain(now=None) -> int:
     """``manage.py oauth_server_sweep``: repeat the sweep's steps,
-    :data:`SWEEP_LIMIT` rows at a time, until nothing is due; then retry
-    what is pending once. Returns how many rows it ended or deleted."""
+    :data:`SWEEP_LIMIT` rows at a time, until nothing is due; then write
+    the pending revocations until none is left, the store refuses one, or
+    :data:`DRAIN_STORE_BUDGET` has passed, and retry the notifications.
+    Returns how many rows it ended or deleted."""
     from .activity import forget_expired
 
     now = now or timezone.now()
@@ -906,7 +949,7 @@ def drain(now=None) -> int:
         if not done:
             break
     total += forget_expired(now)
-    retry_pending_revocations(now)
+    retry_pending_revocations(now, budget=DRAIN_STORE_BUDGET)
     retry_notifications(now)
     return total
 

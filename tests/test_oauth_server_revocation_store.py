@@ -379,3 +379,154 @@ def _row_of(tokens):
     from stapel_auth.tests.test_oauth_server_connections_pg import _connection_of
 
     return Connection.objects.get(pk=_connection_of(tokens["refresh_token"]).pk)
+
+
+# ---------------------------------------------------------------- draining a backlog after an outage
+
+
+@pytest.fixture
+def later(monkeypatch):
+    """Advance the clock the cache's marks expire on (and the process-local
+    marks'), not the marks themselves: ``later(seconds)``."""
+    import time as real_time
+    import types
+
+    from django.core.cache.backends import base, locmem
+
+    from stapel_auth.oauth_server import connections as lib
+
+    offset = [0.0]
+    clock = types.SimpleNamespace(time=lambda: real_time.time() + offset[0])
+    monkeypatch.setattr(base, "time", clock)
+    monkeypatch.setattr(locmem, "time", clock)
+    real = lib._clock
+    monkeypatch.setattr(lib, "_clock", lambda: real() + offset[0])
+
+    def advance(seconds):
+        offset[0] += seconds
+
+    return advance
+
+
+def _backlog(user, owner, n, *, first_expiry=120):
+    """An ended connection of *user* and *n* pending ids for it, expiring
+    one second apart from *first_expiry* seconds on."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from stapel_auth.oauth_server.models import PendingRevocation
+
+    tokens = full_flow(owner, make_application(client_id=f"backlog-{n}"))
+    row = _row_of(tokens)
+    assert owner.delete(_detail(row.pk)).status_code == 204
+    now = timezone.now()
+    PendingRevocation.objects.bulk_create(
+        PendingRevocation(
+            jti=f"backlog-{index}", expires_at=now + timedelta(seconds=first_expiry + index), connection_id=row.pk,
+            recorded_at=now,
+        )
+        for index in range(n)
+    )
+    return row
+
+
+@pytest.mark.parametrize("path", ["sweep", "list", "exchange"])
+def test_a_marked_retry_drains_a_backlog_past_one_batch(server, owner, user, store, path):
+    """603 ids pending after an outage, the store back and fast: one marked
+    retry writes every one (batch after batch inside its budget), then
+    clears its mark."""
+    from django.core.cache import cache
+
+    from stapel_auth.oauth_server import connections as lib
+
+    other = full_flow(owner, make_application(client_id="still-connected"))
+    _backlog(user, owner, 603)
+    assert _pending() == 603
+    if path == "sweep":
+        lib.sweep()
+        key = lib.SHARED_RETRY_KEY
+    elif path == "exchange":
+        assert _exchange(other["access_token"]).status_code == 200
+        key = lib.SHARED_RETRY_KEY
+    else:
+        assert owner.get(LIST).status_code == 200
+        key = lib.list_retry_key(user.pk)
+    assert _pending() == 0
+    assert cache.get(key) is None, "a retry that wrote everything clears its mark"
+
+
+def test_the_sweep_command_drains_every_pending_id(server, owner, user, store):
+    from django.core.management import call_command
+
+    _backlog(user, owner, 603)
+    call_command("oauth_server_sweep", verbosity=0)
+    assert _pending() == 0
+
+
+def test_the_sweep_command_stops_at_a_refusal(server, owner, user, store):
+    from django.core.management import call_command
+
+    _backlog(user, owner, 603)
+    store.mode = "refuse"
+    before = len(store.calls)
+    call_command("oauth_server_sweep", verbosity=0)
+    assert len(store.calls) - before == 1
+    assert _pending() == 603
+
+
+def test_the_latest_expiry_is_written_first(server, owner, user, store, monkeypatch):
+    """A store that takes a few writes and then refuses: the ids written are
+    the ones that would stay usable longest."""
+    from stapel_auth.oauth_server import connections as lib
+    from stapel_auth.oauth_server.models import PendingRevocation
+
+    _backlog(user, owner, 10)
+    taken = []
+    real = store.write
+
+    def five_then_refuse(blacklist, jti, ttl):
+        if len(taken) >= 5:
+            store.calls.append(db.in_atomic_block)
+            return False
+        taken.append(jti)
+        return real(blacklist, jti, ttl)
+
+    monkeypatch.setattr(store, "write", five_then_refuse)
+    lib.retry_pending_revocations()
+    assert taken == [f"backlog-{index}" for index in range(9, 4, -1)]
+    assert sorted(PendingRevocation.objects.values_list("jti", flat=True)) == [f"backlog-{index}" for index in range(5)]
+
+
+def test_a_failed_marked_retry_keeps_its_mark_until_the_interval_passes(server, owner, user, store, later):
+    from stapel_auth.oauth_server import connections as lib
+
+    _backlog(user, owner, 3)
+    store.mode = "refuse"
+    writes = []
+    for step in ("first", "inside the interval", "after it"):
+        if step == "after it":
+            later(lib.LIST_RETRY_INTERVAL_SECONDS + 1)
+        before = len(store.calls)
+        lib.sweep()
+        writes.append(len(store.calls) - before)
+    assert writes == [1, 0, 1]
+    assert _pending() == 3
+
+
+def test_a_retry_that_wrote_everything_leaves_the_next_one_due(server, owner, user, store):
+    """No mark is left behind by a retry that finished: a new pending id is
+    retried by the next call, not 30 s later."""
+    from stapel_auth.oauth_server import connections as lib
+
+    _backlog(user, owner, 3)
+    lib.sweep()
+    assert _pending() == 0
+    tokens = full_flow(owner, make_application(client_id="ends-during-the-outage"))
+    _mint(tokens)
+    store.mode = "refuse"
+    assert owner.delete(_detail(_row_of(tokens).pk)).status_code == 204
+    assert _pending() == 1
+    store.mode = "ok"
+    lib.sweep()
+    assert _pending() == 0

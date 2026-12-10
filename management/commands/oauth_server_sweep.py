@@ -6,11 +6,13 @@ Ends every connection that is due (pending past the code lifetime, active
 past its absolute or idle limit), deletes ended connections and activity
 rows past ``RETENTION_DAYS``, delegated-mint rows past their retention and
 consumed access-record ids past the accept window, step after step until
-nothing is left, then retries pending revocations and notifications once
+nothing is left, then writes pending revocations until none is left, the
+store refuses one or two minutes have passed, and retries notifications
 (``stapel_auth.oauth_server.connections.drain``). Each consent page does a
-small part of this; run the command from a scheduler (every few minutes)
-when consent pages are rare or after an outage. Idempotent; safe to run
-while the server serves.
+small part of this; schedule the command (every few minutes): pending
+revocations of erased users and of a deployment without token exchanges or
+consent pages are retried by nothing else. Idempotent; safe to run while
+the server serves.
 """
 from django.core.management.base import BaseCommand, CommandError
 

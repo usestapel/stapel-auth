@@ -445,7 +445,12 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   False from `cache.add` is an answer for these marks and for the activity
   log's busy WARNING and after-end ERROR: a cache that raises or answers
   None (an error-swallowing client) falls back to a mark in the process
-  with the same interval (`connections.claim_mark`).
+  with the same interval (`connections.claim_mark`). A retry writes latest
+  expiry first, batch after batch until none is left, a write fails or its
+  1 s budget has passed; a marked retry that wrote everything drops its
+  mark. `manage.py oauth_server_sweep` writes until nothing is pending or
+  the store refuses (at most 2 minutes), and is the only retry of an erased
+  user's entries where no exchange or consent page runs: schedule it.
 - The new-connection notification retry takes the connections attempted
   longest ago first (`notice_attempted_at`, migration `0008`): requests that
   keep failing no longer hold all ten slots of every sweep. The attempt is
