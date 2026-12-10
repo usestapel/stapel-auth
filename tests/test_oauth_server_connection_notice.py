@@ -409,6 +409,29 @@ def test_display_name_breaks_links_and_template_syntax(name):
     assert shown  # still something to show
 
 
+def test_halfwidth_ideographic_full_stops_lose_their_dots():
+    """U+FF61 is a dot to browsers and IDNA; NFKC folds it into U+3002
+    before the patterns run (which is why dropping it from the dot set
+    changes nothing), and either way the output has middle dots."""
+    import unicodedata
+
+    from stapel_auth.oauth_server.consent import display_name
+
+    assert unicodedata.normalize("NFKC", "\uff61") == "\u3002"
+    assert display_name("www\uff61evil\uff61com") == "www\u00b7evil\u00b7com"
+    assert display_name("Open 127\uff610\uff610\uff611") == "Open 127\u00b70\u00b70\u00b71"
+
+
+def test_short_ipv4_forms_keep_their_dots_like_version_numbers():
+    """The documented residual: two- and three-part addresses read as
+    version numbers and are left as written (templates escape the name and
+    never link it)."""
+    from stapel_auth.oauth_server.consent import display_name
+
+    assert display_name("Open 127.1") == "Open 127.1"
+    assert display_name("Open 127.0.1") == "Open 127.0.1"
+
+
 def test_a_four_part_version_reads_as_an_address_and_loses_its_dots():
     """The accepted cost of breaking dotted quads: a four-part version
     number with parts of up to three digits is indistinguishable from an

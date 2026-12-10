@@ -88,8 +88,9 @@ _EMPTY_BRACKETS = re.compile(r"[(\[{]\s*[)\]}]")
 #: A URL scheme marker ("https://"): dropped with its scheme.
 _SCHEME = re.compile(r"[^\W_][\w+.-]*://|://")
 #: What browsers and IDNA read as a label separator: "." and the
-#: ideographic full stops U+3002 and U+FF61 (NFKC leaves both; U+FF0E
-#: FULLWIDTH FULL STOP is "." after it).
+#: ideographic full stops U+3002 and U+FF61. The NFKC step turns U+FF61
+#: into U+3002 (and U+FF0E FULLWIDTH FULL STOP into "."), so only "." and
+#: U+3002 reach the patterns; U+FF61 is listed for completeness.
 _DOTS = ".\u3002\uff61"
 #: A dot between a letter or digit and two or more letters: a host or a
 #: "www." prefix. Replaced by :data:`_SAFE_DOT`. Version numbers ("2.0",
