@@ -57,6 +57,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
+import time
 from datetime import timedelta
 
 from django.core.exceptions import ValidationError
@@ -689,10 +691,9 @@ def list_retry_key(user_id) -> str:
 def retry_pending_throttled(key: str, now=None, *, user_id=None) -> int | None:
     """:func:`retry_pending_revocations` (the user's, or every one), at most
     once per :data:`LIST_RETRY_INTERVAL_SECONDS` per *key*; ``None`` when
-    skipped. Nothing pending costs one query and sets no mark. A cache that
-    fails counts as due: the store's own budget still bounds the call."""
-    from django.core.cache import cache
-
+    skipped. Nothing pending costs one query and sets no mark. The mark is
+    :func:`claim_mark`'s: a cache without an answer falls back to a mark in
+    this process."""
     from .models import PendingRevocation
 
     pending = PendingRevocation.objects.all()
@@ -700,13 +701,47 @@ def retry_pending_throttled(key: str, now=None, *, user_id=None) -> int | None:
         pending = pending.filter(connection__user_id=user_id)
     if not pending.exists():
         return 0
-    try:
-        due = cache.add(key, 1, LIST_RETRY_INTERVAL_SECONDS)
-    except Exception:
-        due = True
-    if not due:
+    if not claim_mark(key, LIST_RETRY_INTERVAL_SECONDS):
         return None
     return retry_pending_revocations(now, user_id=user_id)
+
+
+#: Marks held in this process while the cache gives no answer: key ->
+#: monotonic time the mark lapses.
+_local_marks: dict = {}
+_local_marks_guard = threading.Lock()
+#: Past this many local marks, lapsed ones are dropped on the next claim.
+LOCAL_MARKS_PRUNE_AT = 1024
+
+
+def _clock() -> float:
+    return time.monotonic()
+
+
+def claim_mark(key: str, seconds: int) -> bool:
+    """Claim the throttle mark *key* for *seconds*: True when the caller
+    holds it now (its work is due), False while it is held. ``cache.add``
+    answers; when the cache gives no answer (it raises, or returns anything
+    but a bool, as an error-swallowing client does), a mark in this process
+    takes its place for the same interval: one claim per interval per
+    process, never none and never every call."""
+    from django.core.cache import cache
+
+    try:
+        answer = cache.add(key, 1, seconds)
+    except Exception:
+        answer = None
+    if isinstance(answer, bool):
+        return answer
+    now = _clock()
+    with _local_marks_guard:
+        if _local_marks.get(key, 0.0) > now:
+            return False
+        if len(_local_marks) >= LOCAL_MARKS_PRUNE_AT:
+            for stale in [name for name, until in _local_marks.items() if until <= now]:
+                del _local_marks[stale]
+        _local_marks[key] = now + seconds
+    return True
 
 
 def retry_pending_for_list(user_id) -> int | None:

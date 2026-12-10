@@ -441,7 +441,11 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   errors into False) or raised, and after 1 s of wall-clock time per call
   (`connections.STORE_BUDGET`); the rest stays pending. The token exchange
   and the consent page's sweep retry pending ids at most once per 30 s
-  (one shared mark), like the connection list does per user.
+  (one shared mark), like the connection list does per user. Only True or
+  False from `cache.add` is an answer for these marks and for the activity
+  log's busy WARNING and after-end ERROR: a cache that raises or answers
+  None (an error-swallowing client) falls back to a mark in the process
+  with the same interval (`connections.claim_mark`).
 - The new-connection notification retry takes the connections attempted
   longest ago first (`notice_attempted_at`, migration `0008`): requests that
   keep failing no longer hold all ten slots of every sweep. The attempt is

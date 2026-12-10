@@ -91,11 +91,18 @@ def _isolate_cache():
     OTP codes, their attempt budgets and the lockout counters all live there
     now, one test's block would otherwise decide the next test's verdict.
     """
+    from django.apps import apps
     from django.core.cache import cache
 
+    local_marks = {}
+    if apps.is_installed("stapel_auth.oauth_server"):
+        from stapel_auth.oauth_server.connections import _local_marks as local_marks
+
     cache.clear()
+    local_marks.clear()
     yield
     cache.clear()
+    local_marks.clear()
 
 
 @pytest.fixture(scope="session")

@@ -1344,6 +1344,56 @@ def test_the_after_end_alarm_is_logged_once_per_connection_per_window(record, us
     )
 
 
+def _cache_without_answer(monkeypatch, answer):
+    from django.core.cache import cache
+
+    def unreachable(*args, **kwargs):
+        raise ConnectionError("cache down")
+
+    monkeypatch.setattr(cache, "add", unreachable if answer == "raises" else (lambda *a, **k: None))
+
+
+def _later(monkeypatch, seconds):
+    from stapel_auth.oauth_server import connections
+
+    real = connections._clock
+    monkeypatch.setattr(connections, "_clock", lambda: real() + seconds)
+
+
+@pytest.mark.parametrize("answer", ["raises", "none"])
+def test_the_alarm_without_a_cache_answer_is_logged_once_per_window_in_the_process(record, user, caplog, monkeypatch, answer):
+    from stapel_auth.oauth_server.activity import ALARM_LOG_WINDOW, CLOCK_SKEW, consume
+
+    ended = _end(user)
+    late = ended.ended_at + timedelta(seconds=300) + CLOCK_SKEW + timedelta(seconds=1)
+    _cache_without_answer(monkeypatch, answer)
+    with caplog.at_level(logging.INFO, logger="stapel_auth.oauth_server.activity"):
+        assert [consume(_forge(record, occurred_at=late.isoformat()), now=late) for _ in range(5)] == ["after_end"] * 5
+        assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1
+        _later(monkeypatch, ALARM_LOG_WINDOW.total_seconds() + 1)
+        consume(_forge(record, occurred_at=late.isoformat()), now=late)
+    assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 2
+
+
+@pytest.mark.parametrize("answer", ["raises", "none"])
+def test_the_busy_warning_without_a_cache_answer_is_logged_once_per_window_in_the_process(record, caplog, monkeypatch, answer):
+    from stapel_auth.oauth_server import activity
+
+    monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_TIMEOUT", timedelta(milliseconds=50))
+    _cache_without_answer(monkeypatch, answer)
+    queue = activity._queue_for(record.payload["connection_id"])
+
+    def busy():
+        return activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+
+    with queue.lock:
+        assert [busy() for _ in range(3)] == ["busy"] * 3
+        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+        _later(monkeypatch, activity.ALARM_LOG_WINDOW.total_seconds() + 1)
+        assert busy() == "busy"
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 2
+
+
 # ---------------------------------------------------------------- forgetting without consent-page traffic
 
 

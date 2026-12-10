@@ -452,16 +452,11 @@ def _leave(queue: _Queue) -> None:
 
 def _warn_busy(record: AccessRecord) -> None:
     """One WARNING per connection per :data:`ALARM_LOG_WINDOW` for records
-    dropped ``busy`` (the counter counts each)."""
-    from django.core.cache import cache
-
-    try:
-        first = cache.add(
-            f"stapel_auth:oauth_server:busy:{record.connection_id}", 1, int(ALARM_LOG_WINDOW.total_seconds())
-        )
-    except Exception:
-        first = True
-    if first:
+    dropped ``busy`` (the counter counts each; the mark is
+    :func:`connections.claim_mark`'s)."""
+    if connections.claim_mark(
+        f"stapel_auth:oauth_server:busy:{record.connection_id}", int(ALARM_LOG_WINDOW.total_seconds())
+    ):
         log.warning(
             "oauth_server activity: connection %s stayed locked for more than %d ms during a delegated read: "
             "its access records are dropped (busy) while that lasts",
@@ -507,12 +502,9 @@ def _consume_locked(record: AccessRecord, now, *, wait: bool = True, outermost: 
 def _alarm(connection, record: AccessRecord) -> None:
     """The ERROR line of an admitted read after the end, at most once per
     connection per :data:`ALARM_LOG_WINDOW` (the counter counts each)."""
-    from django.core.cache import cache
-
-    try:
-        first = cache.add(f"stapel_auth:oauth_server:after_end:{connection.pk}", 1, int(ALARM_LOG_WINDOW.total_seconds()))
-    except Exception:
-        first = True
+    first = connections.claim_mark(
+        f"stapel_auth:oauth_server:after_end:{connection.pk}", int(ALARM_LOG_WINDOW.total_seconds())
+    )
     log_at = log.error if first else log.info
     log_at(
         "oauth_server activity: ALARM: %s answered an admitted read for connection %s at %s, "

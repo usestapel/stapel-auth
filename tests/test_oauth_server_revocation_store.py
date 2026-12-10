@@ -146,29 +146,62 @@ def test_the_list_retries_pending_ids_at_most_once_per_interval(server, owner, u
     assert _pending() == 0
 
 
-def test_a_cache_that_cannot_hold_the_mark_lets_every_list_retry(server, owner, user, store, monkeypatch):
-    """The mark is an optimisation: a cache error counts as due, so pending
-    ids are never left unretried because the cache is down too."""
+def _unreachable(*args, **kwargs):
+    raise ConnectionError("cache down")
+
+
+@pytest.mark.parametrize("answer", ["raises", "none"])
+def test_a_cache_without_an_answer_falls_back_to_a_mark_in_the_process(server, owner, user, settings, store, monkeypatch, answer):
+    """Only True or False from ``cache.add`` is an answer. A cache that
+    raises, or swallows its error and answers None, gets a mark in this
+    process with the same interval: one retry per interval, never none and
+    never every call."""
     from django.core.cache import cache
 
+    from stapel_auth.oauth_server import connections as lib
+
     tokens = full_flow(owner, make_application())
-    _mint(tokens)
+    minted = _mint(tokens)
     store.mode = "refuse"
     assert owner.delete(_detail(_row(user).pk)).status_code == 204
-
-    def unreachable(*args, **kwargs):
-        raise ConnectionError("cache down")
-
-    monkeypatch.setattr(cache, "add", unreachable)
+    monkeypatch.setattr(cache, "add", _unreachable if answer == "raises" else (lambda *a, **k: None))
     writes = []
     for _ in range(3):
         before = len(store.calls)
         assert owner.get(LIST).status_code == 200
         writes.append(len(store.calls) - before)
-    assert writes == [1, 1, 1]
+    assert writes == [1, 0, 0]
     store.mode = "ok"
-    assert owner.get(LIST).status_code == 200
+    owner.get(LIST)
+    assert resource_service_status(minted, settings) == 200, "still inside the interval"
+    real = lib._clock
+    monkeypatch.setattr(lib, "_clock", lambda: real() + lib.LIST_RETRY_INTERVAL_SECONDS + 1)
+    owner.get(LIST)
     assert _pending() == 0
+
+
+@pytest.mark.parametrize("answer", ["raises", "none"])
+def test_the_shared_mark_without_a_cache_answer_retries_once_per_interval(server, owner, user, store, monkeypatch, answer):
+    from django.core.cache import cache
+
+    from stapel_auth.oauth_server import connections as lib
+
+    tokens = full_flow(owner, make_application())
+    _mint(tokens)
+    store.mode = "refuse"
+    assert owner.delete(_detail(_row(user).pk)).status_code == 204
+    monkeypatch.setattr(cache, "add", _unreachable if answer == "raises" else (lambda *a, **k: None))
+    writes = []
+    for _ in range(3):
+        before = len(store.calls)
+        lib.sweep()
+        writes.append(len(store.calls) - before)
+    assert writes == [1, 0, 0]
+    real = lib._clock
+    monkeypatch.setattr(lib, "_clock", lambda: real() + lib.LIST_RETRY_INTERVAL_SECONDS + 1)
+    before = len(store.calls)
+    lib.sweep()
+    assert len(store.calls) - before == 1
 
 
 @pytest.mark.parametrize("mode", ["refuse", "raise"])
