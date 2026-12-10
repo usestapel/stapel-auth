@@ -141,10 +141,14 @@ BUSY = "busy"
 IN_PROCESS_LOCK_TIMEOUT = timedelta(milliseconds=250)
 #: Records of one connection in one process queue behind each other (a
 #: thread lock per connection) before they ask the database: an
-#: application's own parallel reads wait their turn, at most this long, and
-#: the database lock is then contended only by an end, an erasure or
-#: another process.
+#: application's own parallel reads wait their turn, and the database lock
+#: is then contended only by an end, an erasure or another process. A
+#: record waits while the queue moves; it is dropped (``busy``) once no
+#: record of its connection has finished for this long.
 IN_PROCESS_QUEUE_TIMEOUT = timedelta(seconds=1)
+#: The longest a record waits in its queue however the queue moves: the
+#: resource request it rides on is never held longer.
+IN_PROCESS_QUEUE_LIMIT = timedelta(seconds=5)
 
 _ROUTE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 #: A delegated token id as stapel-core mints it (a UUID); anything else is
@@ -334,7 +338,7 @@ def consume(event, now=None, *, wait: bool = True) -> str:
     queued = None
     if not wait:
         queued = _queue_for(record.connection_id)
-        if not queued.acquire(timeout=IN_PROCESS_QUEUE_TIMEOUT.total_seconds()):
+        if not _wait_turn(queued):
             _warn_busy(record)
             return _drop(BUSY, record)
     try:
@@ -353,7 +357,7 @@ def consume(event, now=None, *, wait: bool = True) -> str:
         return _drop(MALFORMED, record)
     finally:
         if queued is not None:
-            queued.release()
+            _leave(queued)
     if outcome == STORED:
         _count(STORED)
         return STORED
@@ -399,16 +403,51 @@ _queues: dict = {}
 _queues_guard = threading.Lock()
 
 
-def _queue_for(connection_id):
-    """The thread lock the in-process records of *connection_id* queue on
-    in this process (created on first use, kept for the process's life: one
-    small lock per connection seen)."""
+class _Queue:
+    """A connection's in-process queue: the lock its records take in turn,
+    and how many turns have finished (the progress a waiter watches)."""
+
+    __slots__ = ("lock", "done")
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.done = 0
+
+
+def _queue_for(connection_id) -> _Queue:
+    """The queue the in-process records of *connection_id* wait on in this
+    process (created on first use, kept for the process's life: one small
+    object per connection seen)."""
     connection_id = str(connection_id)
     with _queues_guard:
         queue = _queues.get(connection_id)
         if queue is None:
-            queue = _queues[connection_id] = threading.Lock()
+            queue = _queues[connection_id] = _Queue()
         return queue
+
+
+def _wait_turn(queue: _Queue) -> bool:
+    """Take *queue*'s lock. False when no turn finished for
+    :data:`IN_PROCESS_QUEUE_TIMEOUT`, or after :data:`IN_PROCESS_QUEUE_LIMIT`
+    in all."""
+    stall = IN_PROCESS_QUEUE_TIMEOUT.total_seconds()
+    began = time.monotonic()
+    limit = began + IN_PROCESS_QUEUE_LIMIT.total_seconds()
+    seen, moved = queue.done, began
+    while True:
+        now = time.monotonic()
+        left = min(moved + stall, limit) - now
+        if left <= 0:
+            return False
+        if queue.lock.acquire(timeout=min(left, stall / 4)):
+            return True
+        if queue.done != seen:
+            seen, moved = queue.done, time.monotonic()
+
+
+def _leave(queue: _Queue) -> None:
+    queue.done += 1
+    queue.lock.release()
 
 
 def _warn_busy(record: AccessRecord) -> None:

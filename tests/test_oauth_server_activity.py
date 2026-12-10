@@ -1430,12 +1430,65 @@ def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(recor
 
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_TIMEOUT", timedelta(milliseconds=50))
     queue = activity._queue_for(record.payload["connection_id"])
-    with queue:
+    with queue.lock:
         assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "busy"
         assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "busy"
     assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "stored"
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and "busy" in r.getMessage()]
     assert len(warnings) == 1
+
+
+def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
+    """The queue bound counts time without progress: a record behind a burst
+    that drains one by one waits its turn past IN_PROCESS_QUEUE_TIMEOUT (a
+    loaded host makes each turn slow, not stuck), a holder that does not
+    finish within it costs the waiter its record, and IN_PROCESS_QUEUE_LIMIT
+    caps the wait in any case."""
+    import threading
+    import time
+    from datetime import timedelta
+
+    from stapel_auth.oauth_server import activity
+
+    monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_TIMEOUT", timedelta(milliseconds=150))
+    monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_LIMIT", timedelta(seconds=2))
+
+    def burst(queue, turns, each):
+        started = threading.Event()
+
+        def run():
+            for turn in range(turns):
+                queue.lock.acquire()
+                if turn == 0:
+                    started.set()
+                time.sleep(each)
+                activity._leave(queue)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        started.wait(5)
+        return worker
+
+    moving = activity._queue_for(uuid.uuid4())
+    worker = burst(moving, turns=8, each=0.08)  # 640 ms in all, 80 ms a turn
+    assert activity._wait_turn(moving) is True
+    activity._leave(moving)
+    worker.join(5)
+
+    stuck = activity._queue_for(uuid.uuid4())
+    worker = burst(stuck, turns=1, each=0.6)
+    began = time.monotonic()
+    assert activity._wait_turn(stuck) is False
+    assert 0.1 < time.monotonic() - began < 0.5
+    worker.join(5)
+
+    monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_LIMIT", timedelta(milliseconds=300))
+    endless = activity._queue_for(uuid.uuid4())
+    worker = burst(endless, turns=10, each=0.08)
+    began = time.monotonic()
+    assert activity._wait_turn(endless) is False
+    assert time.monotonic() - began < 0.6
+    worker.join(5)
 
 
 # ---------------------------------------------------------------- the API honours the retention

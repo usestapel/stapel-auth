@@ -449,7 +449,8 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
   included).
 - Activity log: the in-process subscriber no longer drops an application's
   own parallel reads as `busy`. Records of one connection queue in the
-  process (at most 1 s); on PostgreSQL the connection lock is waited for at
+  process, waiting while the queue moves (dropped after 1 s without a
+  finished turn, or 5 s in all); on PostgreSQL the connection lock is waited for at
   most 250 ms (`lock_timeout`, replacing `NOWAIT`), the subscriber's own
   transaction commits with `synchronous_commit = off`, and the mint is read
   before the lock. `busy` drops log one WARNING per connection per 10
