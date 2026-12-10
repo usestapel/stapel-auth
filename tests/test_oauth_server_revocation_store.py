@@ -146,6 +146,31 @@ def test_the_list_retries_pending_ids_at_most_once_per_interval(server, owner, u
     assert _pending() == 0
 
 
+def test_a_cache_that_cannot_hold_the_mark_lets_every_list_retry(server, owner, user, store, monkeypatch):
+    """The mark is an optimisation: a cache error counts as due, so pending
+    ids are never left unretried because the cache is down too."""
+    from django.core.cache import cache
+
+    tokens = full_flow(owner, make_application())
+    _mint(tokens)
+    store.mode = "refuse"
+    assert owner.delete(_detail(_row(user).pk)).status_code == 204
+
+    def unreachable(*args, **kwargs):
+        raise ConnectionError("cache down")
+
+    monkeypatch.setattr(cache, "add", unreachable)
+    writes = []
+    for _ in range(3):
+        before = len(store.calls)
+        assert owner.get(LIST).status_code == 200
+        writes.append(len(store.calls) - before)
+    assert writes == [1, 1, 1]
+    store.mode = "ok"
+    assert owner.get(LIST).status_code == 200
+    assert _pending() == 0
+
+
 @pytest.mark.parametrize("mode", ["refuse", "raise"])
 def test_the_exposure_bound_with_the_store_down(server, owner, user, settings, store, mode):
     """What stays usable after an end while the store is down, and what

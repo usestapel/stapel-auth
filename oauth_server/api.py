@@ -291,9 +291,8 @@ class ConnectionActivityViewSet(_ConnectedApplicationsAPI):
         query.is_valid(raise_exception=True)
         # The retention the purge applies, applied when reading too: a row
         # past it is never shown, whether or not a sweep has deleted it yet.
-        rows = ConnectionActivity.objects.filter(
-            connection__user=request.user, bucket__gt=timezone.now() - retention()
-        )
+        since = timezone.now() - retention()
+        rows = ConnectionActivity.objects.filter(connection__user=request.user, bucket__gt=since)
         held = Connection.objects.filter(user=request.user)
         connection_id = query.validated_data.get("connection")
         if connection_id is not None:
@@ -303,7 +302,9 @@ class ConnectionActivityViewSet(_ConnectedApplicationsAPI):
             held = held.filter(pk=connection_id)
         trimmed = [
             ConnectionActivityTrimmed(connection_id=str(pk), rows=count, last_at=_iso(last_at))
-            for pk, count, last_at in held.filter(activity_trimmed__gt=0)
+            # A trim older than the retention describes rows nothing would
+            # list anyway.
+            for pk, count, last_at in held.filter(activity_trimmed__gt=0, activity_trimmed_last_at__gt=since)
             .order_by("-activity_trimmed_last_at", "pk")
             .values_list("pk", "activity_trimmed", "activity_trimmed_last_at")[:TRIMMED_LIMIT]
         ]

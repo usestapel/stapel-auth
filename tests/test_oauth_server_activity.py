@@ -1293,6 +1293,33 @@ def test_no_marker_while_nothing_was_trimmed(record, browser):
     assert browser.get(ACTIVITY).json()["trimmed"] == []
 
 
+def test_the_marker_ages_out_with_the_retention(record, user, settings, browser):
+    """A trim older than RETENTION_DAYS describes rows nothing would list
+    anyway: the marker goes with them."""
+    from stapel_auth.oauth_server.models import Connection
+
+    _configure(settings, {**ACTIVITY_CONFIG, "RETENTION_DAYS": 7})
+    mine = _connection(user)
+    Connection.objects.filter(pk=mine.pk).update(
+        activity_trimmed=3, activity_trimmed_last_at=timezone.now() - timedelta(days=6)
+    )
+    assert [entry["rows"] for entry in browser.get(ACTIVITY).json()["trimmed"]] == [3]
+    Connection.objects.filter(pk=mine.pk).update(activity_trimmed_last_at=timezone.now() - timedelta(days=8))
+    assert browser.get(ACTIVITY).json()["trimmed"] == []
+    assert browser.get(ACTIVITY, {"connection": str(mine.pk)}).json()["trimmed"] == []
+
+
+def test_the_marker_is_shown_to_its_owner_only(record, user, other, browser):
+    from stapel_auth.oauth_server.models import Connection
+
+    mine = _connection(user)
+    Connection.objects.filter(pk=mine.pk).update(activity_trimmed=9, activity_trimmed_last_at=timezone.now())
+    assert [entry["connection_id"] for entry in browser.get(ACTIVITY).json()["trimmed"]] == [str(mine.pk)]
+    theirs = _browser(other)
+    assert theirs.get(ACTIVITY).json()["trimmed"] == []
+    assert theirs.get(ACTIVITY, {"connection": str(mine.pk)}).status_code == 404
+
+
 # ---------------------------------------------------------------- the alarm is rate-limited in the log
 
 

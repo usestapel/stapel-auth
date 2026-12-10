@@ -8130,7 +8130,7 @@
             "items": {
               "$ref": "#/components/schemas/ConnectionActivityTrimmed"
             },
-            "description": "For each connection in scope that reached its row limit, how many older rows were removed and the latest time they recorded; empty when none was"
+            "description": "For each connection in scope that reached its row limit, how many older rows were removed and the latest time they recorded; empty when none was, or when that time is past RETENTION_DAYS"
           }
         }
       },

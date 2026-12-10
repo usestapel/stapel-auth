@@ -150,7 +150,7 @@ class ConnectionActivityPage:
         has_next: Whether older rows exist. Example: false
         has_prev: Whether newer rows exist. Example: false
         count: Rows in this page. Example: 1
-        trimmed: For each connection in scope that reached its row limit, how many older rows were removed and the latest time they recorded; empty when none was.
+        trimmed: For each connection in scope that reached its row limit, how many older rows were removed and the latest time they recorded; empty when none was, or when that time is past RETENTION_DAYS.
     """
     items: list[ConnectionActivityItem] = field(default_factory=list)
     next_anchor: Optional[str] = None
