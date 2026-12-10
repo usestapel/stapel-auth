@@ -1484,11 +1484,23 @@ def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
 
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_LIMIT", timedelta(milliseconds=300))
     endless = activity._queue_for(uuid.uuid4())
-    worker = burst(endless, turns=10, each=0.08)
+    endless.lock.acquire()
+    stop = threading.Event()
+
+    def turns_finish_ahead():  # the queue moves, the waiter never reaches the front
+        while not stop.wait(0.05):
+            endless.done += 1
+
+    worker = threading.Thread(target=turns_finish_ahead)
+    worker.start()
     began = time.monotonic()
-    assert activity._wait_turn(endless) is False
-    assert time.monotonic() - began < 0.6
-    worker.join(5)
+    try:
+        assert activity._wait_turn(endless) is False
+        assert 0.25 < time.monotonic() - began < 0.6
+    finally:
+        stop.set()
+        worker.join(5)
+        endless.lock.release()
 
 
 # ---------------------------------------------------------------- the API honours the retention
