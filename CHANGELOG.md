@@ -435,6 +435,13 @@ Requires stapel-core 0.103.0 (access records and anchor page state since 0.103.0
 - The new-connection notification retry takes the connections attempted
   longest ago first (`notice_attempted_at`, migration `0008`): requests that
   keep failing no longer hold all ten slots of every sweep.
+- Activity log: the in-process subscriber no longer drops an application's
+  own parallel reads as `busy`. Records of one connection queue in the
+  process (at most 1 s); on PostgreSQL the connection lock is waited for at
+  most 250 ms (`lock_timeout`, replacing `NOWAIT`), the subscriber's own
+  transaction commits with `synchronous_commit = off`, and the mint is read
+  before the lock. `busy` drops log one WARNING per connection per 10
+  minutes.
 - The sweep a consent page runs is small (at most 5 connections ended, 25
   rows of each kind deleted); `manage.py oauth_server_sweep` drains a
   backlog step after step until nothing is due.

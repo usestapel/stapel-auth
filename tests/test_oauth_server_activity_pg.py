@@ -269,20 +269,15 @@ def test_a_late_record_for_an_already_ended_connection_during_erasure(server, ap
     assert not _activity(connection_id=row.pk).exists()
 
 
-def test_the_in_process_consumer_never_waits_for_a_locked_connection(server, app, published):
-    """Inside a resource request the record is dropped (``busy``, counted)
-    while another transaction holds the connection; the broker consumer
-    waits for the lock and counts the record once it is released."""
+def _holding(row):
+    """Hold the connection row FOR UPDATE in another thread until the
+    returned release event is set; returns ``(thread, release)``."""
     import threading
 
     from django.db import transaction
 
-    from stapel_auth.oauth_server import activity
     from stapel_auth.oauth_server.models import Connection
 
-    person = _person(0)
-    _browser_, event = _one_record(person, app, published)
-    row = Connection.objects.get(user=person)
     holding, release = threading.Event(), threading.Event()
 
     def hold():
@@ -298,34 +293,110 @@ def test_the_in_process_consumer_never_waits_for_a_locked_connection(server, app
 
     holder = threading.Thread(target=hold)
     holder.start()
+    assert holding.wait(10)
+    return holder, release
+
+
+def test_the_in_process_consumer_waits_a_bounded_time_for_the_connection(server, app, published, caplog):
+    """Inside a resource request the record waits at most
+    IN_PROCESS_LOCK_TIMEOUT for a connection another transaction holds:
+    held past it, the record is dropped (``busy``, counted, one WARNING per
+    connection per window); released within it, the record is counted. The
+    broker consumer waits for the lock however long it is held."""
+    import threading
+    import time
+
+    from stapel_auth.oauth_server import activity
+    from stapel_auth.oauth_server.models import Connection
+
+    person = _person(0)
+    _browser_, event = _one_record(person, app, published)
+    row = Connection.objects.get(user=person)
+    before = _activity(connection=row).count()
+
+    holder, release = _holding(row)
     try:
-        assert holding.wait(10)
-        before = _activity(connection=row).count()
+        started = time.monotonic()
         assert activity.consume(_forge(event, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "busy"
+        waited_for = time.monotonic() - started
         activity.handle_in_process(_forge(event, path_params={"document_id": str(uuid.uuid4())}))
-        assert _activity(connection=row).count() == before
-        waited = []
+    finally:
+        release.set()
+        holder.join(20)
+    bound = activity.IN_PROCESS_LOCK_TIMEOUT.total_seconds()
+    assert bound * 0.8 <= waited_for < bound + 1.0, waited_for
+    assert _activity(connection=row).count() == before
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "busy" in r.getMessage()]
+    assert len(warnings) == 1, [r.getMessage() for r in warnings]
 
-        def consume_waiting():
-            from django.db import connection as own
+    holder, release = _holding(row)
+    threading.Timer(bound / 4, release.set).start()
+    try:
+        assert activity.consume(_forge(event, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "stored"
+    finally:
+        release.set()
+        holder.join(20)
 
-            try:
-                waited.append(activity.consume(_forge(event, path_params={"document_id": str(uuid.uuid4())})))
-            finally:
-                own.close()
+    holder, release = _holding(row)
+    waited = []
 
-        broker = threading.Thread(target=consume_waiting)
+    def consume_waiting():
+        from django.db import connection as own
+
+        try:
+            waited.append(activity.consume(_forge(event, path_params={"document_id": str(uuid.uuid4())})))
+        finally:
+            own.close()
+
+    broker = threading.Thread(target=consume_waiting)
+    try:
         broker.start()
-        for _ in range(2000):
-            if _lock_waiters():
-                break
-            threading.Event().wait(0.005)
-        else:
-            raise AssertionError("the broker consumer did not wait for the lock")
-        assert waited == []
+        time.sleep(bound * 3)
+        assert waited == [] and _lock_waiters()
     finally:
         release.set()
         holder.join(20)
     broker.join(20)
     assert waited == ["stored"]
-    assert _activity(connection=row).count() == before + 1
+    assert _activity(connection=row).count() == before + 2
+
+
+@pytest.mark.parametrize("parallel", [2, 8, 16])
+def test_an_applications_parallel_reads_are_all_counted(server, app, published, settings, parallel):
+    """One connection, *parallel* in-process records at once (an assistant
+    reading several objects in parallel), 5 rounds: none is lost."""
+    import threading
+
+    from django.db.models import Sum
+
+    from stapel_auth.oauth_server import activity
+    from stapel_auth.oauth_server.models import Connection
+
+    settings.STAPEL_AUTH = {
+        **settings.STAPEL_AUTH,
+        "OAUTH_SERVER": {**settings.STAPEL_AUTH["OAUTH_SERVER"], "ACTIVITY_MAX_NEW_ROWS_PER_MINUTE": 1000},
+    }
+    person = _person(0)
+    _browser_, event = _one_record(person, app, published)
+    row = Connection.objects.get(user=person)
+    before = _activity(connection=row).aggregate(n=Sum("count"))["n"] or 0
+    for _ in range(5):
+        go = threading.Barrier(parallel)
+        copies = [_forge(event, path_params={"document_id": str(uuid.uuid4())}) for _ in range(parallel)]
+
+        def deliver(copy):
+            from django.db import connection as own
+
+            try:
+                go.wait(10)
+                activity.handle_in_process(copy)
+            finally:
+                own.close()
+
+        threads = [threading.Thread(target=deliver, args=(copy,)) for copy in copies]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+    counted = (_activity(connection=row).aggregate(n=Sum("count"))["n"] or 0) - before
+    assert counted == 5 * parallel

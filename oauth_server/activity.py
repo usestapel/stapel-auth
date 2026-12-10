@@ -75,13 +75,21 @@ commit.
 
 **Lock order**: the connection row first, then this module's rows; the
 consumer never takes a connection lock while holding an activity row. The
-in-process subscriber runs inside a resource request: it never waits for a
-connection lock another transaction holds, it drops the record (``busy``).
+in-process subscriber runs inside a resource request: on PostgreSQL it waits
+at most :data:`IN_PROCESS_LOCK_TIMEOUT` for the connection lock (``SET LOCAL
+lock_timeout`` around that one statement) and drops the record (``busy``)
+only when that passes; an application's own parallel reads queue behind
+each other for milliseconds and are all counted. Other databases wait as
+their backend does (SQLite serialises writers under its own busy timeout).
+The lock stays exclusive: the per-minute bound and the trim count rows
+under it, and a shared lock would let two consumers pass the bound together
+or deadlock on the trim counter.
 """
 from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -125,8 +133,18 @@ STORED = "stored"
 DUPLICATE = "duplicate"
 AFTER_END = "after_end"
 MALFORMED = "malformed"
-#: The in-process subscriber found the connection locked: dropped, never waited for.
+#: The in-process subscriber waited :data:`IN_PROCESS_LOCK_TIMEOUT` for the
+#: connection lock and did not get it: dropped.
 BUSY = "busy"
+#: How long the in-process subscriber (inside a resource request) waits for
+#: the connection lock, at most (PostgreSQL ``lock_timeout``).
+IN_PROCESS_LOCK_TIMEOUT = timedelta(milliseconds=250)
+#: Records of one connection in one process queue behind each other (a
+#: thread lock per connection) before they ask the database: an
+#: application's own parallel reads wait their turn, at most this long, and
+#: the database lock is then contended only by an end, an erasure or
+#: another process.
+IN_PROCESS_QUEUE_TIMEOUT = timedelta(seconds=1)
 
 _ROUTE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 #: A delegated token id as stapel-core mints it (a UUID); anything else is
@@ -281,7 +299,7 @@ def _drop(outcome: str, record: AccessRecord | None = None) -> str:
 
 
 def _lock_unavailable(exc: DatabaseError) -> bool:
-    """*exc* is PostgreSQL refusing to wait for a row lock (``NOWAIT``)."""
+    """*exc* is PostgreSQL giving up on a row lock (``lock_timeout``)."""
     cause = exc.__cause__
     return getattr(cause, "sqlstate", None) == "55P03" or getattr(cause, "pgcode", None) == "55P03"
 
@@ -293,9 +311,9 @@ def consume(event, now=None, *, wait: bool = True) -> str:
     judging or writing it is ``malformed`` (counted), and so is a value the
     database refuses (``DataError``). Any other database failure raises (the
     caller's bus redelivers, and the consumed id makes that safe). With
-    *wait* false (the in-process subscriber, inside a resource request) a
-    connection row another transaction holds drops the record (``busy``)
-    instead of waiting for it."""
+    *wait* false (the in-process subscriber, inside a resource request) the
+    connection lock is waited for at most :data:`IN_PROCESS_LOCK_TIMEOUT`;
+    past it the record is dropped (``busy``)."""
     if activity_topic() is None:
         return _drop("not_served")
     try:
@@ -310,19 +328,32 @@ def consume(event, now=None, *, wait: bool = True) -> str:
         return _drop("future", record)
     if record.occurred_at < now - ACCEPT_WINDOW:
         return _drop("too_old", record)
+    from django.db import connections as databases
+
+    outermost = not databases[connections._db()].in_atomic_block
+    queued = None
+    if not wait:
+        queued = _queue_for(record.connection_id)
+        if not queued.acquire(timeout=IN_PROCESS_QUEUE_TIMEOUT.total_seconds()):
+            _warn_busy(record)
+            return _drop(BUSY, record)
     try:
         with transaction.atomic(using=connections._db()):
-            outcome = _consume_locked(record, now, wait=wait)
+            outcome = _consume_locked(record, now, wait=wait, outermost=outermost)
     except DataError:
         log.debug("oauth_server activity: the database refused a value of a record", exc_info=True)
         return _drop(MALFORMED, record)
     except DatabaseError as exc:
         if not wait and _lock_unavailable(exc):
+            _warn_busy(record)
             return _drop(BUSY, record)
         raise
     except Exception:
         log.debug("oauth_server activity: a record could not be judged", exc_info=True)
         return _drop(MALFORMED, record)
+    finally:
+        if queued is not None:
+            queued.release()
     if outcome == STORED:
         _count(STORED)
         return STORED
@@ -332,8 +363,78 @@ def consume(event, now=None, *, wait: bool = True) -> str:
     return _drop(outcome, record)
 
 
-def _consume_locked(record: AccessRecord, now, *, wait: bool = True) -> str:
-    connection = connections.lock(record.connection_id, nowait=not wait)
+def _lock_connection(pk, *, wait: bool, outermost: bool):
+    """The connection row, locked. Without *wait*, on PostgreSQL, the lock
+    is waited for at most :data:`IN_PROCESS_LOCK_TIMEOUT` (``lock_timeout``,
+    local to the transaction; a timeout raises ``OperationalError``,
+    SQLSTATE 55P03). In a transaction of its own the commit also skips the
+    wait for the WAL flush (``synchronous_commit = off``): the lock is held
+    until the commit, and the flush is most of that time; a crash can lose
+    the last records of the log (recent activity, never an audit trail),
+    never corrupt it. Nested in a caller's transaction, the caller's
+    settings are restored once the lock is held and its commit is left
+    alone."""
+    from django.db import connections as databases
+
+    database = databases[connections._db()]
+    if wait or database.vendor != "postgresql":
+        return connections.lock(pk)
+    bound = f"{int(IN_PROCESS_LOCK_TIMEOUT.total_seconds() * 1000)}ms"
+    with database.cursor() as cursor:
+        if outermost:
+            cursor.execute(
+                "SELECT set_config('lock_timeout', %s, true), set_config('synchronous_commit', 'off', true)", [bound]
+            )
+            return connections.lock(pk)
+        cursor.execute("SELECT current_setting('lock_timeout')")
+        previous = cursor.fetchone()[0]
+        cursor.execute("SELECT set_config('lock_timeout', %s, true)", [bound])
+    row = connections.lock(pk)
+    with database.cursor() as cursor:
+        cursor.execute("SELECT set_config('lock_timeout', %s, true)", [previous])
+    return row
+
+
+_queues: dict = {}
+_queues_guard = threading.Lock()
+
+
+def _queue_for(connection_id):
+    """The thread lock the in-process records of *connection_id* queue on
+    in this process (created on first use, kept for the process's life: one
+    small lock per connection seen)."""
+    connection_id = str(connection_id)
+    with _queues_guard:
+        queue = _queues.get(connection_id)
+        if queue is None:
+            queue = _queues[connection_id] = threading.Lock()
+        return queue
+
+
+def _warn_busy(record: AccessRecord) -> None:
+    """One WARNING per connection per :data:`ALARM_LOG_WINDOW` for records
+    dropped ``busy`` (the counter counts each)."""
+    from django.core.cache import cache
+
+    try:
+        first = cache.add(
+            f"stapel_auth:oauth_server:busy:{record.connection_id}", 1, int(ALARM_LOG_WINDOW.total_seconds())
+        )
+    except Exception:
+        first = True
+    if first:
+        log.warning(
+            "oauth_server activity: connection %s stayed locked for more than %d ms during a delegated read: "
+            "its access records are dropped (busy) while that lasts",
+            record.connection_id, int(IN_PROCESS_LOCK_TIMEOUT.total_seconds() * 1000),
+        )
+
+
+def _consume_locked(record: AccessRecord, now, *, wait: bool = True, outermost: bool = False) -> str:
+    # Read before the lock (a mint row never changes; erasure is caught by
+    # the connection checks under the lock): the locked part stays short.
+    mint = DelegatedMint.objects.filter(connection_id=record.connection_id, jti=record.jti).first()
+    connection = _lock_connection(record.connection_id, wait=wait, outermost=outermost)
     if connection is None:
         return "unknown_connection"
     if str(connection.user_id) != record.user_id:
@@ -342,7 +443,6 @@ def _consume_locked(record: AccessRecord, now, *, wait: bool = True) -> str:
         return "foreign_client"
     if connection.end_reason == connections.ACCOUNT_ERASED:
         return "erased"
-    mint = DelegatedMint.objects.filter(connection_id=connection.pk, jti=record.jti).first()
     if mint is None:
         return "unknown_token"
     if not _service_bound(record.service, mint, connection):
@@ -479,9 +579,9 @@ def _trim(connection) -> None:
 
 def handle_in_process(event) -> None:
     """The in-process subscriber: never lets a failure reach the publisher
-    (the resource service's response), never waits for a connection lock
-    (a locked connection drops the record, ``busy``), and forgets at most one
-    batch when forgetting is due."""
+    (the resource service's response), waits for a connection lock at most
+    :data:`IN_PROCESS_LOCK_TIMEOUT` (then drops the record, ``busy``), and
+    forgets at most one batch when forgetting is due."""
     try:
         consume(event, wait=False)
         forget_if_due(max_batches=1)

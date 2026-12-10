@@ -1371,23 +1371,44 @@ def test_forgetting_is_due_on_a_timer_too(record, monkeypatch):
     assert calls == [None], "not again inside the interval"
 
 
-# ---------------------------------------------------------------- the in-process consumer never waits on the lock
+# ---------------------------------------------------------------- the in-process consumer's lock
 
 
-def test_the_in_process_consumer_asks_for_the_lock_without_waiting(record, monkeypatch):
+def test_off_postgresql_both_consumers_take_the_lock_as_the_backend_waits(record, monkeypatch):
+    """No NOWAIT anywhere: an application's parallel reads queue, they do
+    not drop each other. The bounded wait is PostgreSQL's ``lock_timeout``
+    (``test_oauth_server_activity_pg.py``)."""
     from stapel_auth.oauth_server import activity, connections
 
     seen = []
     real = connections.lock
 
-    def lock(pk, *, nowait=False):
-        seen.append(nowait)
-        return real(pk, nowait=nowait)
+    def lock(pk):
+        seen.append(pk)
+        return real(pk)
 
     monkeypatch.setattr(connections, "lock", lock)
-    activity.handle_in_process(_forge(record))
-    activity.consume(_forge(record))
-    assert seen == [True, False]
+    assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "stored"
+    assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())})) == "stored"
+    assert len(seen) == 2
+
+
+def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(record, monkeypatch, caplog):
+    """Records of one connection queue in the process; one that waits past
+    IN_PROCESS_QUEUE_TIMEOUT is dropped (busy, one WARNING), the next one in
+    turn is counted."""
+    from datetime import timedelta
+
+    from stapel_auth.oauth_server import activity
+
+    monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_TIMEOUT", timedelta(milliseconds=50))
+    queue = activity._queue_for(record.payload["connection_id"])
+    with queue:
+        assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "busy"
+        assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "busy"
+    assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "stored"
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "busy" in r.getMessage()]
+    assert len(warnings) == 1
 
 
 # ---------------------------------------------------------------- the API honours the retention
