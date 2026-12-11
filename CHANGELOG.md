@@ -1,6 +1,25 @@
 # Changelog
 
-## [Unreleased]
+## [0.56.0] — 2026-12-12
+
+In short: an optional OAuth 2.1 authorization server behind the new axis
+`AUTH_OAUTH_SERVER` (off by default; off, nothing is mounted and nothing is
+in the OpenAPI schema, and `GET capabilities/` reports
+`oauth_server.connections: false`), the user's connected applications (list,
+disconnect), delegation tokens with a revocation store, an activity log fed
+by in-process or out-of-process consumers, management commands
+`oauth_server_sweep` and `consume_oauth_activity`, system check
+`stapel_auth.W017`, migrations `oauth_server` `0001`–`0008`. 38 config axes;
+the `llms.txt` budget is 10200 tokens.
+
+For hosts that leave the axis off, the emitted contract
+(`_codegen --off AUTH_OAUTH_SERVER` against 0.55.2) differs only by the
+`oauth_server` key of the capabilities answer (component
+`OAuthServerCapabilities`) in `schema.json` / `schema.v2.json`, one error key
+(`error.403.first_party_session_required`) in `errors.json`, and, in
+`capabilities.json`, the `AUTH_OAUTH_SERVER` axis entry, the
+`OAUTH_SERVER.PRINCIPAL_POLICY` extension point and `operations_total`;
+`flows.json` is unchanged.
 
 Minor. One additive migration of the `stapel_auth` app (`0031`, label
 `authentication`): a nullable `user_sessions.authenticated_at` column, no
