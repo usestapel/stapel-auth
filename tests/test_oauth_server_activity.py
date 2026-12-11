@@ -1441,7 +1441,11 @@ def test_forgetting_is_due_on_a_timer_too(record, monkeypatch):
     calls = []
     monkeypatch.setattr(activity, "forget_expired", lambda now=None, max_batches=None: calls.append(max_batches) or 0)
     monkeypatch.setattr(activity, "FORGET_EVERY_RECORDS", 10**9)
-    monkeypatch.setattr(activity, "_forget_state", {"records": 0, "at": 0.0})
+    # The last run is one interval and a second ago on this host's clock:
+    # time.monotonic() counts from boot, so a literal 0.0 is "long ago" only
+    # on a host that has been up longer than the interval.
+    last_run = time.monotonic() - activity.FORGET_INTERVAL.total_seconds() - 1
+    monkeypatch.setattr(activity, "_forget_state", {"records": 0, "at": last_run})
     activity.forget_if_due()
     assert calls == [None], "the interval since the last run has passed"
     activity.forget_if_due()
