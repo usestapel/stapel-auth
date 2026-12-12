@@ -459,6 +459,71 @@ def test_a_marked_retry_drains_a_backlog_past_one_batch(server, owner, user, sto
     assert cache.get(key) is None, "a retry that wrote everything clears its mark"
 
 
+def test_the_sweep_command_writes_with_its_own_budget(server, monkeypatch):
+    """``manage.py oauth_server_sweep`` gives the store two minutes, not a
+    request path's one second."""
+    from datetime import timedelta
+
+    from stapel_auth.oauth_server import connections as lib
+
+    budgets = []
+    monkeypatch.setattr(lib, "retry_pending_revocations", lambda now=None, **kw: budgets.append(kw.get("budget")) or 0)
+    lib.drain()
+    assert budgets == [timedelta(minutes=2)]
+    assert lib.STORE_BUDGET == timedelta(seconds=1)
+
+
+def test_a_flush_writes_the_latest_expiry_first(server, owner, user, store, monkeypatch):
+    """The flush after an end, against a store that takes two writes and
+    then refuses: the two written are the ones that stay usable longest."""
+    from stapel_auth.oauth_server import connections as lib
+    from stapel_auth.oauth_server.models import PendingRevocation
+
+    row = _backlog(user, owner, 6)
+    taken = []
+    real = store.write
+
+    def two_then_refuse(blacklist, jti, ttl):
+        if len(taken) >= 2:
+            return False
+        taken.append(jti)
+        return real(blacklist, jti, ttl)
+
+    monkeypatch.setattr(store, "write", two_then_refuse)
+    lib.flush_pending(row.pk, [f"backlog-{index}" for index in range(6)])
+    assert taken == ["backlog-5", "backlog-4"]
+    assert sorted(PendingRevocation.objects.values_list("jti", flat=True)) == [f"backlog-{index}" for index in range(4)]
+
+
+def test_releasing_a_mark_drops_the_mark_in_the_process_too(server, monkeypatch):
+    """With no cache answer the mark lives in this process: releasing it
+    makes the next claim due at once."""
+    from django.core.cache import cache
+
+    from stapel_auth.oauth_server import connections as lib
+
+    monkeypatch.setattr(cache, "add", _unreachable)
+    key = "stapel_auth:oauth_server:test-release"
+    assert lib.claim_mark(key, 30) is True
+    assert lib.claim_mark(key, 30) is False
+    lib.release_mark(key)
+    assert lib.claim_mark(key, 30) is True
+    lib.release_mark(key)
+
+
+def test_lapsed_marks_in_the_process_are_pruned(server, monkeypatch):
+    """Past 1024 marks in the process, a claim drops the lapsed ones: the
+    fallback never grows without bound."""
+    from django.core.cache import cache
+
+    from stapel_auth.oauth_server import connections as lib
+
+    monkeypatch.setattr(cache, "add", _unreachable)
+    monkeypatch.setattr(lib, "_local_marks", {f"lapsed-{index}": 0.0 for index in range(1024)})
+    assert lib.claim_mark("stapel_auth:oauth_server:test-prune", 30) is True
+    assert list(lib._local_marks) == ["stapel_auth:oauth_server:test-prune"]
+
+
 def test_the_sweep_command_drains_every_pending_id(server, owner, user, store):
     from django.core.management import call_command
 
