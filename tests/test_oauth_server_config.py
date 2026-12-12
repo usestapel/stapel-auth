@@ -898,3 +898,24 @@ def test_gate_off_with_dot_installed_imports_nothing(tmp_path):
         [sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=120
     )
     assert "GATE-OFF-OK" in result.stdout, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("artifact", ["schema.json", "schema.v2.json"])
+def test_the_connections_api_carries_its_own_tag_in_the_contract(artifact):
+    """The three operations of the connections API are grouped under their
+    own tag (the drift gate keeps the artifact equal to what is emitted)."""
+    import json
+    from pathlib import Path
+
+    schema = json.loads((Path(__file__).resolve().parent.parent / "docs" / artifact).read_text())
+    tags = {
+        (path, method): operation["tags"]
+        for path, methods in schema["paths"].items()
+        if path.startswith("/auth/api/v1/connections/")
+        for method, operation in methods.items()
+    }
+    assert tags == {
+        ("/auth/api/v1/connections/", "get"): ["Connected applications"],
+        ("/auth/api/v1/connections/{connection_id}/", "delete"): ["Connected applications"],
+        ("/auth/api/v1/connections/activity/", "get"): ["Connected applications"],
+    }
