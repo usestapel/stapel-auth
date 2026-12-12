@@ -148,11 +148,10 @@ class CustomTokenObtainPairView(SerializerSeamsMixin, APIView):
                     break
 
         if user is None:
-            count = LockoutService.record_failure(username)
-            duration = LockoutService.apply_lockout(username, count, request=request)
-            if duration:
+            outcome = LockoutService.register_failure(username, request=request)
+            if outcome.lockout_seconds:
                 return StapelErrorResponse(
-                    423, ERR_423_ACCOUNT_LOCKED, params=retry_params(duration)
+                    423, ERR_423_ACCOUNT_LOCKED, params=retry_params(outcome.lockout_seconds)
                 )
             AuditService.log("login_failed", request=request, identifier=username)
             return StapelErrorResponse(401, ERR_401_INVALID_CREDENTIALS)

@@ -373,6 +373,9 @@ endpoint, and they are not interchangeable:
 
 - `400 error.400.invalid_code_attempts` (`params.attempts_remaining`) — the
   code in the user's hands still has budget. Keep the input open.
+  `attempts_remaining` is the smaller of that code's budget and the failures
+  left before the next cross-code lockout tier, so it never promises guesses
+  a 423 would cut short.
 - `422 error.422.blocked` (`params.retry_after_minutes`) — that ONE code's own
   budget is spent: the `OTP_MAX_ATTEMPTS`-th wrong guess (default 5) against a
   single code destroys it and blocks the identifier for `OTP_BLOCK_DURATION`
@@ -380,8 +383,9 @@ endpoint, and they are not interchangeable:
   correct code included. Requesting a new code is refused too, as 429 while
   the 30-second resend cooldown is still running and as 422 after it.
 - `423 error.423.account_locked` (`params.retry_after_minutes`) — the
-  CROSS-code failure counter crossed a tier: 5, 10 or 20 failures in a rolling
-  hour lock the identifier for 15 minutes, 1 hour and 24 hours. Only wrong
+  CROSS-code failure counter crossed a tier: by default 5, 10 or 20 failures
+  within an hour lock the identifier for 15 minutes, 1 hour and 24 hours
+  (`LOCKOUT_THRESHOLDS`, `LOCKOUT_WINDOW`; empty thresholds disable it). Only wrong
   codes that were actually checked advance it, so this tier is reached by
   spreading guesses over RE-REQUESTED codes; emptying one code's budget meets
   422 first (the counter stops one short). The lock is consulted before the
@@ -742,14 +746,17 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 elif result.get("error") == "expired":
                     return StapelErrorResponse(400, ERR_400_CODE_EXPIRED)
                 elif result.get("error") == "invalid_code":
-                    attempts_remaining = result.get("attempts_remaining")
                     self.log_login_attempt(email, "failed", request)
-                    count = LockoutService.record_failure(email)
-                    duration = LockoutService.apply_lockout(email, count, request=request)
-                    if duration:
+                    outcome = LockoutService.register_failure(email, request=request)
+                    if outcome.lockout_seconds:
                         return StapelErrorResponse(
-                            423, ERR_423_ACCOUNT_LOCKED, params=retry_params(duration)
+                            423,
+                            ERR_423_ACCOUNT_LOCKED,
+                            params=retry_params(outcome.lockout_seconds),
                         )
+                    attempts_remaining = LockoutService.clamp_remaining(
+                        result.get("attempts_remaining"), outcome
+                    )
                     if attempts_remaining is not None:
                         return StapelErrorResponse(
                             400,
@@ -759,11 +766,12 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                     return StapelErrorResponse(400, ERR_400_INVALID_CODE)
                 elif not result.get("success"):
                     self.log_login_attempt(email, "failed", request)
-                    count = LockoutService.record_failure(email)
-                    duration = LockoutService.apply_lockout(email, count, request=request)
-                    if duration:
+                    outcome = LockoutService.register_failure(email, request=request)
+                    if outcome.lockout_seconds:
                         return StapelErrorResponse(
-                            423, ERR_423_ACCOUNT_LOCKED, params=retry_params(duration)
+                            423,
+                            ERR_423_ACCOUNT_LOCKED,
+                            params=retry_params(outcome.lockout_seconds),
                         )
                     return StapelErrorResponse(400, ERR_400_INVALID_CODE)
 
@@ -1130,14 +1138,17 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 elif result.get("error") == "expired":
                     return StapelErrorResponse(400, ERR_400_CODE_EXPIRED)
                 elif result.get("error") == "invalid_code":
-                    attempts_remaining = result.get("attempts_remaining")
                     self.log_login_attempt(phone, "failed", request)
-                    count = LockoutService.record_failure(phone)
-                    duration = LockoutService.apply_lockout(phone, count, request=request)
-                    if duration:
+                    outcome = LockoutService.register_failure(phone, request=request)
+                    if outcome.lockout_seconds:
                         return StapelErrorResponse(
-                            423, ERR_423_ACCOUNT_LOCKED, params=retry_params(duration)
+                            423,
+                            ERR_423_ACCOUNT_LOCKED,
+                            params=retry_params(outcome.lockout_seconds),
                         )
+                    attempts_remaining = LockoutService.clamp_remaining(
+                        result.get("attempts_remaining"), outcome
+                    )
                     if attempts_remaining is not None:
                         return StapelErrorResponse(
                             400,
@@ -1147,11 +1158,12 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                     return StapelErrorResponse(400, ERR_400_INVALID_CODE)
                 elif not result.get("success"):
                     self.log_login_attempt(phone, "failed", request)
-                    count = LockoutService.record_failure(phone)
-                    duration = LockoutService.apply_lockout(phone, count, request=request)
-                    if duration:
+                    outcome = LockoutService.register_failure(phone, request=request)
+                    if outcome.lockout_seconds:
                         return StapelErrorResponse(
-                            423, ERR_423_ACCOUNT_LOCKED, params=retry_params(duration)
+                            423,
+                            ERR_423_ACCOUNT_LOCKED,
+                            params=retry_params(outcome.lockout_seconds),
                         )
                     return StapelErrorResponse(400, ERR_400_INVALID_CODE)
 

@@ -642,6 +642,103 @@ def check_registration_without_login(app_configs=None, **kwargs):
 __all__ += ["W015_REGISTRATION_WITHOUT_LOGIN", "check_registration_without_login"]
 
 
+E033_LOCKOUT_SETTINGS_INVALID = "stapel_auth.E033"
+
+
+def _positive_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+@checks.register("stapel_auth")
+def check_lockout_settings(app_configs=None, **kwargs):
+    """E033 — ``LOCKOUT_THRESHOLDS`` / ``LOCKOUT_WINDOW`` must be well formed.
+
+    Thresholds are ``(failures, lock_seconds)`` pairs of positive ints with
+    strictly ascending failure counts; an empty sequence disables the
+    lockout. The window is a positive int of seconds.
+    """
+    from stapel_auth.conf import auth_settings
+
+    errors = []
+    tiers = auth_settings.LOCKOUT_THRESHOLDS
+    problem = None
+    if not isinstance(tiers, (list, tuple)):
+        problem = (
+            f"is a {type(tiers).__name__}, not a list or tuple of "
+            "(failures, lock_seconds) pairs"
+        )
+    else:
+        previous = 0
+        for tier in tiers:
+            if (
+                not isinstance(tier, (list, tuple))
+                or len(tier) != 2
+                or not all(_positive_int(v) for v in tier)
+            ):
+                problem = f"has {tier!r}, not a pair of positive ints"
+                break
+            if tier[0] <= previous:
+                problem = (
+                    f"failure counts must strictly ascend; {tier[0]} follows {previous}"
+                )
+                break
+            previous = tier[0]
+    if problem:
+        errors.append(checks.Error(
+            f"STAPEL_AUTH['LOCKOUT_THRESHOLDS'] {problem}.",
+            hint="Example: ((5, 900), (10, 3600), (20, 86400)). Use () to "
+                 "disable the cross-code lockout.",
+            id=E033_LOCKOUT_SETTINGS_INVALID,
+        ))
+    window = auth_settings.LOCKOUT_WINDOW
+    if not _positive_int(window):
+        errors.append(checks.Error(
+            f"STAPEL_AUTH['LOCKOUT_WINDOW'] = {window!r} is not a positive int "
+            "of seconds.",
+            hint="The default is 3600 (one hour).",
+            id=E033_LOCKOUT_SETTINGS_INVALID,
+        ))
+    return errors
+
+
+__all__ += ["E033_LOCKOUT_SETTINGS_INVALID", "check_lockout_settings"]
+
+
+W018_PASSWORD_DOORS_WITHOUT_LOCKOUT = "stapel_auth.W018"
+
+
+@checks.register("stapel_auth")
+def check_password_doors_have_a_lockout(app_configs=None, **kwargs):
+    """W018 — a password door is open while ``LOCKOUT_THRESHOLDS`` is empty.
+
+    The lockout is the only throttle ``/password/login/`` and the legacy
+    ``/token/`` have: no per-code budget, no send limit. With the tiers
+    emptied, each of them is an unlimited password-guessing oracle.
+    """
+    from stapel_auth.conf import auth_settings
+
+    if auth_settings.LOCKOUT_THRESHOLDS:
+        return []
+    doors = [
+        key for key in ("AUTH_PASSWORD_LOGIN", "AUTH_LEGACY_TOKEN_LOGIN")
+        if getattr(auth_settings, key, False)
+    ]
+    if not doors:
+        return []
+    return [checks.Warning(
+        "STAPEL_AUTH['LOCKOUT_THRESHOLDS'] is empty while "
+        f"{' and '.join(doors)} {'is' if len(doors) == 1 else 'are'} on: "
+        "nothing limits password guessing on those doors.",
+        hint="Restore lockout tiers (the default is ((5, 900), (10, 3600), "
+             "(20, 86400))) or turn the password doors off. If another layer "
+             "throttles them, silence stapel_auth.W018.",
+        id=W018_PASSWORD_DOORS_WITHOUT_LOCKOUT,
+    )]
+
+
+__all__ += ["W018_PASSWORD_DOORS_WITHOUT_LOCKOUT", "check_password_doors_have_a_lockout"]
+
+
 # The authorization server's checks (E009-E015) live with it; this import
 # registers them. It does not import django-oauth-toolkit.
 from stapel_auth.oauth_server import checks as _oauth_server_checks  # noqa: E402,F401
