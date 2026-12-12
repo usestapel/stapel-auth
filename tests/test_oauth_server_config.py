@@ -715,6 +715,27 @@ def test_hosted_dot_views_are_an_error(settings):
 
 
 @needs_dot
+def test_first_party_api_is_not_a_protocol_view(settings):
+    """The connected-applications API lives in this package but is not an
+    OAuth endpoint: ``stapel_auth.urls`` mounts it, so E021 must not report
+    it (or a host subclass of it), while a stock DOT view and a protocol view
+    of this package mounted beside it are still reported."""
+    from django.core import checks
+
+    from stapel_auth.oauth_server.checks import serves_oauth
+    from stapel_auth.oauth_server.views import IntrospectionView
+
+    _configure(settings)
+    settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_first_party_urls"
+    errors = [e for e in checks.run_checks(tags=["stapel_auth"]) if e.id == "stapel_auth.E021"]
+    assert len(errors) == 1, errors
+    assert "'/dot/token/'" in errors[0].msg, errors[0].msg
+    assert "'/direct/introspect/'" in errors[0].msg, errors[0].msg
+    assert "connections" not in errors[0].msg, errors[0].msg
+    assert serves_oauth(IntrospectionView), "a protocol view must stay visible to E021"
+
+
+@needs_dot
 @pytest.mark.django_db
 @pytest.mark.parametrize("state", ["gate off", "posture refused"])
 def test_package_views_refuse_to_serve_outside_the_posture(settings, client, state):

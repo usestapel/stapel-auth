@@ -40,9 +40,11 @@
   cookie the consent form needs.
 - ``stapel_auth.E021`` — a view of django-oauth-toolkit (its
   ``oauth2_provider.urls``, any of its views, a subclass or a wrapper of one)
-  or one of this package's views is mounted in the URLconf other than through
-  ``get_oauth_server_urls()``: it serves DOT's defaults, not the posture
-  verified here. A view is judged by its class hierarchy and, for a function,
+  or one of this package's protocol views (``views.ServedByPosture``) is
+  mounted in the URLconf other than through ``get_oauth_server_urls()``: it
+  serves DOT's defaults, not the posture verified here. The connected
+  applications API (``api.py``) is not a protocol view: ``stapel_auth.urls``
+  mounts it. A view is judged by its class hierarchy and, for a function,
   by what it wraps (``__wrapped__`` and closure cells); a wrapper that reaches
   the view any other way (a module global, an attribute lookup at call time)
   cannot be seen. Like every check
@@ -465,8 +467,8 @@ def check_oauth_server(app_configs=None, **kwargs):
                 f"LOGIN_URL: {login_problem}. The authorize view sends a signed-out user there with "
                 "next=<the authorize URL>; on another origin the sign-in cannot hand the session back "
                 "to this one, and a next parameter would cross origins.",
-                hint="Set LOGIN_URL to a path on the authorization server's origin (such as '/signin/') "
-                "or to a URL on the ISSUER's origin.",
+                hint="Set LOGIN_URL to an https URL on the ISSUER's origin (such as "
+                "'https://<issuer host>/signin/'), or to a path this URLconf serves.",
                 id="stapel_auth.E025",
             )
         )
@@ -502,23 +504,35 @@ def check_oauth_server(app_configs=None, **kwargs):
 #: only those.
 FACTORY_MARK = "stapel_auth_oauth_server_factory"
 
-#: Code whose views serve the OAuth endpoints: DOT's, and this package's own
-#: (which subclass DOT's and must be reached through the factory).
-_SERVING_MODULES = ("oauth2_provider", "stapel_auth.oauth_server")
+#: django-oauth-toolkit's code: every view defined there serves an OAuth
+#: endpoint with DOT's defaults.
+_DOT_MODULE = "oauth2_provider"
 
 #: How many callables a wrapper chain is followed through.
 _WRAPPER_DEPTH = 8
 
 
-def _serving_code(obj) -> bool:
+def _dot_code(obj) -> bool:
     module = getattr(obj, "__module__", "") or ""
-    return any(module == root or module.startswith(root + ".") for root in _SERVING_MODULES)
+    return module == _DOT_MODULE or module.startswith(_DOT_MODULE + ".")
+
+
+#: The base every protocol view of this package derives from
+#: (``views.ServedByPosture``), named so the check imports no view.
+_POSTURE_BASE = ("stapel_auth.oauth_server.views", "ServedByPosture")
+
+
+def _serving_class(cls) -> bool:
+    """A class in a protocol view's MRO: DOT's own, or this package's
+    ``ServedByPosture``. The package's first-party API (the connected
+    applications, ``api.py``) has neither and rides in ``stapel_auth.urls``."""
+    return _dot_code(cls) or (cls.__module__, cls.__qualname__) == _POSTURE_BASE
 
 
 def serves_oauth(callback) -> bool:
-    """Whether *callback* is, subclasses or wraps a view of DOT or of this
-    package. Follows ``view_class`` (its whole MRO), ``__wrapped__`` and the
-    callables held in a function's closure cells."""
+    """Whether *callback* is, subclasses or wraps a protocol view of DOT or of
+    this package. Follows ``view_class`` (its whole MRO), ``__wrapped__`` and
+    the callables held in a function's closure cells."""
     pending, seen = [callback], set()
     while pending and len(seen) < _WRAPPER_DEPTH * 4:
         obj = pending.pop()
@@ -529,9 +543,9 @@ def serves_oauth(callback) -> bool:
         classes = view_class.__mro__ if isinstance(view_class, type) else ()
         if isinstance(obj, type):
             classes += obj.__mro__
-        if any(_serving_code(cls) for cls in classes):
+        if any(_serving_class(cls) for cls in classes):
             return True
-        if view_class is None and not isinstance(obj, type) and _serving_code(obj):
+        if view_class is None and not isinstance(obj, type) and _dot_code(obj):
             return True
         wrapped = getattr(obj, "__wrapped__", None)
         if wrapped is not None:
@@ -548,8 +562,8 @@ def serves_oauth(callback) -> bool:
 
 def stock_dot_routes() -> list[str]:
     """Routes in ROOT_URLCONF served by a DOT view (or a subclass or wrapper
-    of one, or this package's views) that ``get_oauth_server_urls()`` did not
-    mount."""
+    of one, or this package's protocol views) that ``get_oauth_server_urls()``
+    did not mount."""
     from django.urls import URLPattern, URLResolver, get_resolver
 
     def walk(patterns, prefix):
@@ -584,7 +598,7 @@ def check_stock_dot_urls(app_configs=None, **kwargs):
             "defaults (plain PKCE, any resource, plaintext tokens), not the posture stapel-auth "
             "verifies.",
             hint="Remove include('oauth2_provider.urls') and any DOT or stapel_auth.oauth_server "
-            "view from the URLconf; mount stapel_auth.urls.get_oauth_server_urls() instead.",
+            "protocol view from the URLconf; mount stapel_auth.urls.get_oauth_server_urls() instead.",
             id="stapel_auth.E021",
         )
     ]
