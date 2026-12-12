@@ -173,8 +173,9 @@ IN_PROCESS_QUEUE_LIMIT = timedelta(seconds=5)
 #: stuck for a whole second is stuck on something outside these bounds (a
 #: hung statement, a lost database connection, a paused process) that
 #: rarely clears within seconds; this many is the longest any record may
-#: wait anyway (:data:`IN_PROCESS_QUEUE_LIMIT`), and a holder that finishes
-#: ends the skip at the next record.
+#: wait anyway (:data:`IN_PROCESS_QUEUE_LIMIT`). Any finished turn (the
+#: stuck holder's included) ends the skip: records arriving after it wait
+#: their turn again.
 IN_PROCESS_QUEUE_STALL_SKIP = timedelta(seconds=5)
 
 _ROUTE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -418,9 +419,8 @@ def consume(event, now=None, *, wait: bool = True) -> str:
 
 def _caller_transaction(database) -> str | None:
     """``"atomic"`` while the caller holds an atomic block on *database*,
-    ``"manual"`` with autocommit off and no atomic block, else ``None``. A
-    test case's own wrapping block is not the caller's (as Django's
-    ``durable`` check reads it)."""
+    ``"manual"`` with autocommit off and no atomic block, else ``None``. A test case's own wrapping block is not
+    the caller's (as Django's ``durable`` check reads it)."""
     if any(not getattr(block, "_from_testcase", False) for block in database.atomic_blocks):
         return "atomic"
     if not database.in_atomic_block and not database.get_autocommit():
@@ -511,13 +511,17 @@ def _part(connection_id, queue: _Queue) -> None:
             del _queues[connection_id]
 
 
+#: The queue's clock (tests drive it).
+_clock = time.monotonic
+
+
 def _wait_turn(queue: _Queue) -> bool:
     """Take *queue*'s lock. False when no turn finished for
-    :data:`IN_PROCESS_QUEUE_TIMEOUT` (a stall: for
-    :data:`IN_PROCESS_QUEUE_STALL_SKIP` after it the lock is only tried,
+    :data:`IN_PROCESS_QUEUE_TIMEOUT` (a stall: until the next finished turn,
+    for at most :data:`IN_PROCESS_QUEUE_STALL_SKIP`, the lock is only tried,
     never waited for), or after :data:`IN_PROCESS_QUEUE_LIMIT` in all."""
     stall = IN_PROCESS_QUEUE_TIMEOUT.total_seconds()
-    began = time.monotonic()
+    began = _clock()
     if queue.skip_until > began:
         if not queue.lock.acquire(blocking=False):
             return False
@@ -527,7 +531,7 @@ def _wait_turn(queue: _Queue) -> bool:
     limit = began + IN_PROCESS_QUEUE_LIMIT.total_seconds()
     seen, moved = queue.done, began
     while True:
-        now = time.monotonic()
+        now = _clock()
         left = min(moved + stall, limit) - now
         if left <= 0:
             if moved + stall <= limit:
@@ -537,12 +541,13 @@ def _wait_turn(queue: _Queue) -> bool:
             queue.owner = threading.get_ident()
             return True
         if queue.done != seen:
-            seen, moved = queue.done, time.monotonic()
+            seen, moved = queue.done, _clock()
 
 
 def _leave(queue: _Queue) -> None:
     queue.owner = None
     queue.done += 1
+    queue.skip_until = 0.0
     queue.lock.release()
 
 
