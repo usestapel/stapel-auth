@@ -644,8 +644,6 @@ def test_a_record_caused_by_a_record_on_the_same_thread_is_dropped_at_once(serve
     the same connection on the same thread: deferred to the consumer's own
     commit, it finds its thread holding the connection's turn and is
     dropped (``reentrant``) at once instead of waiting for itself."""
-    import time
-
     from django.db.models.signals import post_save
 
     from stapel_auth.oauth_server import activity
@@ -662,13 +660,14 @@ def test_a_record_caused_by_a_record_on_the_same_thread_is_dropped_at_once(serve
         if created and not inner:
             inner.append(activity.consume(_fresh(event), wait=False))
 
+    turns = []
+    real_turn = activity._wait_turn
+    monkeypatch.setattr(activity, "_wait_turn", lambda queue, **kw: turns.append(queue) or real_turn(queue, **kw))
     post_save.connect(receiver, sender=ConnectionActivity, weak=False, dispatch_uid="activity-pg-reentrant")
     try:
-        began = time.monotonic()
         assert activity.consume(_fresh(event), wait=False) == "stored"
-        took = time.monotonic() - began
     finally:
         post_save.disconnect(sender=ConnectionActivity, dispatch_uid="activity-pg-reentrant")
     assert inner == ["deferred"]
     assert outcomes == ["reentrant"]
-    assert took < 0.5, took
+    assert len(turns) == 1, "the re-entrant record waited for a turn"

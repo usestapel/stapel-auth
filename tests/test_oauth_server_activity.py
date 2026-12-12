@@ -1516,11 +1516,12 @@ def test_a_record_on_the_thread_that_holds_the_turn_is_dropped_at_once(record, c
     connection_id = record.payload["connection_id"]
     queue = activity._join(connection_id)
     assert activity._wait_turn(queue)
+    real = activity._wait_turn
     try:
-        began = time.monotonic()
+        activity._wait_turn = lambda q, **kw: pytest.fail("a re-entrant record waited for a turn")
         assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "reentrant"
-        assert time.monotonic() - began < 0.3
     finally:
+        activity._wait_turn = real
         activity._leave(queue)
         activity._part(connection_id, queue)
     assert counter()[-1] == "reentrant"
@@ -1574,55 +1575,58 @@ def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(recor
     assert "queue" in warnings[0].getMessage() and "locked" not in warnings[0].getMessage(), warnings[0].getMessage()
 
 
-def _timed(call):
-    began = time.monotonic()
-    return call(), time.monotonic() - began
+def _driven_queue(monkeypatch, connection_id):
+    """The queue of *connection_id* on a driven clock, its lock held by a
+    record that does not finish; the caller parts from it."""
+    from stapel_auth.oauth_server import activity
+
+    clock = DrivenClock()
+    monkeypatch.setattr(activity, "_clock", clock)
+    holder = activity._join(connection_id)
+    holder.lock = DrivenLock(clock)
+    holder.lock.hold()
+    return clock, holder
 
 
 def test_after_a_stall_records_of_that_connection_skip_the_wait(record, monkeypatch):
     """A holder that does not finish its turn for IN_PROCESS_QUEUE_TIMEOUT
-    (1 s, the real value) costs the next record that second; for
-    IN_PROCESS_QUEUE_STALL_SKIP after it the records of that connection do
-    not wait: dropped at once while the turn is still held, taken at once
-    when it is free, and the queue waits normally again after that."""
+    (1 s, the real value) costs the next record that second; while the skip
+    lasts the records of that connection do not wait: dropped at once while
+    the turn is still held, and the queue waits normally again after the
+    holder finishes."""
     from stapel_auth.oauth_server import activity
 
     def fresh():
         return _forge(record, path_params={"document_id": str(uuid.uuid4())})
 
     connection_id = record.payload["connection_id"]
-    holder = activity._join(connection_id)
-    holder.lock.acquire()
+    clock, holder = _driven_queue(monkeypatch, connection_id)
     try:
-        first, stalled = _timed(lambda: activity.consume(fresh(), wait=False))
-        outcome, waited = _timed(lambda: activity.consume(fresh(), wait=False))
-        assert first == "busy" and stalled >= 0.8, (first, stalled)
-        assert outcome == "busy" and waited < 0.2, (outcome, waited)
-        began = time.monotonic()
-        assert [activity.consume(fresh(), wait=False) for _ in range(3)] == ["busy"] * 3
-        assert time.monotonic() - began < 0.3
+        began = clock.now
+        assert activity.consume(fresh(), wait=False) == "busy"
+        assert clock.now - began == pytest.approx(STALL)
+        began = clock.now
+        assert [activity.consume(fresh(), wait=False) for _ in range(4)] == ["busy"] * 4
+        assert clock.now == began, "a record waited during the skip"
+        activity._leave(holder)
+        assert activity.consume(fresh(), wait=False) == "stored"
     finally:
-        holder.lock.release()
         activity._part(connection_id, holder)
-    assert activity.consume(fresh(), wait=False) == "stored"
 
 
-def test_the_queue_stall_bound_is_one_second(record):
+def test_the_queue_stall_bound_is_one_second(record, monkeypatch):
     """IN_PROCESS_QUEUE_TIMEOUT as shipped: a record behind a holder that
-    does not finish is dropped after about 1 s, not later."""
+    does not finish is dropped after 1 s of the queue's clock, not later."""
     from stapel_auth.oauth_server import activity
 
     connection_id = record.payload["connection_id"]
-    holder = activity._join(connection_id)
-    holder.lock.acquire()
+    clock, holder = _driven_queue(monkeypatch, connection_id)
     try:
-        outcome, waited = _timed(
-            lambda: activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
-        )
+        began = clock.now
+        assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "busy"
+        assert clock.now - began == pytest.approx(STALL)
     finally:
-        holder.lock.release()
         activity._part(connection_id, holder)
-    assert outcome == "busy" and 0.8 <= waited < 2.0, (outcome, waited)
 
 
 def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
@@ -1630,7 +1634,7 @@ def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
     that drains one by one waits its turn past IN_PROCESS_QUEUE_TIMEOUT (a
     loaded host makes each turn slow, not stuck), a holder that does not
     finish within it costs the waiter its record, and IN_PROCESS_QUEUE_LIMIT
-    caps the wait in any case."""
+    caps the wait in any case (the last two on the queue's driven clock)."""
     import threading
     import time
     from datetime import timedelta
@@ -1640,64 +1644,48 @@ def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_TIMEOUT", timedelta(milliseconds=150))
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_LIMIT", timedelta(seconds=2))
 
-    def burst(queue, turns, each):
-        started = threading.Event()
-
-        def run():
-            for turn in range(turns):
-                queue.lock.acquire()
-                if turn == 0:
-                    started.set()
-                time.sleep(each)
-                activity._leave(queue)
-
-        worker = threading.Thread(target=run)
-        worker.start()
-        started.wait(5)
-        return worker
-
     moving = activity._join(uuid.uuid4())
-    worker = burst(moving, turns=8, each=0.08)  # 640 ms in all, 80 ms a turn
+    started = threading.Event()
+
+    def burst():
+        for turn in range(8):
+            moving.lock.acquire()
+            if turn == 0:
+                started.set()
+            time.sleep(0.08)  # 640 ms in all, 80 ms a turn
+            activity._leave(moving)
+
+    worker = threading.Thread(target=burst)
+    worker.start()
+    started.wait(5)
     assert activity._wait_turn(moving) is True
     activity._leave(moving)
     worker.join(5)
 
-    stuck = activity._join(uuid.uuid4())
-    worker = burst(stuck, turns=1, each=0.6)
-    began = time.monotonic()
+    clock = DrivenClock()
+    monkeypatch.setattr(activity, "_clock", clock)
+    stuck = activity._Queue()
+    stuck.lock = DrivenLock(clock)
+    stuck.lock.hold()
+    began = clock.now
     assert activity._wait_turn(stuck) is False
-    assert 0.1 < time.monotonic() - began < 0.5
-    worker.join(5)
+    assert clock.now - began == pytest.approx(0.15)
 
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_LIMIT", timedelta(milliseconds=300))
-    endless = activity._join(uuid.uuid4())
-    endless.lock.acquire()
-    stop = threading.Event()
+    endless = activity._Queue()
+    endless.lock = DrivenLock(clock)
+    endless.lock.hold()
+    real = endless.lock.acquire
 
-    def turns_finish_ahead():  # the queue moves, the waiter never reaches the front
-        while not stop.wait(0.05):
-            endless.done += 1
+    def turns_finish_ahead(blocking=True, timeout=-1):  # the queue moves, the waiter never reaches the front
+        answer = real(blocking, timeout)
+        endless.done += 1
+        return answer
 
-    worker = threading.Thread(target=turns_finish_ahead)
-    worker.start()
-    answer = []
-
-    def waiter():  # on its own thread: without the overall limit it fails, it does not hang the suite
-        began = time.monotonic()
-        answer.append((activity._wait_turn(endless), time.monotonic() - began))
-
-    waiting = threading.Thread(target=waiter, daemon=True)
-    try:
-        waiting.start()
-        waiting.join(3)
-        assert answer, "the overall limit did not end the wait"
-        assert answer[0][0] is False
-        assert 0.25 < answer[0][1] < 0.6, answer
-    finally:
-        stop.set()
-        worker.join(5)
-        waiting.join(5)
-        endless.lock.release()
+    monkeypatch.setattr(endless.lock, "acquire", turns_finish_ahead)
+    began = clock.now
+    assert activity._wait_turn(endless) is False
+    assert clock.now - began == pytest.approx(0.3)
 
 
 # ---------------------------------------------------------------- the queue on a driven clock

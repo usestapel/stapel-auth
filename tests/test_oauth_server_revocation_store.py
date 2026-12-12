@@ -432,14 +432,17 @@ def _backlog(user, owner, n, *, first_expiry=120):
 
 
 @pytest.mark.parametrize("path", ["sweep", "list", "exchange"])
-def test_a_marked_retry_drains_a_backlog_past_one_batch(server, owner, user, store, path):
+def test_a_marked_retry_drains_a_backlog_past_one_batch(server, owner, user, store, path, monkeypatch):
     """603 ids pending after an outage, the store back and fast: one marked
-    retry writes every one (batch after batch inside its budget), then
-    clears its mark."""
+    retry writes every one (batch after batch inside its budget, the
+    budget's clock held still so the machine's load is not the subject),
+    then clears its mark."""
     from django.core.cache import cache
 
     from stapel_auth.oauth_server import connections as lib
 
+    still = lib._clock()
+    monkeypatch.setattr(lib, "_clock", lambda: still)
     other = full_flow(owner, make_application(client_id="still-connected"))
     _backlog(user, owner, 603)
     assert _pending() == 603
