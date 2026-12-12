@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+Needs a patch version. No migration, no contract change.
+
+- Fixed: with `AUTH_OAUTH_SERVER` on, `stapel_auth.E021` reported the
+  library's own connected-applications API (`connections/`,
+  `connections/activity/`, `connections/<id>/`, mounted by
+  `include('stapel_auth.urls')`) as OAuth views outside the factory, so
+  `check` and `migrate` failed in every host that turned the server on.
+  E021 now reports django-oauth-toolkit's views and this package's protocol
+  views (`views.ServedByPosture`), with their subclasses and wrappers, and no
+  other view of the package.
+- `tests/test_oauth_server_host_mount.py`: a host-shaped project per mount
+  shape MODULE.md documents (server at the root, under a prefix, beside a
+  split auth API, beside the library URLconf included twice, with a served
+  sign-in path; axis off with and without the server's apps) runs every
+  registered check and `migrate --plan`. With stapel-core 0.103.0 the server
+  on still meets `stapel_core.mounts.E004` on each of its six routes: core
+  has no way for a module to declare a protocol surface outside its path
+  rule. That part is an `xfail(strict=True)` until a core release provides
+  one.
+- MODULE.md: `LOGIN_URL` is an https URL on the issuer's origin unless this
+  URLconf serves the sign-in path (stapel-core resolves a path,
+  `stapel_core.mounts.E001`); the `E025` hint says so. What `check` prints
+  for a correct host is stated.
+
 ## [0.56.0] — 2026-12-12
 
 In short: an optional OAuth 2.1 authorization server behind the new axis
