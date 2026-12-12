@@ -642,6 +642,65 @@ def check_registration_without_login(app_configs=None, **kwargs):
 __all__ += ["W015_REGISTRATION_WITHOUT_LOGIN", "check_registration_without_login"]
 
 
+E033_LOCKOUT_SETTINGS_INVALID = "stapel_auth.E033"
+
+
+def _positive_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+@checks.register("stapel_auth")
+def check_lockout_settings(app_configs=None, **kwargs):
+    """E033 — ``LOCKOUT_THRESHOLDS`` / ``LOCKOUT_WINDOW`` must be well formed.
+
+    Thresholds are ``(failures, lock_seconds)`` pairs of positive ints with
+    strictly ascending failure counts; an empty sequence disables the
+    lockout. The window is a positive int of seconds.
+    """
+    from stapel_auth.conf import auth_settings
+
+    errors = []
+    tiers = auth_settings.LOCKOUT_THRESHOLDS
+    problem = None
+    if tiers is None or isinstance(tiers, (str, bytes, dict)) or not hasattr(tiers, "__iter__"):
+        problem = "is not a sequence of (failures, lock_seconds) pairs"
+    else:
+        previous = 0
+        for tier in tiers:
+            if (
+                not isinstance(tier, (list, tuple))
+                or len(tier) != 2
+                or not all(_positive_int(v) for v in tier)
+            ):
+                problem = f"has {tier!r}, not a pair of positive ints"
+                break
+            if tier[0] <= previous:
+                problem = (
+                    f"failure counts must strictly ascend; {tier[0]} follows {previous}"
+                )
+                break
+            previous = tier[0]
+    if problem:
+        errors.append(checks.Error(
+            f"STAPEL_AUTH['LOCKOUT_THRESHOLDS'] {problem}.",
+            hint="Example: ((5, 900), (10, 3600), (20, 86400)). Use () to "
+                 "disable the cross-code lockout.",
+            id=E033_LOCKOUT_SETTINGS_INVALID,
+        ))
+    window = auth_settings.LOCKOUT_WINDOW
+    if not _positive_int(window):
+        errors.append(checks.Error(
+            f"STAPEL_AUTH['LOCKOUT_WINDOW'] = {window!r} is not a positive int "
+            "of seconds.",
+            hint="The default is 3600 (one hour).",
+            id=E033_LOCKOUT_SETTINGS_INVALID,
+        ))
+    return errors
+
+
+__all__ += ["E033_LOCKOUT_SETTINGS_INVALID", "check_lockout_settings"]
+
+
 # The authorization server's checks (E009-E015) live with it; this import
 # registers them. It does not import django-oauth-toolkit.
 from stapel_auth.oauth_server import checks as _oauth_server_checks  # noqa: E402,F401

@@ -63,6 +63,15 @@ DEFAULTS = {
                                     # requested either (the send path refuses
                                     # while the latest verification is blocked)
     'OTP_RATE_LIMIT_PER_HOUR': 3,
+    # Cross-code lockout (security.services.LockoutService): failures counted
+    # per identifier across every code, password and TOTP challenge, each
+    # (failures, lock_seconds) tier locking the identifier when the count
+    # reaches it. Independent of OTP_MAX_ATTEMPTS, which is per code; the
+    # OTP 400's attempts_remaining reports the nearer of the two. Counts must
+    # ascend (stapel_auth.E033). An empty sequence disables the lockout.
+    'LOCKOUT_THRESHOLDS': ((5, 15 * 60), (10, 60 * 60), (20, 24 * 60 * 60)),
+    'LOCKOUT_WINDOW': 60 * 60,      # seconds a failure counter lives, from
+                                    # the first failure it counts
     'OTP_RESEND_COOLDOWN': 30,      # seconds between OTP sends per phone/email
                                      # /device — same single-source relationship
                                      # as OTP_TTL above, surfaced as
@@ -466,6 +475,9 @@ _NO_ENV = tuple(
     # narrow which paths the first-login policy gate covers (and a list value
     # cannot survive the string round-trip anyway).
     'FIRST_LOGIN_GATE_PATHS',
+    # A security tier list: a stray env var must not be able to loosen the
+    # lockout (and a list value cannot survive the string round-trip).
+    'LOCKOUT_THRESHOLDS',
     # Same class: a stray env var must not be able to turn a closed
     # registration into an account-existence oracle.
     'AUTH_REGISTRATION_CLOSED_BEHAVIOR',

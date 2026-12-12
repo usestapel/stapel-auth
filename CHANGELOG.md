@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+Patch release: compatible, defaults unchanged.
+
+### Fixed — the cross-code lockout was not configurable and contradicted `attempts_remaining`
+
+Two independent counters answer wrong codes on `/{email,phone}/verify/`: the
+code's own budget (`OTP_MAX_ATTEMPTS`, 422) and the cross-code
+`LockoutService` (423). The lockout's tiers and window were class constants
+read from no setting, so a host that raised `OTP_MAX_ATTEMPTS` to 100000 was
+told `attempts_remaining: 99999` and locked out on the fifth wrong code.
+
+- New settings `LOCKOUT_THRESHOLDS` (default `((5, 900), (10, 3600),
+  (20, 86400))`, never read from the environment) and `LOCKOUT_WINDOW`
+  (default `3600`), equal to the old constants. `()` disables the lockout:
+  nothing is counted, nothing is locked, `check` never answers locked.
+- System check `stapel_auth.E033`: thresholds must be pairs of positive ints
+  with strictly ascending failure counts; the window a positive int.
+- `params.attempts_remaining` of `400 error.400.invalid_code_attempts` is now
+  the smaller of the code's remaining budget and the failures left before the
+  next lockout tier. On defaults and a single code the two coincide; after
+  re-requesting a code it reports the nearer lockout instead of the fresh
+  code's budget.
+- Every caller (email and phone verify, `/password/login/`, legacy `/token/`,
+  `/totp/challenge/verify/`) goes through one
+  `LockoutService.register_failure`, which returns the lock and the distance
+  to the next tier. The class constants `LockoutService.THRESHOLDS` /
+  `WINDOW` are gone; read `LockoutService.thresholds()` / `window()`.
+
 ## [0.56.0] — 2026-12-12
 
 In short: an optional OAuth 2.1 authorization server behind the new axis

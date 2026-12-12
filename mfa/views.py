@@ -344,11 +344,10 @@ class TOTPViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             challenge_token, code=code, backup_code=backup_code
         )
         if not user:
-            count = LockoutService.record_failure(lock_id)
-            duration = LockoutService.apply_lockout(lock_id, count, request=request)
-            if duration:
+            outcome = LockoutService.register_failure(lock_id, request=request)
+            if outcome.lockout_seconds:
                 return StapelErrorResponse(
-                    423, ERR_423_ACCOUNT_LOCKED, params=retry_params(duration)
+                    423, ERR_423_ACCOUNT_LOCKED, params=retry_params(outcome.lockout_seconds)
                 )
             return StapelErrorResponse(400, ERR_400_INVALID_CODE)
 

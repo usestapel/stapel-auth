@@ -1,4 +1,7 @@
 """Service classes for security operations: SecurityService and LockoutService."""
+from __future__ import annotations
+
+from dataclasses import dataclass
 from django.utils import timezone
 from datetime import timedelta
 import logging
@@ -51,10 +54,41 @@ class SecurityService:
 # LockoutService  (Redis-based, no schema changes needed)
 # =============================================================================
 
+@dataclass(frozen=True)
+class FailureOutcome:
+    """What one recorded failure did to the cross-code lockout.
+
+    ``lockout_seconds`` is set when this failure locked the identifier.
+    ``attempts_before_lock`` is how many further failures reach the next tier
+    (the last of them locks), or ``None`` when lockout is disabled.
+    """
+
+    lockout_seconds: int | None
+    attempts_before_lock: int | None
+
+
 class LockoutService:
-    # (attempts_threshold, lockout_seconds)
-    THRESHOLDS = [(5, 15 * 60), (10, 60 * 60), (20, 24 * 60 * 60)]
-    WINDOW = 60 * 60  # rolling 1-hour window for counting attempts
+    """Cross-code failure counter with tiered locks.
+
+    Tiers and the counting window are ``STAPEL_AUTH['LOCKOUT_THRESHOLDS']``
+    and ``['LOCKOUT_WINDOW']``, read on every call. Empty thresholds disable
+    the lockout: nothing is counted and nothing is locked.
+    """
+
+    @staticmethod
+    def thresholds() -> tuple[tuple[int, int], ...]:
+        """``(failures, lock_seconds)`` tiers, ascending by failures."""
+        from stapel_auth.conf import auth_settings
+
+        tiers = auth_settings.LOCKOUT_THRESHOLDS or ()
+        return tuple(sorted((int(n), int(s)) for n, s in tiers))
+
+    @staticmethod
+    def window() -> int:
+        """Seconds a failure counter lives, from the first failure it counts."""
+        from stapel_auth.conf import auth_settings
+
+        return int(auth_settings.LOCKOUT_WINDOW)
 
     @staticmethod
     def _keys(identifier: str):
@@ -63,14 +97,53 @@ class LockoutService:
 
     @classmethod
     def record_failure(cls, identifier: str) -> int:
-        """Increment failure counter. Returns current count.
+        """Increment failure counter. Returns current count (0 when disabled).
 
         Atomic (counters.bump): parallel wrong guesses each get their own
         number, so a burst cannot all read the count below the first tier.
         """
+        if not cls.thresholds():
+            return 0
         from stapel_auth.counters import bump
         attempts_key, _ = cls._keys(identifier)
-        return bump(attempts_key, cls.WINDOW)
+        return bump(attempts_key, cls.window())
+
+    @classmethod
+    def attempts_before_lock(cls, count: int) -> int | None:
+        """Further failures, after *count*, until the next tier locks.
+
+        ``None`` when lockout is disabled. Past the last tier every failure
+        locks again, so the answer there is 1.
+        """
+        tiers = cls.thresholds()
+        if not tiers:
+            return None
+        for threshold, _ in tiers:
+            if threshold > count:
+                return threshold - count
+        return 1
+
+    @classmethod
+    def register_failure(cls, identifier: str, user=None, request=None) -> FailureOutcome:
+        """Count one failure and lock when it crosses a tier."""
+        count = cls.record_failure(identifier)
+        duration = cls.apply_lockout(identifier, count, user=user, request=request)
+        return FailureOutcome(
+            lockout_seconds=duration or None,
+            attempts_before_lock=cls.attempts_before_lock(count),
+        )
+
+    @staticmethod
+    def clamp_remaining(attempts_remaining: int | None, outcome: FailureOutcome) -> int | None:
+        """The attempts a caller may be told it has left.
+
+        The smaller of the code's own budget and the failures left before the
+        next lockout tier, so the number never promises guesses the lockout
+        will not allow.
+        """
+        if attempts_remaining is None or outcome.attempts_before_lock is None:
+            return attempts_remaining
+        return min(attempts_remaining, outcome.attempts_before_lock)
 
     @classmethod
     def apply_lockout(cls, identifier: str, count: int, user=None, request=None):
@@ -78,7 +151,7 @@ class LockoutService:
         from django.core.cache import cache
         from stapel_auth.sessions.services import AuditService
         _, lock_key = cls._keys(identifier)
-        for threshold, duration in reversed(cls.THRESHOLDS):
+        for threshold, duration in reversed(cls.thresholds()):
             if count >= threshold:
                 cache.set(lock_key, {'count': count}, duration)
                 AuditService.log(
@@ -105,6 +178,8 @@ class LockoutService:
 
         from stapel_auth.errors import ERR_503_VERIFICATION_UNAVAILABLE
 
+        if not cls.thresholds():
+            return False, 0
         _, lock_key = cls._keys(identifier)
         try:
             val = cache.get(lock_key)

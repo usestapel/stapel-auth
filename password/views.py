@@ -200,11 +200,10 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
         user = PasswordService.login(identifier, serializer.validated_data["password"])
         if user is None:
-            count = LockoutService.record_failure(identifier)
-            duration = LockoutService.apply_lockout(identifier, count, request=request)
-            if duration:
+            outcome = LockoutService.register_failure(identifier, request=request)
+            if outcome.lockout_seconds:
                 return StapelErrorResponse(
-                    423, ERR_423_ACCOUNT_LOCKED, params=retry_params(duration)
+                    423, ERR_423_ACCOUNT_LOCKED, params=retry_params(outcome.lockout_seconds)
                 )
             AuditService.log("login_failed", request=request, identifier=identifier)
             return StapelErrorResponse(401, ERR_401_INVALID_CREDENTIALS)
