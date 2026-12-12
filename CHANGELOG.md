@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.57.0] — 2026-12-12
 
 Minor (0.57.0): `LockoutService.THRESHOLDS` / `WINDOW` removed, use
 `LOCKOUT_THRESHOLDS` / `LOCKOUT_WINDOW`. Reading the class attributes raises
