@@ -63,12 +63,14 @@ DEFAULTS = {
                                     # requested either (the send path refuses
                                     # while the latest verification is blocked)
     'OTP_RATE_LIMIT_PER_HOUR': 3,
-    # Cross-code lockout (security.services.LockoutService): failures counted
-    # per identifier across every code, password and TOTP challenge, each
-    # (failures, lock_seconds) tier locking the identifier when the count
-    # reaches it. Independent of OTP_MAX_ATTEMPTS, which is per code; the
-    # OTP 400's attempts_remaining reports the nearer of the two. Counts must
-    # ascend (stapel_auth.E033). An empty sequence disables the lockout.
+    # Lockout tiers (security.services.LockoutService): failures counted per
+    # key (the email/phone string on OTP verify, the submitted login on the
+    # password doors, the challenge token on TOTP), each (failures,
+    # lock_seconds) tier locking the key from the moment the count reaches
+    # it. Independent of OTP_MAX_ATTEMPTS, which is per code; the OTP 400's
+    # attempts_remaining reports the nearer of the two. Counts must ascend
+    # (stapel_auth.E033). An empty sequence disables the lockout, which
+    # leaves the password doors with no throttle at all (stapel_auth.W018).
     'LOCKOUT_THRESHOLDS': ((5, 15 * 60), (10, 60 * 60), (20, 24 * 60 * 60)),
     'LOCKOUT_WINDOW': 60 * 60,      # seconds a failure counter lives, from
                                     # the first failure it counts
@@ -475,9 +477,11 @@ _NO_ENV = tuple(
     # narrow which paths the first-login policy gate covers (and a list value
     # cannot survive the string round-trip anyway).
     'FIRST_LOGIN_GATE_PATHS',
-    # A security tier list: a stray env var must not be able to loosen the
-    # lockout (and a list value cannot survive the string round-trip).
+    # The lockout's tiers and window: a stray env var must not be able to
+    # loosen the lockout (LOCKOUT_WINDOW=1 would forget every failure after a
+    # second), and a list value cannot survive the string round-trip anyway.
     'LOCKOUT_THRESHOLDS',
+    'LOCKOUT_WINDOW',
     # Same class: a stray env var must not be able to turn a closed
     # registration into an account-existence oracle.
     'AUTH_REGISTRATION_CLOSED_BEHAVIOR',

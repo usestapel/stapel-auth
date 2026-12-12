@@ -18,7 +18,12 @@ from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from stapel_auth.checks import E033_LOCKOUT_SETTINGS_INVALID, check_lockout_settings
+from stapel_auth.checks import (
+    E033_LOCKOUT_SETTINGS_INVALID,
+    W018_PASSWORD_DOORS_WITHOUT_LOCKOUT,
+    check_lockout_settings,
+    check_password_doors_have_a_lockout,
+)
 from stapel_auth.conf import DEFAULTS, auth_settings
 from stapel_auth.security.services import FailureOutcome, LockoutService
 
@@ -97,16 +102,107 @@ def test_lockout_thresholds_never_come_from_the_environment(monkeypatch):
     assert [tuple(t) for t in LockoutService.thresholds()] == OLD_THRESHOLDS
 
 
+def test_lockout_window_never_comes_from_the_environment(monkeypatch):
+    """LOCKOUT_WINDOW=1 in a pod would forget every failure after a second."""
+    monkeypatch.setenv("LOCKOUT_WINDOW", "1")
+    auth_settings.reload()
+    assert LockoutService.window() == OLD_WINDOW
+
+
+class _Clock:
+    """The cache's clock (both where expiries are set and where they are
+    checked), moved forward on demand."""
+
+    def __init__(self):
+        import time as real
+
+        self._real = real
+        self.offset = 0
+
+    def time(self):
+        return self._real.time() + self.offset
+
+
+@pytest.mark.parametrize("window,locked_after_61s", [(60, False), (600, True)])
+def test_lockout_window_decides_when_the_count_resets(window, locked_after_61s, monkeypatch):
+    from django.core.cache.backends import base, locmem
+
+    clock = _Clock()
+    monkeypatch.setattr(locmem, "time", clock)
+    monkeypatch.setattr(base, "time", clock)
+    with override_settings(
+        STAPEL_AUTH={"LOCKOUT_THRESHOLDS": ((2, 30),), "LOCKOUT_WINDOW": window}
+    ):
+        ident = _email()
+        assert LockoutService.register_failure(ident).lockout_seconds is None
+        clock.offset = 61
+        second = LockoutService.register_failure(ident)
+        assert (second.lockout_seconds is not None) is locked_after_61s
+        if not locked_after_61s:
+            assert second.attempts_before_lock == 1  # count restarted at 1
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Deprecated class attributes
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_class_attributes_are_gone():
+    assert not hasattr(LockoutService, "THRESHOLDS")
+    assert not hasattr(LockoutService, "WINDOW")
+
+
+def test_assigned_thresholds_attribute_is_honoured_with_a_warning(monkeypatch):
+    monkeypatch.setattr(LockoutService, "THRESHOLDS", [(2, 60)], raising=False)
+    with pytest.warns(DeprecationWarning, match="LOCKOUT_THRESHOLDS"):
+        assert LockoutService.thresholds() == ((2, 60),)
+    ident = _email()
+    with pytest.warns(DeprecationWarning):
+        assert LockoutService.register_failure(ident).lockout_seconds is None
+        assert LockoutService.register_failure(ident).lockout_seconds == 60
+
+
+def test_assigned_window_attribute_is_honoured_with_a_warning(monkeypatch):
+    monkeypatch.setattr(LockoutService, "WINDOW", 120, raising=False)
+    with pytest.warns(DeprecationWarning, match="LOCKOUT_WINDOW"):
+        assert LockoutService.window() == 120
+
+
+def test_attribute_equal_to_the_old_default_is_silent(monkeypatch, recwarn):
+    monkeypatch.setattr(LockoutService, "THRESHOLDS", list(OLD_THRESHOLDS), raising=False)
+    monkeypatch.setattr(LockoutService, "WINDOW", OLD_WINDOW, raising=False)
+    with override_settings(STAPEL_AUTH={"LOCKOUT_THRESHOLDS": ((2, 60),), "LOCKOUT_WINDOW": 99}):
+        assert LockoutService.thresholds() == ((2, 60),)
+        assert LockoutService.window() == 99
+    assert not [w for w in recwarn if issubclass(w.category, DeprecationWarning)]
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # attempts_before_lock / clamp_remaining
 # ─────────────────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
-    "count,expected", [(0, 5), (1, 4), (4, 1), (5, 5), (9, 1), (10, 10), (19, 1), (20, 1), (50, 1)]
+    "count,expected", [(0, 5), (1, 4), (4, 1), (5, 1), (6, 1), (9, 1), (10, 1), (19, 1), (20, 1), (50, 1)]
 )
 def test_attempts_before_lock_on_defaults(count, expected):
     assert LockoutService.attempts_before_lock(count) == expected
+
+
+@override_settings(STAPEL_AUTH={"LOCKOUT_THRESHOLDS": ((3, 60), (6, 600))})
+def test_every_failure_past_the_first_tier_locks_and_says_so():
+    """attempts_before_lock must match what apply_lockout actually does."""
+    ident = _email()
+    outcomes = [LockoutService.register_failure(ident) for _ in range(7)]
+    assert [o.lockout_seconds for o in outcomes] == [None, None, 60, 60, 60, 600, 600]
+    for o in outcomes:
+        if o.attempts_before_lock == 1:
+            continue
+        assert o.lockout_seconds is None
+    # Whenever it says 1, the very next failure locks.
+    for count in range(0, 7):
+        if LockoutService.attempts_before_lock(count) == 1:
+            assert LockoutService.apply_lockout(_email(), count + 1) is not None
 
 
 @override_settings(STAPEL_AUTH={"LOCKOUT_THRESHOLDS": ()})
@@ -392,6 +488,9 @@ def test_e033_accepts_valid_settings(overrides):
         {"LOCKOUT_THRESHOLDS": (5, 60)},
         {"LOCKOUT_THRESHOLDS": "5:60"},
         {"LOCKOUT_THRESHOLDS": None},
+        {"LOCKOUT_THRESHOLDS": {(5, 60)}},
+        {"LOCKOUT_THRESHOLDS": frozenset({(5, 60)})},
+        {"LOCKOUT_THRESHOLDS": ((n, 60) for n in (5, 10))},
         {"LOCKOUT_WINDOW": 0},
         {"LOCKOUT_WINDOW": -5},
         {"LOCKOUT_WINDOW": "3600"},
@@ -400,3 +499,44 @@ def test_e033_accepts_valid_settings(overrides):
 def test_e033_rejects_malformed_settings(overrides):
     errors = _e033(**overrides)
     assert len(errors) == 1, errors
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# System check W018
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _w018(**overrides):
+    with override_settings(STAPEL_AUTH=overrides):
+        auth_settings.reload()
+        return [
+            w for w in check_password_doors_have_a_lockout()
+            if w.id == W018_PASSWORD_DOORS_WITHOUT_LOCKOUT
+        ]
+
+
+_DOORS_OFF = {"AUTH_PASSWORD_LOGIN": False, "AUTH_LEGACY_TOKEN_LOGIN": False}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {**_DOORS_OFF, "LOCKOUT_THRESHOLDS": (), "AUTH_PASSWORD_LOGIN": True},
+        {**_DOORS_OFF, "LOCKOUT_THRESHOLDS": [], "AUTH_LEGACY_TOKEN_LOGIN": True},
+        {"LOCKOUT_THRESHOLDS": (), "AUTH_PASSWORD_LOGIN": True, "AUTH_LEGACY_TOKEN_LOGIN": True},
+    ],
+)
+def test_w018_fires_when_a_password_door_has_no_lockout(overrides):
+    assert len(_w018(**overrides)) == 1
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {**_DOORS_OFF, "LOCKOUT_THRESHOLDS": ()},
+        {**_DOORS_OFF, "AUTH_PASSWORD_LOGIN": True},
+        {**_DOORS_OFF, "AUTH_PASSWORD_LOGIN": True, "LOCKOUT_THRESHOLDS": ((2, 60),)},
+    ],
+)
+def test_w018_quiet_otherwise(overrides):
+    assert _w018(**overrides) == []

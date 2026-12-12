@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-Patch release: compatible, defaults unchanged.
+Minor (0.57.0): `LockoutService.THRESHOLDS` / `WINDOW` removed, use
+`LOCKOUT_THRESHOLDS` / `LOCKOUT_WINDOW`. Reading the class attributes raises
+`AttributeError`. Assigning them is a deprecated compatibility path: a value
+other than the old default is still honoured, with a `DeprecationWarning`,
+and the path goes away in a later minor. Lockout behaviour on default
+settings is unchanged.
 
 ### Fixed — the cross-code lockout was not configurable and contradicted `attempts_remaining`
 
@@ -13,21 +18,27 @@ read from no setting, so a host that raised `OTP_MAX_ATTEMPTS` to 100000 was
 told `attempts_remaining: 99999` and locked out on the fifth wrong code.
 
 - New settings `LOCKOUT_THRESHOLDS` (default `((5, 900), (10, 3600),
-  (20, 86400))`, never read from the environment) and `LOCKOUT_WINDOW`
-  (default `3600`), equal to the old constants. `()` disables the lockout:
-  nothing is counted, nothing is locked, `check` never answers locked.
-- System check `stapel_auth.E033`: thresholds must be pairs of positive ints
-  with strictly ascending failure counts; the window a positive int.
+  (20, 86400))`) and `LOCKOUT_WINDOW`
+  (default `3600`), equal to the old constants; neither is read from the
+  environment. `()` disables the lockout: nothing is counted, nothing is
+  locked, `check` never answers locked.
+- System check `stapel_auth.W018`: `LOCKOUT_THRESHOLDS` is empty while
+  `AUTH_PASSWORD_LOGIN` or `AUTH_LEGACY_TOKEN_LOGIN` is on — the lockout is
+  the only throttle those doors have.
+- System check `stapel_auth.E033`: thresholds must be a list or tuple of
+  pairs of positive ints with strictly ascending failure counts; the window a
+  positive int.
 - `params.attempts_remaining` of `400 error.400.invalid_code_attempts` is now
   the smaller of the code's remaining budget and the failures left before the
-  next lockout tier. On defaults and a single code the two coincide; after
+  next lock. On defaults and a single code the two coincide; after
   re-requesting a code it reports the nearer lockout instead of the fresh
   code's budget.
 - Every caller (email and phone verify, `/password/login/`, legacy `/token/`,
   `/totp/challenge/verify/`) goes through one
   `LockoutService.register_failure`, which returns the lock and the distance
-  to the next tier. The class constants `LockoutService.THRESHOLDS` /
-  `WINDOW` are gone; read `LockoutService.thresholds()` / `window()`.
+  to the next lock (1 from the first tier on: every failure past it locks
+  again). Read the live values with `LockoutService.thresholds()` /
+  `window()`.
 
 ## [0.56.0] — 2026-12-12
 

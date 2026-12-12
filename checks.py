@@ -662,8 +662,11 @@ def check_lockout_settings(app_configs=None, **kwargs):
     errors = []
     tiers = auth_settings.LOCKOUT_THRESHOLDS
     problem = None
-    if tiers is None or isinstance(tiers, (str, bytes, dict)) or not hasattr(tiers, "__iter__"):
-        problem = "is not a sequence of (failures, lock_seconds) pairs"
+    if not isinstance(tiers, (list, tuple)):
+        problem = (
+            f"is a {type(tiers).__name__}, not a list or tuple of "
+            "(failures, lock_seconds) pairs"
+        )
     else:
         previous = 0
         for tier in tiers:
@@ -699,6 +702,41 @@ def check_lockout_settings(app_configs=None, **kwargs):
 
 
 __all__ += ["E033_LOCKOUT_SETTINGS_INVALID", "check_lockout_settings"]
+
+
+W018_PASSWORD_DOORS_WITHOUT_LOCKOUT = "stapel_auth.W018"
+
+
+@checks.register("stapel_auth")
+def check_password_doors_have_a_lockout(app_configs=None, **kwargs):
+    """W018 — a password door is open while ``LOCKOUT_THRESHOLDS`` is empty.
+
+    The lockout is the only throttle ``/password/login/`` and the legacy
+    ``/token/`` have: no per-code budget, no send limit. With the tiers
+    emptied, each of them is an unlimited password-guessing oracle.
+    """
+    from stapel_auth.conf import auth_settings
+
+    if auth_settings.LOCKOUT_THRESHOLDS:
+        return []
+    doors = [
+        key for key in ("AUTH_PASSWORD_LOGIN", "AUTH_LEGACY_TOKEN_LOGIN")
+        if getattr(auth_settings, key, False)
+    ]
+    if not doors:
+        return []
+    return [checks.Warning(
+        "STAPEL_AUTH['LOCKOUT_THRESHOLDS'] is empty while "
+        f"{' and '.join(doors)} {'is' if len(doors) == 1 else 'are'} on: "
+        "nothing limits password guessing on those doors.",
+        hint="Restore lockout tiers (the default is ((5, 900), (10, 3600), "
+             "(20, 86400))) or turn the password doors off. If another layer "
+             "throttles them, silence stapel_auth.W018.",
+        id=W018_PASSWORD_DOORS_WITHOUT_LOCKOUT,
+    )]
+
+
+__all__ += ["W018_PASSWORD_DOORS_WITHOUT_LOCKOUT", "check_password_doors_have_a_lockout"]
 
 
 # The authorization server's checks (E009-E015) live with it; this import
