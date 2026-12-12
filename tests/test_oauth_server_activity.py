@@ -1924,6 +1924,43 @@ def test_forgetting_never_runs_in_the_callers_transaction(record, monkeypatch, h
 
 
 @pytest.mark.django_db(transaction=True)
+def test_deferred_records_share_one_wait_bound_on_the_host_commit(record, monkeypatch, counter):
+    """The records a host transaction deferred run on its commit, one after
+    the other: together they wait at most IN_PROCESS_LOCK_TIMEOUT. Once the
+    first has spent it, the rest are dropped (``busy``, counted) without
+    asking for the lock."""
+    from django.db import transaction
+
+    from stapel_auth.oauth_server import activity
+
+    clock = DrivenClock()
+    monkeypatch.setattr(activity, "_clock", clock)
+    real = activity._lock_connection
+    locks = []
+
+    def slow_lock(pk, **kwargs):
+        locks.append(kwargs)
+        clock.now += activity.IN_PROCESS_LOCK_TIMEOUT.total_seconds() + 0.05
+        return real(pk, **kwargs)
+
+    monkeypatch.setattr(activity, "_lock_connection", slow_lock)
+    before = len(counter())
+    with transaction.atomic():
+        outcomes = [
+            activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+            for _ in range(3)
+        ]
+    assert outcomes == ["deferred"] * 3
+    assert counter()[before:] == ["stored", "busy", "busy"]
+    assert len(locks) == 1
+    # The next transaction has a bound of its own.
+    with transaction.atomic():
+        activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+    assert counter()[-1] == "stored"
+    assert len(locks) == 2
+
+
+@pytest.mark.django_db(transaction=True)
 def test_autocommit_off_with_an_atomic_block_is_a_manual_transaction(record, caplog, counter):
     """Autocommit off and the host enters ``atomic()``: Django commits
     nothing on its exit (``commit_on_exit`` False) and runs no commit hook
