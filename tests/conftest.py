@@ -105,6 +105,30 @@ def _isolate_cache():
     local_marks.clear()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_surface_registries():
+    """Restore stapel-core's ``SURFACE_REGISTRY`` and this package's
+    ``GATE_REGISTRY`` after every test.
+
+    Both record the blocks a URLconf build mounted, and the boot checks read
+    them. A test URLconf that mounts a block with ``enabled=True`` (the
+    authorization server's, imported once per process) would otherwise leave
+    it "mounted while off" for whichever test runs next on that worker.
+    """
+    from stapel_core.django import surface
+
+    from stapel_auth import urls_v1
+
+    registries = [surface.SURFACE_REGISTRY, urls_v1.GATE_REGISTRY]
+    saved = [dict(registry) for registry in registries]
+    gate_registry = urls_v1.GATE_REGISTRY
+    yield
+    urls_v1.GATE_REGISTRY = gate_registry
+    for registry, content in zip(registries, saved):
+        registry.clear()
+        registry.update(content)
+
+
 @pytest.fixture(scope="session")
 def django_db_setup(django_test_environment, django_db_blocker):
     from django.test.utils import setup_databases

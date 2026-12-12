@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib
 import re
 import secrets
 from urllib.parse import parse_qs, urlsplit
@@ -52,6 +53,11 @@ def oauth_server(settings):
     }
     settings.OAUTH2_PROVIDER = provider_settings()
     settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_urls"
+    # The test URLconf mounts once per process, when first imported: build it
+    # here, under the posture it is meant for, not under the settings a test
+    # departs to later (which would make it refuse to mount for that test and
+    # pass for any test that happens to run after another on the worker).
+    importlib.import_module(settings.ROOT_URLCONF)
     return settings
 
 
