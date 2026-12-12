@@ -419,10 +419,13 @@ def consume(event, now=None, *, wait: bool = True) -> str:
 
 def _caller_transaction(database) -> str | None:
     """``"atomic"`` while the caller holds an atomic block on *database*,
-    ``"manual"`` with autocommit off and no atomic block, else ``None``. A test case's own wrapping block is not
+    ``"manual"`` with autocommit off (no atomic block, or one entered with
+    autocommit already off: Django then commits nothing on its exit,
+    ``commit_on_exit`` False, and runs no commit hook until autocommit is
+    turned back on), else ``None``. A test case's own wrapping block is not
     the caller's (as Django's ``durable`` check reads it)."""
     if any(not getattr(block, "_from_testcase", False) for block in database.atomic_blocks):
-        return "atomic"
+        return "atomic" if database.commit_on_exit else "manual"
     if not database.in_atomic_block and not database.get_autocommit():
         return "manual"
     return None

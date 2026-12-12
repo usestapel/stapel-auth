@@ -1920,6 +1920,36 @@ def test_forgetting_never_runs_in_the_callers_transaction(record, monkeypatch, h
     assert ran == [{"max_batches": 1}]
 
 
+# ---------------------------------------------------------------- deferred records on the host's commit
+
+
+@pytest.mark.django_db(transaction=True)
+def test_autocommit_off_with_an_atomic_block_is_a_manual_transaction(record, caplog, counter):
+    """Autocommit off and the host enters ``atomic()``: Django commits
+    nothing on its exit (``commit_on_exit`` False) and runs no commit hook
+    until autocommit is turned back on, so a deferred record would wait on a
+    hook that may never run. The record is dropped (``manual_transaction``,
+    one WARNING) and nothing is parked on the connection."""
+    from django.db import connection, transaction
+
+    from stapel_auth.oauth_server import activity
+
+    transaction.set_autocommit(False)
+    try:
+        with transaction.atomic():
+            assert connection.commit_on_exit is False
+            parked = len(connection.run_on_commit)
+            outcome = activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+            assert outcome == "manual_transaction"
+            assert len(connection.run_on_commit) == parked
+    finally:
+        transaction.rollback()
+        transaction.set_autocommit(True)
+    assert counter()[-1] == "manual_transaction"
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "manual" in r.getMessage()]
+    assert len(warnings) == 1, [r.getMessage() for r in warnings]
+
+
 # ---------------------------------------------------------------- the API honours the retention
 
 
