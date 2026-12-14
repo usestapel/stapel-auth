@@ -148,7 +148,7 @@ NOT_A_FIRST_SESSION_FLAGS = (
 )
 
 
-def _gated(name, enabled, flags, patterns):
+def _gated(name, enabled, flags, patterns, *, outside_canon=''):
     """Register a gated URL block and apply its gate in one step.
 
     Records ``(name, flags, patterns)`` in GATE_REGISTRY unconditionally
@@ -160,7 +160,10 @@ def _gated(name, enabled, flags, patterns):
     ``enabled=True/False`` overrides them.
 
     A block with no flags is always on and must have its reason in
-    ``_BLOCK_META``.
+    ``_BLOCK_META``. ``outside_canon`` is core's exemption from its
+    sub-surface path rule (``stapel_core.mounts.E004``), with the reason; it
+    covers every leaf of the block, so only a block whose leaves are all
+    protocol routes carries it.
     """
     from stapel_core.django.surface import gated_urls
 
@@ -171,6 +174,7 @@ def _gated(name, enabled, flags, patterns):
     return gated_urls(
         f"auth.{name}", flags, patterns,
         settings=auth_settings, enabled=enabled, sensitive=sensitive, reason=reason,
+        outside_canon=outside_canon,
     )
 
 
@@ -437,7 +441,16 @@ def get_oauth_server_urls(enabled=None):
 
     on = bool(enabled) if enabled is not None else flags_on(auth_settings, OAUTH_SERVER_FLAGS)
     patterns = _oauth_server_patterns() if on else []
-    return _gated('oauth_server', enabled, OAUTH_SERVER_FLAGS, patterns)
+    return _gated('oauth_server', enabled, OAUTH_SERVER_FLAGS, patterns, outside_canon=OAUTH_SERVER_OUTSIDE_CANON)
+
+
+#: Why the authorization server's routes are not under an ``api/`` path.
+OAUTH_SERVER_OUTSIDE_CANON = (
+    "OAuth 2.1 authorization server protocol endpoints: RFC 8414 fixes "
+    "/.well-known/oauth-authorization-server at the issuer's origin root, and "
+    "authorize/ serves a browser consent form that needs Django's CSRF cookie, "
+    "which stapel-core's CsrfExemptAPIMiddleware strips under /api/ (stapel_auth.E019)"
+)
 
 
 def _oauth_server_patterns():

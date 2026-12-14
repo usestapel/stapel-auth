@@ -62,8 +62,9 @@ dependencies = [
     # 0.101.0: stapel_core.django.surface (gated_urls + the SURFACE_REGISTRY the
     # boot checks read) — the one mechanism the URL blocks below go through.
     # 0.103.0: DelegationAccessMiddleware's access records (the activity log
-    # consumes them) and AnchorPagination's page_state.
-    "stapel-core>=0.103.0,<1.0",
+    # consumes them) and AnchorPagination's page_state. 0.104.0: gated_urls'
+    # outside_canon (the authorization server's routes, exempt from mounts.E004).
+    "stapel-core>=0.104.0,<1.0",
     "pyotp>=2.10",
     "webauthn>=2.8",
     "phonenumbers>=8.13",

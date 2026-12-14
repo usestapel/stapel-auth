@@ -91,6 +91,9 @@ URLS = textwrap.dedent(
         urlpatterns += [path("auth/api/", include("stapel_auth.urls"))]
     if SHAPE == "twice":
         urlpatterns += [path("api/auth/", include("stapel_auth.urls"))]
+    if SHAPE == "connections-outside":
+        # Not a documented shape: the connections API outside an api/ segment.
+        urlpatterns += [path("account/", include(auth_urls.get_oauth_connections_urls()))]
     if SHAPE == "login-served":
         urlpatterns += [path("signin/", lambda request: HttpResponse("sign in"), name="signin")]
     if os.environ["HOST_ON"] == "1":
@@ -162,32 +165,38 @@ def _errors(result):
     return [f"{f['id']}: {f['msg']}" for f in result["findings"] if f["level"] >= ERROR]
 
 
-#: stapel-core 0.103.0 lets a Stapel module's views live only under a path
-#: with an api/swagger/schema/admin segment (BACKLOG §37), and has no way for
-#: a module to declare a protocol surface outside that canon. The OAuth
-#: endpoints cannot comply: E019 forbids /api/ (CSRF), the admin segment
-#: carries core's admin middleware, and RFC 8414 fixes the metadata path.
+#: stapel-core's rule that a module's views live under an
+#: api/swagger/schema/admin segment. The server's block declares itself
+#: outside it (``outside_canon``, the reason in urls_v1); nothing else does.
 CORE_E004 = "stapel_core.mounts.E004"
+CORE_I001 = "stapel_core.mounts.I001"
+
+#: The server's six routes, each named once by I001 per mount.
+SERVER_ROUTES = ["authorize/", "token/", "revoke_token/", "introspect/", "token_exchange/",
+                 ".well-known/oauth-authorization-server"]
 
 
-@pytest.mark.parametrize("shape", ON_SHAPES)
-def test_server_on_host_checks_clean_but_core_e004(tmp_path, shape):
-    result = _host(tmp_path, shape=shape)
-    assert [e for e in _errors(result) if not e.startswith(CORE_E004)] == []
-    silenced = _host(tmp_path, shape=shape, silence=(CORE_E004,))
-    assert _errors(silenced) == []
-    assert silenced["migrate"] == "ok", silenced["migrate"]
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="stapel-core 0.103.0 has no declared exemption from mounts.E004 for a protocol surface",
-)
 @pytest.mark.parametrize("shape", ON_SHAPES)
 def test_server_on_host_checks_clean(tmp_path, shape):
+    """Nothing silenced: no Error from any registered check, and
+    ``migrate`` runs. The exemption stays visible: one I001 per server route."""
     result = _host(tmp_path, shape=shape)
     assert _errors(result) == []
     assert result["migrate"] == "ok", result["migrate"]
+    exempt = [f["msg"] for f in result["findings"] if f["id"] == CORE_I001]
+    assert len(exempt) == len(SERVER_ROUTES), exempt
+    for route in SERVER_ROUTES:
+        assert [msg for msg in exempt if route in msg], (route, exempt)
+    assert all("auth.oauth_server" in msg for msg in exempt), exempt
+
+
+def test_the_connections_api_outside_api_is_still_e004(tmp_path):
+    """The exemption is the server block's only: the connected-applications
+    API mounted by a host outside an api/ segment is still reported."""
+    result = _host(tmp_path, shape="connections-outside")
+    e004 = [e for e in _errors(result) if e.startswith(CORE_E004)]
+    assert e004 and all("connections/" in e for e in e004), _errors(result)
+    assert not [f for f in result["findings"] if f["id"] == CORE_I001 and "connections/" in f["msg"]]
 
 
 @pytest.mark.parametrize("shape", ["root", "split", "twice"])
@@ -208,7 +217,7 @@ def test_login_url_path_must_be_served(tmp_path):
     """A LOGIN_URL path passes E025 but this URLconf must serve it: stapel-core
     resolves it (mounts.E001). A sign-in page served elsewhere on the issuer's
     origin is written as an https URL."""
-    result = _host(tmp_path, shape="root", login_url="/signin/", silence=(CORE_E004,))
+    result = _host(tmp_path, shape="root", login_url="/signin/")
     errors = _errors(result)
     assert [e for e in errors if e.startswith("stapel_core.mounts.E001")], errors
     assert not [e for e in errors if e.startswith("stapel_auth.E025")], errors

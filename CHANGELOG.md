@@ -2,7 +2,35 @@
 
 ## Unreleased
 
-Needs a patch version. No migration, no contract change.
+Needs a patch version. Requires stapel-core >= 0.104.0 (was 0.103.0). No
+migration. Contract: the three connections operations change tag only.
+
+- Fixed: with `AUTH_OAUTH_SERVER` on, a host's `check` (and so `migrate`)
+  failed on `stapel_core.mounts.E004` for each of the server's six routes.
+  The server's URL block now declares itself outside core's path rule
+  (`gated_urls(..., outside_canon=...)`, stapel-core 0.104.0; reason in
+  `urls_v1.OAUTH_SERVER_OUTSIDE_CANON`); `check` prints one INFO
+  `stapel_core.mounts.I001` per route instead. The connections API block is
+  not exempt.
+- Fixed: activity log, in-process consumer: after a stall, any finished turn
+  (the stuck holder's included) ends the 5 s skip; records arriving after
+  the holder left were dropped `busy` without waiting.
+- Fixed: activity log: the records one host transaction deferred share one
+  250 ms bound (`IN_PROCESS_LOCK_TIMEOUT`) on its commit, queue and row lock
+  together; the rest are dropped `busy` and counted. Each used to wait its
+  own 250 ms.
+- Fixed: activity log: a record inside `atomic()` entered with autocommit
+  off is dropped `manual_transaction` (counted, WARNING); it used to be
+  deferred to a commit hook Django never runs.
+- Connections API schema: `connections/`, `connections/<id>/` and
+  `connections/activity/` are tagged `Connected applications` (were `auth`);
+  operationIds, paths, parameters and components unchanged.
+- MODULE.md: run `manage.py oauth_server_sweep` about every minute (measured:
+  request paths alone wrote 9-27 % of a 5000-id backlog before the tokens
+  expired); the in-process activity log is supported from this release on.
+- Tests: no wall-clock thresholds in the queue and store-budget tests
+  (driven clock); the surface registries are restored after every test, so
+  the suite passes under `pytest -n auto`.
 
 - Fixed: with `AUTH_OAUTH_SERVER` on, `stapel_auth.E021` reported the
   library's own connected-applications API (`connections/`,
@@ -16,11 +44,7 @@ Needs a patch version. No migration, no contract change.
   shape MODULE.md documents (server at the root, under a prefix, beside a
   split auth API, beside the library URLconf included twice, with a served
   sign-in path; axis off with and without the server's apps) runs every
-  registered check and `migrate --plan`. With stapel-core 0.103.0 the server
-  on still meets `stapel_core.mounts.E004` on each of its six routes: core
-  has no way for a module to declare a protocol surface outside its path
-  rule. That part is an `xfail(strict=True)` until a core release provides
-  one.
+  registered check and `migrate --plan` with nothing silenced.
 - MODULE.md: `LOGIN_URL` is an https URL on the issuer's origin unless this
   URLconf serves the sign-in path (stapel-core resolves a path,
   `stapel_core.mounts.E001`); the `E025` hint says so. What `check` prints
