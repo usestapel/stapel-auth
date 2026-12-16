@@ -2,7 +2,10 @@
 
 ## [0.57.1] — 2026-12-16
 
-Patch (0.57.1). Requires stapel-core >= 0.104.0 (was 0.103.0). No
+Patch (0.57.1). Requires stapel-core >= 0.104.1 (was 0.103.0): 0.104.0 lost
+the `outside_canon` exemption whenever its check ran before anything imported
+the URLconf (seen on Python 3.14), which failed `check` and `migrate` in a host
+that turned the server on. No
 migration. Contract: the three connections operations change tag only.
 
 - Fixed: with `AUTH_OAUTH_SERVER` on, a host's `check` (and so `migrate`)
