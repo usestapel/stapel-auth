@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## [0.57.1] — 2026-12-16
 
-Needs a patch version. Requires stapel-core >= 0.104.0 (was 0.103.0). No
+Patch (0.57.1). Requires stapel-core >= 0.104.0 (was 0.103.0). No
 migration. Contract: the three connections operations change tag only.
 
 - Fixed: with `AUTH_OAUTH_SERVER` on, a host's `check` (and so `migrate`)
@@ -31,7 +31,6 @@ migration. Contract: the three connections operations change tag only.
 - Tests: no wall-clock thresholds in the queue and store-budget tests
   (driven clock); the surface registries are restored after every test, so
   the suite passes under `pytest -n auto`.
-
 - Fixed: with `AUTH_OAUTH_SERVER` on, `stapel_auth.E021` reported the
   library's own connected-applications API (`connections/`,
   `connections/activity/`, `connections/<id>/`, mounted by

@@ -444,8 +444,9 @@ def _caller_transaction(database) -> str | None:
 class _Budget:
     """The wait the records deferred by one host transaction share on its
     commit: :data:`IN_PROCESS_LOCK_TIMEOUT` in all, counted from the first of
-    them, so the host's commit is held that long at most however many it
-    deferred."""
+    them, so the wait for the deferred records is bounded by that however
+    many the transaction deferred (a rate-limited forgetting batch may still
+    run once per burst)."""
 
     __slots__ = ("deadline",)
 
