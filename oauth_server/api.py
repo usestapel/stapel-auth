@@ -28,7 +28,7 @@ import uuid
 from datetime import timedelta
 
 from django.http import Http404
-from drf_spectacular.utils import extend_schema, extend_schema_view
+from drf_spectacular.utils import extend_schema
 from rest_framework import permissions, viewsets
 from stapel_core.django.api.pagination import AnchorPagination
 from stapel_core.django.api.permissions import ANONYMOUS_DENIED, IsNotAnonymousUser
@@ -147,6 +147,10 @@ def _item(connection, texts, config, pending=frozenset()):
     )
 
 
+#: The schema tag of the connections API.
+TAGS = ["Connected applications"]
+
+
 class _ConnectedApplicationsAPI(SerializerSeamsMixin, viewsets.GenericViewSet):
     """What every connected-applications view shares: who may call, the
     serving rule (404 while the axis is off or the server's apps are not
@@ -170,16 +174,13 @@ class _ConnectedApplicationsAPI(SerializerSeamsMixin, viewsets.GenericViewSet):
         return response
 
 
-@extend_schema_view(
-    list_connections=extend_schema(tags=["Connected applications"]),
-    disconnect=extend_schema(tags=["Connected applications"]),
-)
 class ConnectionViewSet(_ConnectedApplicationsAPI):
     # Overridable serializer seams (see SerializerSeamsMixin).
     list_response_serializer_class = ConnectedApplicationListSerializer
     list_query_serializer_class = ConnectionListQuerySerializer
 
     @extend_schema(
+        tags=TAGS,
         summary="List the applications connected to the account",
         description=(
             "Active connections of the signed-in user. include=ended adds the ended ones "
@@ -208,6 +209,7 @@ class ConnectionViewSet(_ConnectedApplicationsAPI):
         return StapelResponse(self.get_list_response_serializer_class()(body))
 
     @extend_schema(
+        tags=TAGS,
         summary="Disconnect an application",
         description=(
             "Ends the connection at once: its refresh token, access tokens and every delegated "
@@ -251,7 +253,6 @@ class ActivityPagination(AnchorPagination):
         return max(1, super()._get_limit(request))
 
 
-@extend_schema_view(list_activity=extend_schema(tags=["Connected applications"]))
 class ConnectionActivityViewSet(_ConnectedApplicationsAPI):
     """``GET connections/activity/``: what the user's connected applications
     read, newest first, from this server's activity log. Own rows only,
@@ -262,6 +263,7 @@ class ConnectionActivityViewSet(_ConnectedApplicationsAPI):
     pagination_class = ActivityPagination
 
     @extend_schema(
+        tags=TAGS,
         summary="Recent activity of connected applications",
         description=(
             "What connected applications read with the account's delegated access, newest first, "

@@ -1516,11 +1516,12 @@ def test_a_record_on_the_thread_that_holds_the_turn_is_dropped_at_once(record, c
     connection_id = record.payload["connection_id"]
     queue = activity._join(connection_id)
     assert activity._wait_turn(queue)
+    real = activity._wait_turn
     try:
-        began = time.monotonic()
+        activity._wait_turn = lambda q, **kw: pytest.fail("a re-entrant record waited for a turn")
         assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "reentrant"
-        assert time.monotonic() - began < 0.3
     finally:
+        activity._wait_turn = real
         activity._leave(queue)
         activity._part(connection_id, queue)
     assert counter()[-1] == "reentrant"
@@ -1574,55 +1575,58 @@ def test_the_in_process_queue_of_a_connection_is_waited_for_a_bounded_time(recor
     assert "queue" in warnings[0].getMessage() and "locked" not in warnings[0].getMessage(), warnings[0].getMessage()
 
 
-def _timed(call):
-    began = time.monotonic()
-    return call(), time.monotonic() - began
+def _driven_queue(monkeypatch, connection_id):
+    """The queue of *connection_id* on a driven clock, its lock held by a
+    record that does not finish; the caller parts from it."""
+    from stapel_auth.oauth_server import activity
+
+    clock = DrivenClock()
+    monkeypatch.setattr(activity, "_clock", clock)
+    holder = activity._join(connection_id)
+    holder.lock = DrivenLock(clock)
+    holder.lock.hold()
+    return clock, holder
 
 
 def test_after_a_stall_records_of_that_connection_skip_the_wait(record, monkeypatch):
     """A holder that does not finish its turn for IN_PROCESS_QUEUE_TIMEOUT
-    (1 s, the real value) costs the next record that second; for
-    IN_PROCESS_QUEUE_STALL_SKIP after it the records of that connection do
-    not wait: dropped at once while the turn is still held, taken at once
-    when it is free, and the queue waits normally again after that."""
+    (1 s, the real value) costs the next record that second; while the skip
+    lasts the records of that connection do not wait: dropped at once while
+    the turn is still held, and the queue waits normally again after the
+    holder finishes."""
     from stapel_auth.oauth_server import activity
 
     def fresh():
         return _forge(record, path_params={"document_id": str(uuid.uuid4())})
 
     connection_id = record.payload["connection_id"]
-    holder = activity._join(connection_id)
-    holder.lock.acquire()
+    clock, holder = _driven_queue(monkeypatch, connection_id)
     try:
-        first, stalled = _timed(lambda: activity.consume(fresh(), wait=False))
-        outcome, waited = _timed(lambda: activity.consume(fresh(), wait=False))
-        assert first == "busy" and stalled >= 0.8, (first, stalled)
-        assert outcome == "busy" and waited < 0.2, (outcome, waited)
-        began = time.monotonic()
-        assert [activity.consume(fresh(), wait=False) for _ in range(3)] == ["busy"] * 3
-        assert time.monotonic() - began < 0.3
+        began = clock.now
+        assert activity.consume(fresh(), wait=False) == "busy"
+        assert clock.now - began == pytest.approx(STALL)
+        began = clock.now
+        assert [activity.consume(fresh(), wait=False) for _ in range(4)] == ["busy"] * 4
+        assert clock.now == began, "a record waited during the skip"
+        activity._leave(holder)
+        assert activity.consume(fresh(), wait=False) == "stored"
     finally:
-        holder.lock.release()
         activity._part(connection_id, holder)
-    assert activity.consume(fresh(), wait=False) == "stored"
 
 
-def test_the_queue_stall_bound_is_one_second(record):
+def test_the_queue_stall_bound_is_one_second(record, monkeypatch):
     """IN_PROCESS_QUEUE_TIMEOUT as shipped: a record behind a holder that
-    does not finish is dropped after about 1 s, not later."""
+    does not finish is dropped after 1 s of the queue's clock, not later."""
     from stapel_auth.oauth_server import activity
 
     connection_id = record.payload["connection_id"]
-    holder = activity._join(connection_id)
-    holder.lock.acquire()
+    clock, holder = _driven_queue(monkeypatch, connection_id)
     try:
-        outcome, waited = _timed(
-            lambda: activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
-        )
+        began = clock.now
+        assert activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False) == "busy"
+        assert clock.now - began == pytest.approx(STALL)
     finally:
-        holder.lock.release()
         activity._part(connection_id, holder)
-    assert outcome == "busy" and 0.8 <= waited < 2.0, (outcome, waited)
 
 
 def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
@@ -1630,7 +1634,7 @@ def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
     that drains one by one waits its turn past IN_PROCESS_QUEUE_TIMEOUT (a
     loaded host makes each turn slow, not stuck), a holder that does not
     finish within it costs the waiter its record, and IN_PROCESS_QUEUE_LIMIT
-    caps the wait in any case."""
+    caps the wait in any case (the last two on the queue's driven clock)."""
     import threading
     import time
     from datetime import timedelta
@@ -1640,64 +1644,335 @@ def test_a_queue_that_moves_is_waited_for_and_a_stuck_one_is_not(monkeypatch):
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_TIMEOUT", timedelta(milliseconds=150))
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_LIMIT", timedelta(seconds=2))
 
-    def burst(queue, turns, each):
-        started = threading.Event()
-
-        def run():
-            for turn in range(turns):
-                queue.lock.acquire()
-                if turn == 0:
-                    started.set()
-                time.sleep(each)
-                activity._leave(queue)
-
-        worker = threading.Thread(target=run)
-        worker.start()
-        started.wait(5)
-        return worker
-
     moving = activity._join(uuid.uuid4())
-    worker = burst(moving, turns=8, each=0.08)  # 640 ms in all, 80 ms a turn
+    started = threading.Event()
+
+    def burst():
+        for turn in range(8):
+            moving.lock.acquire()
+            if turn == 0:
+                started.set()
+            time.sleep(0.08)  # 640 ms in all, 80 ms a turn
+            activity._leave(moving)
+
+    worker = threading.Thread(target=burst)
+    worker.start()
+    started.wait(5)
     assert activity._wait_turn(moving) is True
     activity._leave(moving)
     worker.join(5)
 
-    stuck = activity._join(uuid.uuid4())
-    worker = burst(stuck, turns=1, each=0.6)
-    began = time.monotonic()
+    clock = DrivenClock()
+    monkeypatch.setattr(activity, "_clock", clock)
+    stuck = activity._Queue()
+    stuck.lock = DrivenLock(clock)
+    stuck.lock.hold()
+    began = clock.now
     assert activity._wait_turn(stuck) is False
-    assert 0.1 < time.monotonic() - began < 0.5
-    worker.join(5)
+    assert clock.now - began == pytest.approx(0.15)
 
     monkeypatch.setattr(activity, "IN_PROCESS_QUEUE_LIMIT", timedelta(milliseconds=300))
-    endless = activity._join(uuid.uuid4())
-    endless.lock.acquire()
-    stop = threading.Event()
+    endless = activity._Queue()
+    endless.lock = DrivenLock(clock)
+    endless.lock.hold()
+    real = endless.lock.acquire
 
-    def turns_finish_ahead():  # the queue moves, the waiter never reaches the front
-        while not stop.wait(0.05):
-            endless.done += 1
+    def turns_finish_ahead(blocking=True, timeout=-1):  # the queue moves, the waiter never reaches the front
+        answer = real(blocking, timeout)
+        endless.done += 1
+        return answer
 
-    worker = threading.Thread(target=turns_finish_ahead)
-    worker.start()
-    answer = []
+    monkeypatch.setattr(endless.lock, "acquire", turns_finish_ahead)
+    began = clock.now
+    assert activity._wait_turn(endless) is False
+    assert clock.now - began == pytest.approx(0.3)
 
-    def waiter():  # on its own thread: without the overall limit it fails, it does not hang the suite
-        began = time.monotonic()
-        answer.append((activity._wait_turn(endless), time.monotonic() - began))
 
-    waiting = threading.Thread(target=waiter, daemon=True)
+# ---------------------------------------------------------------- the queue on a driven clock
+
+
+class DrivenClock:
+    """``activity._clock`` under the test's control: time moves only when a
+    lock wait spends it or the test advances it."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class DrivenLock:
+    """A queue lock on a :class:`DrivenClock`: held until ``free_at`` (None:
+    until released), a timed acquire spends the clock up to its timeout or
+    up to the release, whichever comes first."""
+
+    def __init__(self, clock):
+        self.clock, self.held, self.free_at, self.acquires = clock, False, None, 0
+
+    def hold(self, until=None):
+        self.held, self.free_at = True, until
+
+    def acquire(self, blocking=True, timeout=-1):
+        self.acquires += 1
+        if self.held and self.free_at is not None and self.free_at <= self.clock.now:
+            self.held = False
+        if not self.held:
+            self.held, self.free_at = True, None
+            return True
+        if not blocking:
+            return False
+        if self.free_at is not None and self.free_at <= self.clock.now + timeout:
+            self.clock.now = self.free_at
+            self.free_at = None
+            return True
+        self.clock.now += timeout
+        return False
+
+    def release(self):
+        self.held, self.free_at = False, None
+
+
+@pytest.fixture
+def driven(monkeypatch):
+    """A queue whose lock and clock the test drives; its users are cleared
+    by the test's own ``_part`` calls."""
+    from stapel_auth.oauth_server import activity
+
+    clock = DrivenClock()
+    monkeypatch.setattr(activity, "_clock", clock)
+    queue = activity._Queue()
+    queue.lock = DrivenLock(clock)
+    return clock, queue
+
+
+STALL = 1.0  # IN_PROCESS_QUEUE_TIMEOUT as shipped
+SKIP = 5.0  # IN_PROCESS_QUEUE_STALL_SKIP as shipped
+
+
+def _stall(activity, clock, queue):
+    """A holder takes the turn and gets stuck; the next record waits the
+    stall bound and is dropped, which arms the skip."""
+    queue.lock.hold()
+    began = clock.now
+    assert activity._wait_turn(queue) is False
+    assert clock.now - began == pytest.approx(STALL)
+    return clock.now
+
+
+def test_the_shipped_queue_bounds():
+    from stapel_auth.oauth_server import activity
+
+    assert activity.IN_PROCESS_QUEUE_TIMEOUT == timedelta(seconds=STALL)
+    assert activity.IN_PROCESS_QUEUE_STALL_SKIP == timedelta(seconds=SKIP)
+    assert activity.IN_PROCESS_QUEUE_LIMIT == timedelta(seconds=5)
+
+
+def test_while_the_holder_is_stuck_the_skip_drops_records_without_waiting(driven):
+    from stapel_auth.oauth_server import activity
+
+    clock, queue = driven
+    armed = _stall(activity, clock, queue)
+    assert queue.skip_until == pytest.approx(armed + SKIP)
+    for _ in range(3):
+        before = clock.now
+        assert activity._wait_turn(queue) is False
+        assert clock.now == before, "a record waited while the holder is stuck"
+        clock.now += 0.5
+
+
+def test_records_arriving_after_the_stuck_holder_left_wait_their_turn(driven):
+    """The reviewer's open-loop loss, on a driven clock: the stuck holder
+    finishes, another record of the backlog takes the turn, and a record
+    arriving now waits for it instead of being dropped by the skip."""
+    from stapel_auth.oauth_server import activity
+
+    clock, queue = driven
+    _stall(activity, clock, queue)
+    clock.now += 0.2
+    activity._leave(queue)  # the stuck holder finishes at last
+    queue.lock.hold(until=clock.now + 0.05)  # a backlog record already waiting takes the turn
+    assert activity._wait_turn(queue) is True, "a record after the holder left was dropped"
+    activity._leave(queue)
+
+
+def test_a_turn_taken_through_the_skip_ends_it(driven):
+    """M15: the record that finds the turn free during the skip takes it and
+    ends the skip, so the next record waits for that turn."""
+    from stapel_auth.oauth_server import activity
+
+    clock, queue = driven
+    _stall(activity, clock, queue)
+    queue.lock.release()  # the holder is gone without finishing a turn (its thread died)
+    assert activity._wait_turn(queue) is True
+    assert queue.skip_until == 0.0
+    queue.lock.free_at = clock.now + 0.1  # this turn ends shortly
+    assert activity._wait_turn(queue) is True
+    activity._leave(queue)
+
+
+def test_the_overall_limit_does_not_arm_the_skip(driven, monkeypatch):
+    """M16: a record that reaches IN_PROCESS_QUEUE_LIMIT while the queue
+    moves was not behind a stall: later records keep waiting."""
+    from stapel_auth.oauth_server import activity
+
+    clock, queue = driven
+    queue.lock.hold()
+    real = queue.lock.acquire
+
+    def moving(blocking=True, timeout=-1):
+        answer = real(blocking, timeout)
+        queue.done += 1  # a turn ahead finished during every wait
+        return answer
+
+    monkeypatch.setattr(queue.lock, "acquire", moving)
+    began = clock.now
+    assert activity._wait_turn(queue) is False
+    assert clock.now - began == pytest.approx(activity.IN_PROCESS_QUEUE_LIMIT.total_seconds())
+    assert queue.skip_until == 0.0
+
+
+@pytest.mark.parametrize("after, skipped", [(SKIP - 0.1, True), (SKIP + 0.1, False)])
+def test_the_skip_lasts_its_bound(driven, after, skipped):
+    """M17/M23: inside IN_PROCESS_QUEUE_STALL_SKIP a record does not wait,
+    past it a record waits for the turn again."""
+    from stapel_auth.oauth_server import activity
+
+    clock, queue = driven
+    armed = _stall(activity, clock, queue)
+    clock.now = armed + after
+    queue.lock.free_at = clock.now + 0.1
+    before = clock.now
+    taken = activity._wait_turn(queue)
+    assert taken is (not skipped)
+    assert (clock.now == before) is skipped
+
+
+def test_a_finished_turn_leaves_no_owner(record, counter):
+    """M18: after a turn finishes on this thread, a later record of this
+    thread is not taken for a re-entrant one while the queue lives on."""
+    from stapel_auth.oauth_server import activity
+
+    connection_id = record.payload["connection_id"]
+    keeper = activity._join(connection_id)  # another record still waits on the queue
     try:
-        waiting.start()
-        waiting.join(3)
-        assert answer, "the overall limit did not end the wait"
-        assert answer[0][0] is False
-        assert 0.25 < answer[0][1] < 0.6, answer
+        assert activity._wait_turn(keeper)
+        activity._leave(keeper)
+        assert keeper.owner is None
+        outcome = activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+        assert outcome == "stored", counter()
     finally:
-        stop.set()
-        worker.join(5)
-        waiting.join(5)
-        endless.lock.release()
+        activity._part(connection_id, keeper)
+
+
+def test_a_turn_taken_through_the_skip_is_owned(record, monkeypatch):
+    """M21: a turn taken during the skip is owned by its thread, so a record
+    it causes on that thread is dropped at once (``reentrant``)."""
+    from stapel_auth.oauth_server import activity
+
+    connection_id = record.payload["connection_id"]
+    queue = activity._join(connection_id)
+    try:
+        queue.skip_until = activity._clock() + 60
+        assert activity._wait_turn(queue)
+        assert queue.owner is not None
+        monkeypatch.setattr(activity, "_wait_turn", lambda q: pytest.fail("a re-entrant record waited"))
+        outcome = activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+        assert outcome == "reentrant"
+    finally:
+        activity._leave(queue)
+        activity._part(connection_id, queue)
+
+
+@pytest.mark.parametrize("held", ["atomic", "manual"])
+def test_forgetting_never_runs_in_the_callers_transaction(record, monkeypatch, held):
+    """M20: a deferred or dropped ``manual_transaction`` record forgets
+    nothing: forgetting would write in the caller's transaction."""
+    from django.db import transaction
+
+    from stapel_auth.oauth_server import activity
+
+    ran = []
+    monkeypatch.setattr(activity, "forget_if_due", lambda **kwargs: ran.append(kwargs) or 0)
+    event = _forge(record, path_params={"document_id": str(uuid.uuid4())})
+    if held == "atomic":
+        with transaction.atomic():
+            activity.handle_in_process(event)
+            assert ran == []
+    else:
+        with monkeypatch.context() as patched:
+            patched.setattr(activity, "_caller_transaction", lambda database: "manual")
+            activity.handle_in_process(event)
+        assert ran == []
+    activity.handle_in_process(_forge(record, path_params={"document_id": str(uuid.uuid4())}))
+    assert ran == [{"max_batches": 1}]
+
+
+# ---------------------------------------------------------------- deferred records on the host's commit
+
+
+@pytest.mark.django_db(transaction=True)
+def test_deferred_records_share_one_wait_bound_on_the_host_commit(record, monkeypatch, counter):
+    """The records a host transaction deferred run on its commit, one after
+    the other: together they wait at most IN_PROCESS_LOCK_TIMEOUT. Once the
+    first has spent it, the rest are dropped (``busy``, counted) without
+    asking for the lock."""
+    from django.db import transaction
+
+    from stapel_auth.oauth_server import activity
+
+    clock = DrivenClock()
+    monkeypatch.setattr(activity, "_clock", clock)
+    real = activity._lock_connection
+    locks = []
+
+    def slow_lock(pk, **kwargs):
+        locks.append(kwargs)
+        clock.now += activity.IN_PROCESS_LOCK_TIMEOUT.total_seconds() + 0.05
+        return real(pk, **kwargs)
+
+    monkeypatch.setattr(activity, "_lock_connection", slow_lock)
+    before = len(counter())
+    with transaction.atomic():
+        outcomes = [
+            activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+            for _ in range(3)
+        ]
+    assert outcomes == ["deferred"] * 3
+    assert counter()[before:] == ["stored", "busy", "busy"]
+    assert len(locks) == 1
+    # The next transaction has a bound of its own.
+    with transaction.atomic():
+        activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+    assert counter()[-1] == "stored"
+    assert len(locks) == 2
+
+
+@pytest.mark.django_db(transaction=True)
+def test_autocommit_off_with_an_atomic_block_is_a_manual_transaction(record, caplog, counter):
+    """Autocommit off and the host enters ``atomic()``: Django commits
+    nothing on its exit (``commit_on_exit`` False) and runs no commit hook
+    until autocommit is turned back on, so a deferred record would wait on a
+    hook that may never run. The record is dropped (``manual_transaction``,
+    one WARNING) and nothing is parked on the connection."""
+    from django.db import connection, transaction
+
+    from stapel_auth.oauth_server import activity
+
+    transaction.set_autocommit(False)
+    try:
+        with transaction.atomic():
+            assert connection.commit_on_exit is False
+            parked = len(connection.run_on_commit)
+            outcome = activity.consume(_forge(record, path_params={"document_id": str(uuid.uuid4())}), wait=False)
+            assert outcome == "manual_transaction"
+            assert len(connection.run_on_commit) == parked
+    finally:
+        transaction.rollback()
+        transaction.set_autocommit(True)
+    assert counter()[-1] == "manual_transaction"
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "manual" in r.getMessage()]
+    assert len(warnings) == 1, [r.getMessage() for r in warnings]
 
 
 # ---------------------------------------------------------------- the API honours the retention

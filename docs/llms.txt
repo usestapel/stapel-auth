@@ -224,6 +224,10 @@ Paths are relative to `/auth/api/v1/`.
 - POST /grant/exchange/ — auth_api_v1_grant_exchange_create
 - POST /magic/request/ — auth_api_v1_magic_request_create
 - GET /magic/verify/ — auth_api_v1_magic_verify_retrieve
+### Connected applications
+- GET /connections/activity/ — auth_api_v1_connections_activity_retrieve
+- DELETE /connections/{connection_id}/ — auth_api_v1_connections_destroy
+- GET /connections/ — auth_api_v1_connections_retrieve
 ### Email Auth
 - POST /email/request/ — auth_api_v1_email_request_create
 - POST /email/verify/ — auth_api_v1_email_verify_create
@@ -334,9 +338,6 @@ Paths are relative to `/auth/api/v1/`.
 ### User
 - GET /me/ — auth_api_v1_me_retrieve
 ### auth
-- GET /connections/activity/ — auth_api_v1_connections_activity_retrieve
-- DELETE /connections/{connection_id}/ — auth_api_v1_connections_destroy
-- GET /connections/ — auth_api_v1_connections_retrieve
 - GET /gdpr/schema/ — auth_api_v1_gdpr_schema_retrieve
 - POST /password/register/ — auth_api_v1_password_register_create
 - POST /qr/{key}/reject/ — auth_api_v1_qr_reject_create

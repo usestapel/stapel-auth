@@ -609,13 +609,41 @@ def test_with_manual_transactions_the_record_is_dropped_untouched(server, app, p
     assert len(warnings) == 1, [r.getMessage() for r in warnings]
 
 
+def test_deferred_records_of_one_commit_share_one_lock_wait(server, app, published, monkeypatch):
+    """Eight records deferred by one host transaction, the connection row
+    held by another transaction: on the commit the first waits the lock
+    bound and is dropped, the other seven are dropped without asking for
+    the lock, so the host's commit is held one bound, not eight."""
+    from django.db import transaction
+
+    from stapel_auth.oauth_server import activity
+    from stapel_auth.oauth_server.models import Connection
+
+    person = _person(0)
+    _, event = _one_record(person, app, published)
+    row = Connection.objects.get(user=person)
+    outcomes, waits = [], []
+    real_drop, real_lock = activity._drop, activity._lock_connection
+    monkeypatch.setattr(activity, "_drop", lambda outcome, record=None: outcomes.append(outcome) or real_drop(outcome, record))
+    monkeypatch.setattr(activity, "_lock_connection", lambda pk, **kw: waits.append(kw) or real_lock(pk, **kw))
+    holder, release = _holding(row)
+    try:
+        with transaction.atomic():
+            deferred = [activity.consume(_fresh(event), wait=False) for _ in range(8)]
+    finally:
+        release.set()
+        holder.join(20)
+    assert deferred == ["deferred"] * 8
+    assert outcomes == ["busy"] * 8
+    assert len(waits) == 1, waits
+    assert _session_settings() == ["0", "on"]
+
+
 def test_a_record_caused_by_a_record_on_the_same_thread_is_dropped_at_once(server, app, published, monkeypatch):
     """A host receiver on the activity row makes another delegated read of
     the same connection on the same thread: deferred to the consumer's own
     commit, it finds its thread holding the connection's turn and is
     dropped (``reentrant``) at once instead of waiting for itself."""
-    import time
-
     from django.db.models.signals import post_save
 
     from stapel_auth.oauth_server import activity
@@ -632,13 +660,14 @@ def test_a_record_caused_by_a_record_on_the_same_thread_is_dropped_at_once(serve
         if created and not inner:
             inner.append(activity.consume(_fresh(event), wait=False))
 
+    turns = []
+    real_turn = activity._wait_turn
+    monkeypatch.setattr(activity, "_wait_turn", lambda queue, **kw: turns.append(queue) or real_turn(queue, **kw))
     post_save.connect(receiver, sender=ConnectionActivity, weak=False, dispatch_uid="activity-pg-reentrant")
     try:
-        began = time.monotonic()
         assert activity.consume(_fresh(event), wait=False) == "stored"
-        took = time.monotonic() - began
     finally:
         post_save.disconnect(sender=ConnectionActivity, dispatch_uid="activity-pg-reentrant")
     assert inner == ["deferred"]
     assert outcomes == ["reentrant"]
-    assert took < 0.5, took
+    assert len(turns) == 1, "the re-entrant record waited for a turn"

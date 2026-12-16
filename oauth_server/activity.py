@@ -91,6 +91,7 @@ or deadlock on the trim counter.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import threading
@@ -173,8 +174,9 @@ IN_PROCESS_QUEUE_LIMIT = timedelta(seconds=5)
 #: stuck for a whole second is stuck on something outside these bounds (a
 #: hung statement, a lost database connection, a paused process) that
 #: rarely clears within seconds; this many is the longest any record may
-#: wait anyway (:data:`IN_PROCESS_QUEUE_LIMIT`), and a holder that finishes
-#: ends the skip at the next record.
+#: wait anyway (:data:`IN_PROCESS_QUEUE_LIMIT`). Any finished turn (the
+#: stuck holder's included) ends the skip: records arriving after it wait
+#: their turn again.
 IN_PROCESS_QUEUE_STALL_SKIP = timedelta(seconds=5)
 
 _ROUTE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -335,7 +337,7 @@ def _lock_unavailable(exc: DatabaseError) -> bool:
     return getattr(cause, "sqlstate", None) == "55P03" or getattr(cause, "pgcode", None) == "55P03"
 
 
-def consume(event, now=None, *, wait: bool = True) -> str:
+def consume(event, now=None, *, wait: bool = True, budget: "_Budget | None" = None) -> str:
     """Count one access record, or drop it. Returns the outcome label
     (``stored``, ``duplicate`` or the reason it was dropped). A malformed or
     foreign record never raises: any error that is not the database's while
@@ -347,7 +349,8 @@ def consume(event, now=None, *, wait: bool = True) -> str:
     past it the record is dropped (``busy``); and nothing is written inside
     a transaction of the caller: inside one, the record is consumed after
     its commit (``deferred``), and with autocommit off and no atomic block
-    it is dropped (``manual_transaction``)."""
+    it is dropped (``manual_transaction``). *budget* is the wait the
+    records deferred by one host transaction share on its commit."""
     if activity_topic() is None:
         return _drop("not_served")
     try:
@@ -368,7 +371,11 @@ def consume(event, now=None, *, wait: bool = True) -> str:
     if not wait:
         held = _caller_transaction(database)
         if held == "atomic":
-            transaction.on_commit(lambda: handle_in_process(event), using=connections._db(), robust=True)
+            transaction.on_commit(
+                functools.partial(handle_in_process, event, budget=_pending_budget(database)),
+                using=connections._db(),
+                robust=True,
+            )
             return DEFERRED
         if held == "manual":
             _warn_manual()
@@ -381,16 +388,20 @@ def consume(event, now=None, *, wait: bool = True) -> str:
         # record without one (an unknown connection, a forged token) never
         # creates a queue, and the locked part stays short.
         mint = DelegatedMint.objects.filter(connection_id=record.connection_id, jti=record.jti).first()
+        deadline = budget.start() if budget is not None else None
+        if deadline is not None and _clock() >= deadline:
+            _warn_busy(record, "lock")
+            return _drop(BUSY, record)
         if not wait and mint is not None:
             queued = _join(record.connection_id)
             if queued.owner == threading.get_ident():
                 return _drop(REENTRANT, record)
-            if not _wait_turn(queued):
+            if not _wait_turn(queued, deadline=deadline):
                 _warn_busy(record, "queue")
                 return _drop(BUSY, record)
             turn = True
         with transaction.atomic(using=connections._db()):
-            outcome = _consume_locked(record, now, mint, wait=wait, outermost=outermost)
+            outcome = _consume_locked(record, now, mint, wait=wait, outermost=outermost, deadline=deadline)
     except DataError:
         log.debug("oauth_server activity: the database refused a value of a record", exc_info=True)
         return _drop(MALFORMED, record)
@@ -418,14 +429,43 @@ def consume(event, now=None, *, wait: bool = True) -> str:
 
 def _caller_transaction(database) -> str | None:
     """``"atomic"`` while the caller holds an atomic block on *database*,
-    ``"manual"`` with autocommit off and no atomic block, else ``None``. A
-    test case's own wrapping block is not the caller's (as Django's
-    ``durable`` check reads it)."""
+    ``"manual"`` with autocommit off (no atomic block, or one entered with
+    autocommit already off: Django then commits nothing on its exit,
+    ``commit_on_exit`` False, and runs no commit hook until autocommit is
+    turned back on), else ``None``. A test case's own wrapping block is not
+    the caller's (as Django's ``durable`` check reads it)."""
     if any(not getattr(block, "_from_testcase", False) for block in database.atomic_blocks):
-        return "atomic"
+        return "atomic" if database.commit_on_exit else "manual"
     if not database.in_atomic_block and not database.get_autocommit():
         return "manual"
     return None
+
+
+class _Budget:
+    """The wait the records deferred by one host transaction share on its
+    commit: :data:`IN_PROCESS_LOCK_TIMEOUT` in all, counted from the first of
+    them, so the host's commit is held that long at most however many it
+    deferred."""
+
+    __slots__ = ("deadline",)
+
+    def __init__(self):
+        self.deadline = None
+
+    def start(self) -> float:
+        if self.deadline is None:
+            self.deadline = _clock() + IN_PROCESS_LOCK_TIMEOUT.total_seconds()
+        return self.deadline
+
+
+def _pending_budget(database) -> _Budget:
+    """The budget of the records already deferred in the caller's open
+    transaction (its commit hooks, ``run_on_commit``), or a new one."""
+    for _sids, hook, _robust in database.run_on_commit:
+        budget = getattr(hook, "keywords", {}).get("budget") if getattr(hook, "func", None) is handle_in_process else None
+        if isinstance(budget, _Budget):
+            return budget
+    return _Budget()
 
 
 def _warn_manual() -> None:
@@ -439,7 +479,7 @@ def _warn_manual() -> None:
         )
 
 
-def _lock_connection(pk, *, wait: bool, outermost: bool):
+def _lock_connection(pk, *, wait: bool, outermost: bool, deadline: float | None = None):
     """The connection row, locked. Without *wait*, on PostgreSQL, in the
     consumer's own transaction (*outermost*: autocommit on and no atomic
     block when it began), the lock is waited for at most
@@ -451,13 +491,18 @@ def _lock_connection(pk, *, wait: bool, outermost: bool):
     never an audit trail), never corrupt it. Both settings end with that
     transaction. Anywhere else (the broker consumer, other databases, a test
     case's wrapping transaction) the lock is waited for as the backend
-    waits, and no setting is touched."""
+    waits, and no setting is touched. A *deadline* (a deferred record's
+    share of its host transaction's bound) shortens the wait to what is left
+    of it."""
     from django.db import connections as databases
 
     database = databases[connections._db()]
     if wait or not outermost or database.vendor != "postgresql":
         return connections.lock(pk)
-    bound = f"{int(IN_PROCESS_LOCK_TIMEOUT.total_seconds() * 1000)}ms"
+    seconds = IN_PROCESS_LOCK_TIMEOUT.total_seconds()
+    if deadline is not None:
+        seconds = min(seconds, deadline - _clock())
+    bound = f"{max(1, int(seconds * 1000))}ms"
     with database.cursor() as cursor:
         cursor.execute(
             "SELECT set_config('lock_timeout', %s, true), set_config('synchronous_commit', 'off', true)", [bound]
@@ -511,13 +556,18 @@ def _part(connection_id, queue: _Queue) -> None:
             del _queues[connection_id]
 
 
-def _wait_turn(queue: _Queue) -> bool:
+#: The queue's clock (tests drive it).
+_clock = time.monotonic
+
+
+def _wait_turn(queue: _Queue, *, deadline: float | None = None) -> bool:
     """Take *queue*'s lock. False when no turn finished for
-    :data:`IN_PROCESS_QUEUE_TIMEOUT` (a stall: for
-    :data:`IN_PROCESS_QUEUE_STALL_SKIP` after it the lock is only tried,
-    never waited for), or after :data:`IN_PROCESS_QUEUE_LIMIT` in all."""
+    :data:`IN_PROCESS_QUEUE_TIMEOUT` (a stall: until the next finished turn,
+    for at most :data:`IN_PROCESS_QUEUE_STALL_SKIP`, the lock is only tried,
+    never waited for), or after :data:`IN_PROCESS_QUEUE_LIMIT` in all, or at
+    *deadline*."""
     stall = IN_PROCESS_QUEUE_TIMEOUT.total_seconds()
-    began = time.monotonic()
+    began = _clock()
     if queue.skip_until > began:
         if not queue.lock.acquire(blocking=False):
             return False
@@ -525,9 +575,11 @@ def _wait_turn(queue: _Queue) -> bool:
         queue.owner = threading.get_ident()
         return True
     limit = began + IN_PROCESS_QUEUE_LIMIT.total_seconds()
+    if deadline is not None:
+        limit = min(limit, deadline)
     seen, moved = queue.done, began
     while True:
-        now = time.monotonic()
+        now = _clock()
         left = min(moved + stall, limit) - now
         if left <= 0:
             if moved + stall <= limit:
@@ -537,12 +589,13 @@ def _wait_turn(queue: _Queue) -> bool:
             queue.owner = threading.get_ident()
             return True
         if queue.done != seen:
-            seen, moved = queue.done, time.monotonic()
+            seen, moved = queue.done, _clock()
 
 
 def _leave(queue: _Queue) -> None:
     queue.owner = None
     queue.done += 1
+    queue.skip_until = 0.0
     queue.lock.release()
 
 
@@ -569,8 +622,10 @@ def _warn_busy(record: AccessRecord, reason: str) -> None:
         )
 
 
-def _consume_locked(record: AccessRecord, now, mint, *, wait: bool = True, outermost: bool = False) -> str:
-    connection = _lock_connection(record.connection_id, wait=wait, outermost=outermost)
+def _consume_locked(
+    record: AccessRecord, now, mint, *, wait: bool = True, outermost: bool = False, deadline: float | None = None
+) -> str:
+    connection = _lock_connection(record.connection_id, wait=wait, outermost=outermost, deadline=deadline)
     if connection is None:
         return "unknown_connection"
     if str(connection.user_id) != record.user_id:
@@ -710,7 +765,7 @@ def _trim(connection) -> None:
     )
 
 
-def handle_in_process(event) -> None:
+def handle_in_process(event, *, budget: _Budget | None = None) -> None:
     """The in-process subscriber: never lets a failure reach the publisher
     (the resource service's response), waits for a connection lock at most
     :data:`IN_PROCESS_LOCK_TIMEOUT` (then drops the record, ``busy``),
@@ -718,7 +773,7 @@ def handle_in_process(event) -> None:
     commit, or ``manual_transaction``), and forgets at most one batch when
     forgetting is due."""
     try:
-        if consume(event, wait=False) not in (DEFERRED, MANUAL_TRANSACTION):
+        if consume(event, wait=False, budget=budget) not in (DEFERRED, MANUAL_TRANSACTION):
             forget_if_due(max_batches=1)
     except Exception:
         _count("failed")

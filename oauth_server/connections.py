@@ -559,7 +559,7 @@ def blacklist_mints(minted, now=None) -> list:
     so does :data:`STORE_BUDGET` of wall-clock time: every id not yet
     written is returned, so a store that is down costs one failed write per
     call, and a slow one at most about the budget. Never raises."""
-    return _blacklist(minted, now, time.monotonic() + STORE_BUDGET.total_seconds())[0]
+    return _blacklist(minted, now, _clock() + STORE_BUDGET.total_seconds())[0]
 
 
 def _blacklist(minted, now, deadline: float) -> tuple[list, bool]:
@@ -577,7 +577,7 @@ def _blacklist(minted, now, deadline: float) -> tuple[list, bool]:
         log.debug("oauth_server: the revocation store is unavailable", exc_info=True)
         return live_ones, bool(live_ones)
     for index, (jti, expires_at) in enumerate(live_ones):
-        if index and time.monotonic() >= deadline:
+        if index and _clock() >= deadline:
             return live_ones[index:], False
         try:
             written = blacklist.blacklist_token(jti, expires_at - now + timedelta(seconds=1))
@@ -621,7 +621,7 @@ def flush_pending(connection_pk, jtis) -> int:
         now = timezone.now()
         rows = list(PendingRevocation.objects.filter(jti__in=list(jtis)).order_by("-expires_at", "pk").values_list(
             "pk", "jti", "expires_at"))
-        refused, _ = _write_pending(rows, now, time.monotonic() + STORE_BUDGET.total_seconds())
+        refused, _ = _write_pending(rows, now, _clock() + STORE_BUDGET.total_seconds())
     except Exception:
         log.exception("oauth_server: the pending revocations of connection %s could not be written", connection_pk)
         return len(jtis)
@@ -679,12 +679,12 @@ def _retry_pending(now, *, user_id, budget: timedelta) -> tuple[int, bool]:
     from .models import PendingRevocation
 
     now = now or timezone.now()
-    deadline = time.monotonic() + budget.total_seconds()
+    deadline = _clock() + budget.total_seconds()
     while True:
         moot = list(PendingRevocation.objects.filter(expires_at__lte=now).values_list("pk", flat=True)[:SWEEP_LIMIT])
         if moot:
             PendingRevocation.objects.filter(pk__in=moot).delete()
-        if len(moot) < SWEEP_LIMIT or time.monotonic() >= deadline:
+        if len(moot) < SWEEP_LIMIT or _clock() >= deadline:
             break
     queryset = PendingRevocation.objects.filter(expires_at__gt=now)
     if user_id is not None:
@@ -694,7 +694,7 @@ def _retry_pending(now, *, user_id, budget: timedelta) -> tuple[int, bool]:
         if not rows:
             return 0, False
         left, failed = _write_pending(rows, now, deadline)
-        if failed or left or time.monotonic() >= deadline:
+        if failed or left or _clock() >= deadline:
             return queryset.count(), failed
 
 
@@ -744,6 +744,8 @@ LOCAL_MARKS_PRUNE_AT = 1024
 
 
 def _clock() -> float:
+    """The monotonic clock of the store budgets and the local marks (tests
+    drive it)."""
     return time.monotonic()
 
 
