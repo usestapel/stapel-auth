@@ -138,12 +138,12 @@ Changed
 17. **An expired access is not "signed out"** on the four routes above. Without
     `for_current_account`, a caller whose access has expired and whose refresh
     cookie is of a live session gets 401 `error.401.unauthorized`: refresh and
-    retry, then the call is that of the signed-in account. So does a caller whose
+    retry; the retry is the call of a signed-in account and follows (22), or of
+    the guest it belongs to. So does a caller whose
     `Authorization: Bearer` does not authenticate, whatever the flag says; send no
     header to sign in. A dead refresh cookie changes nothing. These 401 send and
-    use no code. A sign-in screen shown over a live session has to send
-    `for_current_account: false`, or sign out first, to open another account by
-    code.
+    use no code. With `for_current_account: false` a browser in that state is
+    signed out, and a sign-in screen can open another account by code.
 18. **A sign-in link reads the refresh cookie too.** Followed in a browser whose
     access has expired and whose session is live, the account's own link goes
     to its target and changes nothing on the account; another account's link
@@ -574,7 +574,7 @@ What an existing deployment will see. "Audit" is the count of
 | 14 | Provisioning with an address in use | The issued account has no e-mail; look for the INFO line. Some refused first SSO logins now succeed | none |
 | 15 | Names and contacts in use | 409 instead of 500; generated usernames | none |
 | 16 | No mock code for a contact of a staff account | On a stage with mock codes, such a contact needs a real one | none |
-| 17 | An expired access is not "signed out" when a contact is proved | A client that sends no `for_current_account` and refreshes on 401 confirms for its own account; one that does not refresh shows an error until it signs out. A bearer that does not authenticate is a 401. With no credential, a live access or a dead cookie nothing changes | none |
+| 17 | An expired access is not "signed out" when a contact is proved | A client that sends no `for_current_account` and refreshes on 401 goes on as its guest, or gets the 409 of row 22 as an account; one that does not refresh shows an error until it signs out. A bearer that does not authenticate is a 401. With no credential, a live access or a dead cookie nothing changes | none |
 | 18 | A sign-in link in a browser with an expired access | It goes on as the signed-in account, or reports a conflict | none |
 | 19-21 | Two password changes at once; a merge of a guest that is gone; `login_denied` | A second identical request gets 401; more `login_denied` rows | none |
 | 22 | A sign-in form over a live session | 409 `error.409.already_signed_in`; a profile screen that does not send `for_current_account: true` cannot add a contact | none |
