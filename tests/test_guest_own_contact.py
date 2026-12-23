@@ -13,11 +13,20 @@ from django.core.cache import cache
 from django.core.management import call_command
 from django.test import override_settings
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.test import APIClient
 from stapel_core.django.outbox.models import OutboxEvent
 
 from stapel_auth import accounts
-from stapel_auth.models import MergeSource, Organization, SignupAttribution, UserMerge, UserSession
+from stapel_auth.models import (
+    AuthenticatorChangeRequest,
+    MergeSource,
+    Organization,
+    OrgMembership,
+    SignupAttribution,
+    UserMerge,
+    UserSession,
+)
 from stapel_auth.otp.services import merge_anonymous_into
 
 User = get_user_model()
@@ -278,6 +287,22 @@ def test_the_audit_counts_who_is_handed_over_and_which_guests_hold_a_contact():
 
     erased = User.objects.get(pk=_row("erased", email="g@example.com", is_anonymous=True))
     anonymize_identity(erased)
+    erased_proved = User.objects.get(
+        pk=_row("erased-2", email="h@example.com", is_email_verified=True, is_anonymous=True)
+    )
+    anonymize_identity(erased_proved)
+    org = Organization.objects.create(name="Org", slug="org", domain="example.com")
+    for row in (erased, erased_proved):
+        OrgMembership.objects.create(user=row, org=org)
+        AuthenticatorChangeRequest.objects.create(
+            user=row, change_type="email", old_value="x", new_value=f"y{row.pk}@example.com",
+            scheduled_at=timezone.now(),
+        )
+    closed = _row("closed", email="i@example.com", is_active=False)
+    closed_proved = _row("closed-2", phone="+13125550114", is_phone_verified=True, is_active=False)
+    closed_guest = _row(
+        "closed-3", email="j@example.com", is_email_verified=True, is_anonymous=True, is_active=False
+    )
     kept = User.objects.get(pk=bare)
     UserMerge.objects.create(merged_id=kept.pk, survivor_id=kept.pk, source=MergeSource.EMAIL_OTP)
     UserMerge.objects.create(merged_id=guest, survivor_id=kept.pk)
@@ -289,18 +314,29 @@ def test_the_audit_counts_who_is_handed_over_and_which_guests_hold_a_contact():
     def ids(name):
         return {row["user_id"] for row in report[name]["accounts"]}
 
-    assert ids("would_be_handed_over_email") == {bare, with_password, guest, inactive}
-    assert ids("would_be_handed_over_email_no_other_way_in") == {bare, guest, inactive}
+    assert ids("would_be_handed_over_email") == {bare, with_password, guest}
+    assert ids("would_be_handed_over_email_no_other_way_in") == {bare, guest}
     assert ids("would_be_handed_over_email_password_only") == {with_password}
     assert ids("would_be_handed_over_phone") == {by_phone}
     guests = {row["user_id"]: row["contacts"] for row in report["guests_holding_contact"]["accounts"]}
     unverified = {"email": "unverified"}
-    assert guests == {guest: unverified, inactive: unverified, proved_guest: {"phone": "verified"}}
-    assert ids("guests_holding_contact_inactive") == {inactive}
-    assert ids("would_be_handed_over_email_inactive") == {inactive}
-    assert ids("would_lose_email_inactive") == {inactive_staff}
-    assert ids("would_be_handed_over_phone_inactive") == set()
-    assert ids("erased_accounts") == {str(erased.pk)}
+    assert guests == {
+        guest: unverified, inactive: unverified, proved_guest: {"phone": "verified"},
+        closed_guest: {"email": "verified"},
+    }
+    assert ids("guests_holding_contact_inactive") == {inactive, closed_guest}
+    # Released and left; refused until an operator acts.
+    assert ids("would_lose_email_inactive") == {inactive}
+    assert inactive in ids("would_lose_email")
+    assert ids("would_lose_phone_inactive") == set()
+    assert ids("refused_email_inactive") == {inactive_staff, closed, closed_guest}
+    assert ids("refused_phone_inactive") == {closed_proved}
+    assert not {inactive_staff, closed} & ids("would_lose_email")
+    gone = {str(erased.pk), str(erased_proved.pk)}
+    assert ids("erased_accounts") == gone
+    assert [name for name in report if name != "erased_accounts" and any(
+        str(pk) in json.dumps(report[name]) for pk in gone
+    )] == []
     [merge] = report["self_merged_ledger_rows"]["merges"]
     assert (merge["user_id"], merge["source"]) == (bare, MergeSource.EMAIL_OTP)
     assert "@" not in out.getvalue() and "+1312" not in out.getvalue()

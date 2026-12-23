@@ -34,6 +34,7 @@ from stapel_auth.sessions.services import (
 from stapel_auth.sessions.guard import (
     SessionIssuanceDenied,
     SessionPath,
+    account_disabled_error,
     denial_redirect_url,
 )
 from stapel_auth.sessions.views import _issue_session_tokens
@@ -362,6 +363,17 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 if not QRAuthService.redeemable(owner.id, data.get("owner_session_id")):
                     QRAuthService.delete(key)
                     return StapelErrorResponse(404, ERR_404_QR_NOT_FOUND)
+                disabled = account_disabled_error(owner)
+                if disabled is not None:
+                    from stapel_auth.hosts import frontend_url_for
+
+                    return HttpResponseRedirect(
+                        denial_redirect_url(
+                            disabled,
+                            frontend_url=frontend_url_for(request),
+                            next_url=redirect_url,
+                        )
+                    )
                 # Issue tokens for the owner and log in the scanner
                 QRAuthService.fulfill_session_share(key, scanner_user_id=owner.id)
                 # Browser navigation (a phone camera followed this URL): a

@@ -481,6 +481,7 @@ class PasswordService:
         """Verify OTP and reset password. Returns User. Raises StapelServiceError."""
         from stapel_auth.accounts import users_by_email, users_by_phone
         from stapel_auth.errors import ERR_404_USER_FOR_RESET
+        from stapel_auth.sessions.guard import account_disabled_error
 
         if email:
             result = EmailVerificationService().verify_code(email, code)
@@ -494,6 +495,9 @@ class PasswordService:
             user = users_by_phone(phone).filter(is_phone_verified=True).first()
             if user is None:
                 raise StapelServiceError(404, ERR_404_USER_FOR_RESET)
+        denied = account_disabled_error(user)
+        if denied is not None:
+            raise denied
         user.set_password(new_password)
         user.save(update_fields=["password"])
         cls._revoke_all_sessions(user)

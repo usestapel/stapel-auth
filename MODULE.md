@@ -302,8 +302,10 @@ The code protects whoever holds the new value; the delay and the notices protect
 | `would_be_handed_over_phone` | 5 | accounts nobody can sign in to, which pass to whoever proves the phone |
 | `would_be_handed_over_email` | 6 | accounts that pass to whoever proves the e-mail: `..._no_other_way_in` plus `..._password_only` |
 | `guests_holding_contact` | 6 | guest rows with a contact; `--json` says verified or not |
-| `would_lose_*_inactive`, `would_be_handed_over_*_inactive`, `guests_holding_contact_inactive` | 5, 6 | the inactive accounts in those counts: a proof does not sign in to them |
-| `erased_accounts` | 6 | rows an erasure left (`...@deleted.invalid`, inactive): in no other count, nothing to do |
+| `would_lose_phone_inactive`, `would_lose_email_inactive` | 5, 6 | inactive guest rows with an unverified contact, also in the count without the suffix: released and left |
+| `refused_phone_inactive`, `refused_email_inactive` | 5, 6 | every other inactive account with the contact, proved or not: its proof is refused until an operator acts |
+| `guests_holding_contact_inactive` | 6 | the inactive ones among `guests_holding_contact` |
+| `erased_accounts` | 6 | rows an erasure left (`...@deleted.invalid`, inactive), whatever their verified flag: in no other count, nothing to do |
 | `self_merged_ledger_rows` | 6 | `UserMerge` rows with one id on both sides: accounts removed by earlier releases |
 | `privileged_with_unverified_contact` | 7 | administrators to verify before they sign in by code |
 | `memberships_without_sso_subject` | 8 | members never seen by SSO, with an unverified e-mail |
@@ -730,6 +732,16 @@ To close sign-up on a deployment: set the four/five `AUTH_*_REGISTRATION` axes t
   | A password is the only way in | the row loses the phone and keeps the rest; the prover gets an account of their own | handed over clean: `accounts.claim_by_proof` ends or removes everything `HANDOVER` marks `revoke` |
   | SSO is the only way in | the row loses the phone and keeps the rest; the prover gets an account of their own | inside the organisation's domain: signs in to it, nothing removed. Outside it, or when the organisation has no domain: the row loses the e-mail and still opens through SSO; the prover gets an account of their own |
   | Any other way in | the row loses the phone and keeps the rest; the prover gets an account of their own | the row loses the e-mail and keeps the rest; the prover gets an account of their own |
+
+  The table is about active rows. **A proof never signs in to an inactive row, changes it or brings it back** (`accounts.holder_for_proof`):
+
+  | The inactive row | What its proof does |
+  |---|---|
+  | A guest, contact unverified (`accounts.yields_to_proof`) | the row loses the contact (`user.contact_released`, audit `contact_released`, as every release) and stays inactive; the prover signs in to an active row with the contact or gets an account of their own. A guest session proving it is promoted on its own row |
+  | Registered with the contact unverified, or any row that proved it | 401 `error.401.account_disabled` (OAuth callback and SSO: a redirect with `error=account_disabled`; login grant: `error.400.grant_invalid`; magic link: `invalid_link`; a signed-in account adding it: 409) before anything is written. The code is spent |
+  | What an erasure left (`accounts.is_erased`) | nothing: the row is passed over and never changed |
+
+  `is_active` carries no reason, so whether a refused account may come back is the operator's decision, in the Django admin (the user page of `stapel_core.django.users`): tick `is_active`, or clear the contact and its verified flag so that the person can register. There is no action or command for it. A code that is asked for releases nothing; only an accepted one does.
 
   A guest row that passes to the prover, or that its own guest session confirms, becomes a registered account on the same id and emits `user.signed_up`. `merge_anonymous_into` refuses to merge an account into itself.
 

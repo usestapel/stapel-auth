@@ -437,7 +437,12 @@ def accepts_proof(user, kind: str, *, vouched_by=None) -> bool:
     :func:`release_contact` takes the contact off it instead. *vouched_by* is
     the organisation whose SSO sign-in is the proof: an account it made a member
     before the first sign-in is still that member's.
+
+    Never for an inactive row: a proof does not reactivate it
+    (:func:`holder_for_proof` says what happens instead).
     """
+    if not user.is_active:
+        return False
     if getattr(user, VERIFIED_FLAGS[kind], False):
         return True
     ways = _ways_in(user, kind)
@@ -446,33 +451,88 @@ def accepts_proof(user, kind: str, *, vouched_by=None) -> bool:
     return _may_change_hands(user, vouched_by)
 
 
-def account_for_proof(kind: str, value: str, queryset=None):
-    """The account a proof of this contact signs in to, or ``None``.
+def yields_to_proof(user, kind: str) -> bool:
+    """An inactive guest row whose *kind* contact nobody proved: it neither
+    signs in nor keeps the contact from the person who proves it."""
+    return (
+        not user.is_active
+        and bool(getattr(user, "is_anonymous", False))
+        and not getattr(user, VERIFIED_FLAGS[kind], False)
+        and not is_erased(user)
+    )
 
-    ``None`` with rows still carrying the contact means none of them proved
-    it: the caller goes on as for an unknown contact and, once it creates or
-    promotes an account, calls :func:`release_contact`.
+
+def is_erased(user) -> bool:
+    """What an erasure left of an account. Its generated address is nobody's:
+    no proof reaches the row and nothing is taken off it, whatever its flags."""
+    from stapel_core.gdpr.identity import is_tombstoned
+
+    return not user.is_active and is_tombstoned(user)
+
+
+def holder_for_proof(kind: str, value: str):
+    """The row a proof of this contact reaches, or ``None``. Writes nothing.
+
+    The first, in lookup order, that signs in (:func:`accepts_proof`) or that
+    is inactive and refuses: a registered row, or one that proved the contact.
+    Whether it may come back is an operator's decision. Rows that
+    :func:`yields_to_proof`, and erased ones, are passed over.
     """
     if not value:
         return None
-    for user in users_by_contact(kind, value, queryset):
-        if accepts_proof(user, kind):
+    for user in users_by_contact(kind, value):
+        if user.is_active:
+            if accepts_proof(user, kind):
+                return user
+        elif not (yields_to_proof(user, kind) or is_erased(user)):
             return user
     return None
+
+
+def account_for_proof(kind: str, value: str):
+    """The account a contact just proved signs in to, or ``None``.
+
+    Raises the ``account_disabled`` denial, with nothing written, when
+    :func:`holder_for_proof` is an inactive row. ``None`` with rows still
+    carrying the contact means none of them proved it: the caller goes on as
+    for an unknown contact and, once it creates or promotes an account, calls
+    :func:`release_contact`. Beside the account returned here an inactive
+    guest row loses the contact now.
+    """
+    user = holder_for_proof(kind, value)
+    if user is not None:
+        _refuse_inactive(user)
+        release_contact(kind, value, keep=user, only=yields_to_proof)
+    return user
+
+
+def _refuse_inactive(user) -> None:
+    from stapel_auth.sessions.guard import account_disabled_error
+
+    denied = account_disabled_error(user)
+    if denied is not None:
+        raise denied
+
+
+def _keeps_against_proof(user, kind: str) -> bool:
+    """Whether *user* keeps its *kind* contact when somebody else proves it."""
+    if is_erased(user) or getattr(user, VERIFIED_FLAGS[kind], False):
+        return True
+    if not user.is_active:
+        return not yields_to_proof(user, kind)
+    return _held_for_its_owner(user, kind)
 
 
 def contact_taken(kind: str, value: str, *, exclude=None) -> bool:
     """Whether another account holds this contact against somebody who proves it.
 
-    An unproven registration does not: :func:`release_contact` removes it.
+    An unproven registration does not: :func:`release_contact` removes it. An
+    inactive account does, unless it :func:`yields_to_proof`.
     """
     holders = users_by_contact(kind, value)
     if exclude is not None:
         holders = holders.exclude(pk=exclude.pk)
-    return any(
-        getattr(user, VERIFIED_FLAGS[kind], False) or _held_for_its_owner(user, kind)
-        for user in holders
-    )
+    return any(_keeps_against_proof(user, kind) for user in holders if not is_erased(user))
 
 
 def contact_reserved(kind: str, value: str, *, exclude=None) -> bool:
@@ -498,7 +558,7 @@ def contact_reserved(kind: str, value: str, *, exclude=None) -> bool:
     return rows.exists()
 
 
-def release_contact(kind: str, value: str, *, keep=None) -> int:
+def release_contact(kind: str, value: str, *, keep=None, only=None) -> int:
     """Take a just-proven contact off every row that only claimed it.
 
     Those accounts keep everything else: data, credentials, sessions. When the
@@ -509,7 +569,8 @@ def release_contact(kind: str, value: str, *, keep=None) -> int:
     ``user.contact_released`` in the same transaction, and the account is told
     at its other contact. Returns how many rows were changed;
     *keep*, the prover's row, remembers it for its sign-in answer
-    (:func:`mark_released`).
+    (:func:`mark_released`). *only*, a predicate of ``(user, kind)``, narrows
+    the rows.
     """
     from django.contrib.auth import get_user_model
     from django.db import router, transaction
@@ -525,7 +586,7 @@ def release_contact(kind: str, value: str, *, keep=None) -> int:
     for user in users_by_contact(kind, value):
         if keep is not None and user.pk == keep.pk:
             continue
-        if getattr(user, VERIFIED_FLAGS[kind], False) or _held_for_its_owner(user, kind):
+        if _keeps_against_proof(user, kind) or (only is not None and not only(user, kind)):
             continue
         held = getattr(user, kind)
         setattr(user, kind, None)
@@ -672,10 +733,14 @@ def claim_by_proof(
     ``user.signed_up`` (once per row, ``UserSignup``). It signs in to a row
     that exists, so no ``AUTH_*_REGISTRATION`` axis is asked. *request* and
     *signup_context* go into that event.
+
+    An inactive row raises the ``account_disabled`` denial, with nothing
+    written.
     """
     from django.contrib.auth import get_user_model
     from django.db import router, transaction
 
+    _refuse_inactive(user)
     proved = getattr(user, verified_flag, False)
     guest = bool(getattr(user, "is_anonymous", False))
     if proved and not guest:
@@ -784,6 +849,8 @@ __all__ = [
     "create_account",
     "domain_vouches",
     "find_user_by_email",
+    "holder_for_proof",
+    "is_erased",
     "mark_released",
     "only_mailbox",
     "release_contact",
@@ -791,5 +858,6 @@ __all__ = [
     "users_by_contact",
     "users_by_email",
     "users_by_phone",
+    "yields_to_proof",
     "was_released_elsewhere",
 ]

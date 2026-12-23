@@ -1,0 +1,497 @@
+"""A proof of a contact an inactive account holds.
+
+An inactive account is not signed in to, changed or brought back by a proof.
+A guest row that never proved the contact gives it up to the person who does;
+every other inactive account keeps it, and the proof is refused before
+anything is written. ``DOORS`` takes both rules through every route that
+accepts a proof or hands out a session for one.
+"""
+import json
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from django.apps import apps
+from django.contrib import admin
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import override_settings
+from django.urls import reverse
+from rest_framework.test import APIClient
+from stapel_core.django.outbox.models import OutboxEvent
+from stapel_core.gdpr.identity import anonymize_identity
+
+from stapel_auth import accounts
+from stapel_auth.models import (
+    AuthAuditLog,
+    Organization,
+    ReleasedLogin,
+    SSOConfig,
+    UserMerge,
+    UserSignup,
+)
+from stapel_auth.otp.services import merge_anonymous_into
+
+User = get_user_model()
+
+EMAIL, PHONE = "test-oauth@example.com", "+13125550100"  # what the test OAuth provider answers
+CONTACT = {"email": EMAIL, "phone": PHONE}
+CODE, PASSWORD = "0000", "Owner-pass-123!"
+AUTH = {
+    "AUTH_ANONYMOUS": True,
+    "AUTH_ANONYMOUS_REGISTRATION": True,
+    "AUTH_PHONE_LOGIN": True,
+    "AUTH_PHONE_REGISTRATION": True,
+    "AUTH_EMAIL_LOGIN": True,
+    "AUTH_EMAIL_REGISTRATION": True,
+    "AUTH_PASSWORD_LOGIN": True,
+    "AUTH_PASSWORD_REGISTRATION": True,
+    "AUTH_PASSWORD_RESET": True,
+    "AUTH_OAUTH_LOGIN": True,
+    "AUTH_OAUTH_REGISTRATION": True,
+    "AUTH_SSO_LOGIN": True,
+    "AUTH_SSO_REGISTRATION": True,
+    "AUTH_MAGIC_LINK": True,
+    "AUTH_LOGIN_GRANT": True,
+    "AUTH_QR_LOGIN": True,
+    "USE_MOCK_SMS_OTP": True,
+    "USE_MOCK_EMAIL_OTP": True,
+    "MOCK_OTP_CODE": CODE,
+    "OTP_RESEND_COOLDOWN": 0,
+    "OTP_RATE_LIMIT_PER_HOUR": 0,
+    "OAUTH_PROVIDERS": {"test": {"client_id": "c", "client_secret": "s"}},
+}
+KINDS = pytest.mark.parametrize("kind", ["email", "phone"])
+CALLERS = pytest.mark.parametrize("caller", ["signed out", "guest"])
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(autouse=True)
+def _config():
+    from stapel_auth.oauth_providers import PROVIDER_REGISTRY, TestProvider
+
+    cache.clear()
+    PROVIDER_REGISTRY.setdefault("test", TestProvider())
+    with override_settings(URL_PREFIX="", FRONTEND_URL="https://app.example", DEBUG=True, STAPEL_AUTH=AUTH):
+        yield
+    cache.clear()
+
+
+def _row(name="inactive", active=False, password=None, **fields):
+    user = User(username=name, **fields)
+    user.set_password(password)
+    user.save()
+    if not active:
+        User.objects.filter(pk=user.pk).update(is_active=False)
+        user.refresh_from_db()
+    return user
+
+
+def _caller(caller):
+    client = APIClient()
+    if caller == "guest":
+        assert client.post(reverse("anonymous"), {}, format="json").status_code in (200, 201)
+    return client
+
+
+def _everything():
+    """Every row of every table, but for what stapel-core writes when it
+    authenticates the caller of any request: its Django session, and
+    ``updated_at`` and ``last_login`` of its own (active) row."""
+    return {
+        (model._meta.label, row["pk"]): row
+        for model in apps.get_models()
+        if model._meta.managed and not model._meta.proxy and model._meta.label != "sessions.Session"
+        for row in (
+            {
+                name: value for name, value in values.items()
+                if not (model is User and values["is_active"] and name in ("updated_at", "last_login"))
+            }
+            for values in model._base_manager.values("pk", *[f.attname for f in model._meta.concrete_fields])
+        )
+    }
+
+
+def _changes(before, after):
+    return {
+        (label, column or ("row added" if key not in before else "row removed"))
+        for key in before.keys() | after.keys() if before.get(key) != after.get(key)
+        for label in [key[0]]
+        for column in (
+            [c for c in after[key] if after[key][c] != before[key][c]] if key in before and key in after else [None]
+        )
+    }
+
+
+def _events(name):
+    return [json.loads(row.event_json)["payload"] for row in OutboxEvent.objects.filter(topic=name)]
+
+
+# ── the doors: each prepares, and answers the step that presents the proof ───
+
+
+def _code(kind):
+    def door(client, holder):
+        body = {kind: CONTACT[kind]}
+        assert client.post(reverse(f"{kind}_request"), body, format="json").status_code == 200
+        return lambda: client.post(reverse(f"{kind}_verify"), {**body, "code": CODE}, format="json")
+    return door
+
+
+def _reset(kind):
+    def door(client, holder):
+        body = {kind: CONTACT[kind]}
+        client.post(reverse(f"password_reset_{kind}_request"), body, format="json")
+        return lambda: client.post(
+            reverse(f"password_reset_{kind}_verify"),
+            {**body, "code": CODE, "new_password": "Another-pass-123!"}, format="json",
+        )
+    return door
+
+
+def _oauth_login(client, holder):
+    from stapel_auth.oauth_providers import OAuthUserData
+
+    data = OAuthUserData(
+        id="test-oauth-user-1", email=EMAIL, username="p", avatar=None, email_verified=True
+    )
+
+    def fire():
+        with patch("stapel_auth.oauth.services.OAuthService.get_user_data", return_value=data):
+            return client.post(
+                reverse("oauth_login"), {"provider": "test", "access_token": "t"}, format="json"
+            )
+    return fire
+
+
+def _oauth_callback(client, holder):
+    started = client.get(reverse("oauth_authorize", kwargs={"provider": "test"}), {"redirect_after": "/in"})
+    state = parse_qs(urlparse(started["Location"]).query)["state"][0]
+    return lambda: client.get(
+        reverse("oauth_callback", kwargs={"provider": "test"}), {"code": "valid-code", "state": state}
+    )
+
+
+def _sso(client, holder):
+    from stapel_auth.sso_service import SAMLService
+
+    org = Organization.objects.create(name="Org", slug="org", domain="example.com")
+    SSOConfig.objects.create(
+        org=org, protocol=SSOConfig.PROTOCOL_SAML, is_active=True, saml_entity_id="https://idp.example",
+        saml_sso_url="https://idp.example/sso", saml_x509_cert="x",
+    )
+    attrs = {"email": EMAIL, "first_name": "New", "last_name": "Name", "subject_id": "s-1"}
+
+    def fire():
+        with patch.object(SAMLService, "parse_response", return_value=attrs):
+            return client.post(reverse("sso_saml_acs", kwargs={"slug": "org"}), {"SAMLResponse": "x"})
+    return fire
+
+
+def _grant(client, holder):
+    from stapel_auth.login_grant.services import issue_login_grant
+
+    token = issue_login_grant(email=EMAIL, create_if_missing=True)
+    return lambda: client.post(reverse("grant_exchange"), {"grant_token": token}, format="json")
+
+
+def _magic(client, holder):
+    from stapel_auth.magic_link.services import MagicLinkService
+
+    token = MagicLinkService.create(holder)
+    return lambda: client.get(reverse("magic_verify"), {"token": token})
+
+
+def _qr(client, holder):
+    """A key the account's own live session created before it was switched off."""
+    User.objects.filter(pk=holder.pk).update(is_active=True)
+    owner = APIClient()
+    signed_in = owner.post(
+        reverse("password_login"), {"login": holder.username, "password": PASSWORD}, format="json"
+    )
+    assert signed_in.status_code == 200, signed_in.content
+    made = owner.post(
+        reverse("qr_generate"),
+        {"type": "session_share", "allow_unauthenticated_scanner": True}, format="json",
+    )
+    assert made.status_code in (200, 201), made.content
+    User.objects.filter(pk=holder.pk).update(is_active=False)
+    return lambda: client.get(reverse("qr_scan", kwargs={"key": made.data["key"]}))
+
+
+JSON = ("json", 401, "error.401.account_disabled")
+REDIRECT = ("redirect", 302, "error=account_disabled")
+#: door -> (kind of contact, how it refuses). A grant and a link answer as a
+#: spent one does: their holder is told nothing about the account.
+DOORS = {
+    "email code": (_code("email"), "email", JSON),
+    "phone code": (_code("phone"), "phone", JSON),
+    "password reset by email": (_reset("email"), "email", JSON),
+    "password reset by phone": (_reset("phone"), "phone", JSON),
+    "oauth login": (_oauth_login, "email", JSON),
+    "oauth callback": (_oauth_callback, "email", REDIRECT),
+    "sso": (_sso, "email", REDIRECT),
+    "login grant": (_grant, "email", ("json", 400, "error.400.grant_invalid")),
+    "magic link": (_magic, "email", ("redirect", 302, "error=invalid_link")),
+    "qr": (_qr, "email", REDIRECT),
+}
+#: Doors that look only for accounts that proved the contact.
+PROVED_ONLY = {"password reset by email", "password reset by phone"}
+
+REFUSING = {
+    "registered, unverified": {"is_anonymous": False, "verified": False},
+    "registered, verified": {"is_anonymous": False, "verified": True},
+    "guest, verified": {"is_anonymous": True, "verified": True},
+}
+
+
+def _assert_refused(resp, expected):
+    form, status, text = expected
+    assert resp.status_code == status, getattr(resp, "content", resp)
+    assert text in (resp["Location"] if form == "redirect" else resp.content.decode())
+
+
+@CALLERS
+@pytest.mark.parametrize("shape", REFUSING)
+@pytest.mark.parametrize("name", DOORS)
+def test_a_refusal_writes_nothing(name, shape, caller):
+    prepare, kind, expected = DOORS[name]
+    fields = REFUSING[shape]
+    if name in PROVED_ONLY and not fields["verified"]:
+        pytest.skip("the door does not look at an unproved contact")
+    if name == "qr" and caller == "guest":
+        pytest.skip("a scanner with another session is a conflict, not a sign-in")
+    holder = _row(
+        password=PASSWORD, is_anonymous=fields["is_anonymous"],
+        **{kind: CONTACT[kind], accounts.VERIFIED_FLAGS[kind]: fields["verified"]},
+    )
+    client = _caller(caller)
+    present = prepare(client, holder)
+    before = _everything()
+    resp = present()
+    after = _everything()
+    if name == "magic link" and caller == "guest":
+        expected = ("redirect", 302, "error=account_conflict")  # the link is another account's
+    _assert_refused(resp, expected)
+    assert _changes(before, after) == set()
+
+
+@pytest.mark.parametrize("name", ["oauth login", "oauth callback", "sso"])
+@CALLERS
+def test_a_provider_identity_of_an_inactive_account_is_refused_without_a_write(name, caller):
+    holder = _row(email="else@example.com", is_email_verified=True, oauth_provider="test", oauth_id="test-oauth-user-1")
+    client = _caller(caller)
+    prepare, _, expected = DOORS[name]
+    present = prepare(client, holder)
+    if name == "sso":
+        from stapel_auth.models import OrgMembership
+
+        OrgMembership.objects.create(user=holder, org=Organization.objects.get(), sso_subject_id="s-1")
+    before = _everything()
+    _assert_refused(present(), expected)
+    assert _changes(before, _everything()) == set()
+
+
+@KINDS
+def test_a_refused_code_is_spent(kind):
+    _row(**{kind: CONTACT[kind]})
+    client = APIClient()
+    present = _code(kind)(client, None)
+    _assert_refused(present(), JSON)
+    again = present()
+    assert again.status_code == 400, again.content
+
+
+@KINDS
+def test_a_signed_in_account_cannot_take_the_contact_of_a_refusing_row(kind):
+    holder = _row(**{kind: CONTACT[kind]})
+    other = "phone" if kind == "email" else "email"
+    client = APIClient()
+    _code(other)(client, None)()
+    before = _everything()
+    resp = client.post(reverse(f"{kind}_request"), {kind: CONTACT[kind]}, format="json")
+    assert resp.status_code == 409
+    assert _changes(before, _everything()) == set()
+    holder.refresh_from_db()
+    assert getattr(holder, kind) == CONTACT[kind]
+
+
+@KINDS
+@pytest.mark.parametrize("shape", REFUSING)
+def test_a_contact_change_does_not_take_the_contact_of_a_refusing_row(kind, shape):
+    from stapel_auth.otp.services import AuthenticatorChangeService
+
+    fields = REFUSING[shape]
+    _row(**{
+        kind: CONTACT[kind], accounts.VERIFIED_FLAGS[kind]: fields["verified"],
+        "is_anonymous": fields["is_anonymous"],
+    })
+    user = _row("asking", active=True)
+    before = _everything()
+    with accounts.contact_transaction((kind, CONTACT[kind])):
+        assert not AuthenticatorChangeService.apply_if_available(user, kind, CONTACT[kind])
+    assert _changes(before, _everything()) == set()
+
+
+def test_the_two_writers_refuse_an_inactive_row():
+    from stapel_auth.sessions.guard import SessionIssuanceDenied
+
+    holder = _row(email=EMAIL)
+    guest = _row("guest", active=True, is_anonymous=True)
+    before = _everything()
+    with pytest.raises(SessionIssuanceDenied):
+        accounts.claim_by_proof(holder, "is_email_verified")
+    with pytest.raises(SessionIssuanceDenied):
+        merge_anonymous_into(guest.pk, holder, "is_email_verified")
+    assert _changes(before, _everything()) == set()
+
+
+# ── an inactive guest row that never proved the contact ──────────────────────
+
+#: What a new contact gets at each door, by caller.
+RELEASING = {
+    "email code": "email", "phone code": "phone", "oauth login": "email",
+    "oauth callback": "email", "sso": "email", "login grant": "email",
+}
+
+
+def _inactive_guest(kind="email", **fields):
+    return _row("anon_1", is_anonymous=True, auth_type="anonymous", **{kind: CONTACT[kind]}, **fields)
+
+
+def _assert_released(row, kind):
+    row.refresh_from_db()
+    assert not row.is_active and row.is_anonymous
+    assert getattr(row, kind) is None and not getattr(row, accounts.VERIFIED_FLAGS[kind])
+    assert _events("user.contact_released") == [{"user_id": str(row.pk), "kind": kind}]
+    [record] = AuthAuditLog.objects.filter(event_type="contact_released")
+    assert (record.user_id, record.metadata["contact"]) == (row.pk, kind)
+    assert not UserSignup.objects.filter(user=row).exists()
+    for name in ("user.account_claimed", "user.reactivated", "user.signed_up"):
+        assert str(row.pk) not in [event["user_id"] for event in _events(name)]
+
+
+@CALLERS
+@pytest.mark.parametrize("name", RELEASING)
+def test_the_contact_is_released_and_the_person_gets_an_account(name, caller):
+    kind = RELEASING[name]
+    row = _inactive_guest(kind)
+    client = _caller(caller)
+    guest = User.objects.filter(is_active=True, is_anonymous=True).first()
+    present = DOORS[name][0](client, row)
+    row.refresh_from_db()
+    assert getattr(row, kind) == CONTACT[kind], "asking for a code releases nothing"
+    resp = present()
+    assert resp.status_code in (200, 302), resp.content
+    owner = User.objects.get(**{kind: CONTACT[kind], accounts.VERIFIED_FLAGS[kind]: True})
+    assert owner.is_active and not owner.is_anonymous and owner.pk != row.pk
+    if guest is not None and name != "login grant":  # a grant does not look at the caller
+        assert owner.pk == guest.pk
+    assert not UserMerge.objects.exists() and not _events("user.merged")
+    _assert_released(row, kind)
+
+
+@KINDS
+def test_a_wrong_code_releases_nothing(kind):
+    row = _inactive_guest(kind)
+    client = APIClient()
+    client.post(reverse(f"{kind}_request"), {kind: CONTACT[kind]}, format="json")
+    resp = client.post(reverse(f"{kind}_verify"), {kind: CONTACT[kind], "code": "9999"}, format="json")
+    assert resp.status_code == 400
+    row.refresh_from_db()
+    assert getattr(row, kind) == CONTACT[kind] and not _events("user.contact_released")
+
+
+@KINDS
+def test_with_registration_closed_nothing_is_released(kind):
+    row = _inactive_guest(kind)
+    with override_settings(STAPEL_AUTH={**AUTH, f"AUTH_{kind.upper()}_REGISTRATION": False}):
+        resp = _code(kind)(APIClient(), row)()
+    assert resp.status_code >= 400
+    row.refresh_from_db()
+    assert getattr(row, kind) == CONTACT[kind] and User.objects.count() == 1
+
+
+def test_a_password_on_the_row_goes_on_naming_it_like_any_other_release():
+    row = _row("anon_1", is_anonymous=True, email=EMAIL, password=PASSWORD)
+    _code("email")(APIClient(), row)()
+    _assert_released(row, "email")
+    assert ReleasedLogin.objects.filter(user=row, kind="email").count() == 1
+
+
+@pytest.mark.parametrize("name", [*RELEASING, "magic link"])
+@pytest.mark.parametrize("verified", [False, True])
+@pytest.mark.parametrize("older", ["inactive", "active"])
+def test_the_row_does_not_shadow_an_active_account(name, verified, older):
+    kind = RELEASING.get(name, "email")
+    fields = {kind: CONTACT[kind], accounts.VERIFIED_FLAGS[kind]: verified}
+    if older == "inactive":
+        row, account = _inactive_guest(kind), _row("active", active=True, **fields)
+    else:
+        account, row = _row("active", active=True, **fields), _inactive_guest(kind)
+    resp = DOORS[name][0](APIClient(), account)()
+    assert resp.status_code in (200, 302), resp.content
+    assert User.objects.count() == 2
+    account.refresh_from_db()
+    assert getattr(account, kind) == CONTACT[kind] and getattr(account, accounts.VERIFIED_FLAGS[kind])
+    _assert_released(row, kind)
+    if resp.status_code == 200:
+        assert resp.data["user"]["id"] == str(account.pk)
+
+
+def test_a_signed_in_account_can_add_the_contact():
+    row = _inactive_guest("phone")
+    client = APIClient()
+    _code("email")(client, None)()
+    resp = _code("phone")(client, None)()
+    assert (resp.status_code, resp.data["status"]) == (200, "MODIFIED")
+    _assert_released(row, "phone")
+
+
+# ── what an erasure left ─────────────────────────────────────────────────────
+
+
+@CALLERS
+@pytest.mark.parametrize("verified", [False, True])
+@pytest.mark.parametrize("guest", [False, True])
+def test_no_proof_reaches_or_changes_an_erased_row(guest, verified, caller):
+    row = _row(active=True, email=EMAIL, is_email_verified=verified, is_anonymous=guest)
+    anonymize_identity(row)
+    row.refresh_from_db()
+    assert row.is_email_verified is verified and accounts.is_erased(row)
+    assert accounts.holder_for_proof("email", row.email) is None
+    stored = User.objects.filter(pk=row.pk).values().get()
+    client = _caller(caller)
+    client.post(reverse("email_request"), {"email": row.email}, format="json")
+    client.post(reverse("email_verify"), {"email": row.email, "code": CODE}, format="json")
+    assert User.objects.filter(pk=row.pk).values().get() == stored
+    assert str(row.pk) not in [event["user_id"] for event in _events("user.contact_released")]
+    assert not UserMerge.objects.exists()
+
+
+# ── the operator's way out ───────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("act,status", [("clear", "REGISTERED"), ("reactivate", "LOGGED_IN")])
+def test_an_operator_settles_a_refused_account_in_the_admin(act, status):
+    row = _row(email=EMAIL)
+    user_admin = admin.site._registry[User]
+    operator = _row("operator", active=True, is_staff=True, is_superuser=True)
+
+    from django.test import RequestFactory
+
+    request = RequestFactory().get("/")
+    request.user = operator
+    form_class = user_admin.get_form(request, row)
+    initial = form_class(instance=row).initial
+    data = {k: v for k, v in initial.items() if v not in (None, False, [])}
+    data |= {"email": ""} if act == "clear" else {"is_active": True}
+    data |= {"created_at_0": "", "created_at_1": ""}
+    form = form_class(data, instance=row)
+    assert form.is_valid(), form.errors
+    user_admin.save_model(request, form.save(commit=False), form, change=True)
+
+    resp = _code("email")(APIClient(), None)()
+    assert (resp.status_code, resp.data["status"]) == (200, status)
+    assert (resp.data["user"]["id"] == str(row.pk)) is (act == "reactivate")

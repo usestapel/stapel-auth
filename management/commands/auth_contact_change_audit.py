@@ -24,12 +24,17 @@ Unverified contacts (phone [5], e-mail [6]):
   account with a password loses a phone instead;
 * ``guests_holding_contact`` - guest rows with a phone or an e-mail, proved or
   not. A guest that proves it becomes a registered account on the same row;
-* ``..._inactive`` after one of these names - those of its accounts that have
-  ``is_active`` off: a proof does not sign in to them. They are in the count
-  without the suffix as well;
+* ``would_lose_{phone,email}_inactive`` - inactive guest rows, in the count
+  without the suffix as well: released and left. The person who proves the
+  contact gets an account of their own, the row stays inactive without it;
+* ``refused_{phone,email}_inactive`` - every other inactive account with the
+  contact, proved or not: whoever proves it is refused (``account_disabled``)
+  until an operator reactivates the account or clears the contact;
+* ``guests_holding_contact_inactive`` - the inactive ones among
+  ``guests_holding_contact``;
 * ``erased_accounts`` - what an erasure left of an account: inactive, with a
-  generated ``...@deleted.invalid`` address nobody can prove. In no other
-  count of accounts;
+  generated ``...@deleted.invalid`` address nobody can prove, whatever its
+  verified flag. In no other count;
 * ``privileged_with_unverified_contact`` [7], ``memberships_without_sso_subject``
   [8] and ``issued_logins_with_unverified_email`` [9] - the reasons for it that
   an administrator can remove by verifying the contact.
@@ -83,8 +88,8 @@ GROUPS = {
     "guests_holding_contact": "accounts",
     "would_lose_phone_inactive": "accounts",
     "would_lose_email_inactive": "accounts",
-    "would_be_handed_over_phone_inactive": "accounts",
-    "would_be_handed_over_email_inactive": "accounts",
+    "refused_phone_inactive": "accounts",
+    "refused_email_inactive": "accounts",
     "guests_holding_contact_inactive": "accounts",
     "erased_accounts": "accounts",
     "privileged_with_unverified_contact": "accounts",
@@ -102,7 +107,8 @@ class Command(BaseCommand):
     help = (
         "Count the rows each contact-rule change touches (no writes, no phone or e-mail in the "
         "output). CHANGELOG numbers: [2] *_unproven; [5] *_phone*; [6] *_email*, "
-        "guests_*, erased_accounts, self_merged_ledger_rows; [7] privileged_*; [8] memberships_*; [9] issued_logins_*; [10] [11] "
+        "guests_*, erased_accounts, self_merged_ledger_rows; *_inactive: would_lose_* released and "
+        "left, refused_* refused until an operator acts; [7] privileged_*; [8] memberships_*; [9] issued_logins_*; [10] [11] "
         "organizations_*, sso_members_*; [13] sign_in_names_*, usernames_*."
     )
 
@@ -117,6 +123,7 @@ class Command(BaseCommand):
         self._memberships()
         self._accounts()
         self._guests()
+        self._inactive()
         self._ledger()
         if not options["json"]:
             for name in GROUPS:
@@ -132,6 +139,7 @@ class Command(BaseCommand):
             self.ids[name].append(row)
 
     def _change_requests(self):
+        from stapel_auth.accounts import is_erased
         from stapel_auth.models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
 
         rows = AuthenticatorChangeRequest.objects.filter(
@@ -144,6 +152,8 @@ class Command(BaseCommand):
             ("completed_unproven", AuthenticatorChangeStatus.COMPLETED),
         ):
             for request in rows.filter(status=status).iterator(chunk_size=CHUNK):
+                if is_erased(request.user):
+                    continue
                 self._add(name, **self._request(request))
 
     def _organizations(self):
@@ -155,7 +165,7 @@ class Command(BaseCommand):
                 self._add("organizations_without_domain", organization_id=str(pk))
 
     def _memberships(self):
-        from stapel_auth.accounts import domain_vouches
+        from stapel_auth.accounts import domain_vouches, is_erased
         from stapel_auth.models import OrgMembership
 
         rows = (
@@ -164,6 +174,8 @@ class Command(BaseCommand):
             .select_related("user", "org").order_by("pk")
         )
         for member in rows.iterator(chunk_size=CHUNK):
+            if is_erased(member.user):
+                continue
             row = {"user_id": str(member.user_id), "organization_id": str(member.org_id)}
             if not member.sso_subject_id:
                 self._add("memberships_without_sso_subject", **row)
@@ -177,21 +189,33 @@ class Command(BaseCommand):
     def _guests(self):
         from django.contrib.auth import get_user_model
         from django.db.models import Q
-        from stapel_core.gdpr.identity import is_tombstoned
-
-        from stapel_auth.accounts import VERIFIED_FLAGS
+        from stapel_auth.accounts import VERIFIED_FLAGS, is_erased
 
         rows = get_user_model().objects.filter(
             ~Q(email__isnull=True) & ~Q(email="") | ~Q(phone__isnull=True) & ~Q(phone=""),
             is_anonymous=True,
         ).order_by("pk")
         for user in rows.iterator(chunk_size=CHUNK):
-            if is_tombstoned(user):
+            if is_erased(user):
                 continue
             self._add_account("guests_holding_contact", user, contacts={
                 kind: "verified" if getattr(user, flag) else "unverified"
                 for kind, flag in VERIFIED_FLAGS.items() if getattr(user, kind)
             })
+
+    def _inactive(self):
+        from django.contrib.auth import get_user_model
+
+        from stapel_auth.accounts import VERIFIED_FLAGS, is_erased, yields_to_proof
+
+        rows = get_user_model().objects.filter(is_active=False).order_by("pk")
+        for user in rows.iterator(chunk_size=CHUNK):
+            if is_erased(user):
+                self._add("erased_accounts", user_id=str(user.pk))
+                continue
+            for kind in VERIFIED_FLAGS:
+                if getattr(user, kind) and not yields_to_proof(user, kind):
+                    self._add(f"refused_{kind}_inactive", user_id=str(user.pk))
 
     def _ledger(self):
         from django.db.models import F
@@ -213,9 +237,10 @@ class Command(BaseCommand):
             _entered_only_by_sso,
             _is_privileged,
             accepts_proof,
+            is_erased,
             is_username_of,
+            yields_to_proof,
         )
-        from stapel_core.gdpr.identity import is_tombstoned
 
         unverified = {
             kind: ~Q(**{f"{kind}__isnull": True}) & ~Q(**{kind: ""}) & Q(**{flag: False})
@@ -225,8 +250,7 @@ class Command(BaseCommand):
         rows = get_user_model().objects.filter(unverified["phone"] | unverified["email"]).order_by("pk")
         for user in rows.iterator(chunk_size=CHUNK):
             row = {"user_id": str(user.pk)}
-            if is_tombstoned(user):
-                self._add("erased_accounts", **row)
+            if is_erased(user):
                 continue
             kinds = [
                 kind for kind, flag in VERIFIED_FLAGS.items()
@@ -241,6 +265,8 @@ class Command(BaseCommand):
                     self._add(f"unverified_{kind}_held_by_verified", **row)
                 elif total > 1:
                     self._add(f"unverified_{kind}_held_by_unverified", **row)
+                if not user.is_active and not yields_to_proof(user, kind):
+                    continue
                 if not accepts_proof(user, kind):
                     lost.add(kind)
                     self._add_account(f"would_lose_{kind}", user)

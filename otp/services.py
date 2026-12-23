@@ -129,7 +129,8 @@ def merge_anonymous_into(
     survivor that was itself a guest until this proof (``claim_by_proof``).
 
     Returns the surviving user. Raises ``ValueError``, having written nothing,
-    when the guest IS the survivor: that row is promoted, never merged.
+    when the guest IS the survivor: that row is promoted, never merged. Raises
+    the ``account_disabled`` denial, likewise, when the survivor is inactive.
 
     **The ledger.** A :class:`~stapel_auth.models.UserMerge` row is written in
     THIS transaction. The event is the instruction; the row is the record. A
@@ -148,6 +149,12 @@ def merge_anonymous_into(
 
     if str(guest_id) == str(survivor.pk):
         raise ValueError("an account cannot be merged into itself")
+
+    from stapel_auth.sessions.guard import account_disabled_error
+
+    denied = account_disabled_error(survivor)
+    if denied is not None:
+        raise denied
 
     # Atomic on purpose: the announcement, the ledger row and the deletion
     # commit together, so a crash can never drop the guest row without

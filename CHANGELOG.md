@@ -145,6 +145,15 @@ Known limits
 - The new locks are PostgreSQL locks. On SQLite and MySQL the per-contact lock is
   a plain transaction.
 
+- `SecurityService.cleanup_expired_anonymous_users()` is not scheduled by this
+  package. It deletes guests by age alone, whether or not they hold a contact, are
+  inactive or were erased.
+- No admin action or command releases a contact from an inactive account; it is done
+  by hand on the user's page in the Django admin.
+- A provider sign-in that does not verify its e-mail, and a registration with a
+  password, prove nothing: an address that any account carries, an inactive guest
+  row included, stays taken for them.
+
 Fixed
 - A token issued before a change of the account no longer writes its older
   `email` or `phone` over the stored one, which kept its verified flag. On the
@@ -161,6 +170,15 @@ Fixed
   account from then on, through every door that takes a proof. It stayed a guest,
   and a later proof of a contact of another account could merge it away.
   `user.signed_up` is emitted for it, once per row.
+- A proof never changes an inactive account. It used to mark the contact verified
+  and then answer 401, and a signed-in guest that presented the proof was merged into
+  the inactive account and removed. The answer is still 401
+  `error.401.account_disabled` (a redirect with `error=account_disabled` after OAuth
+  or SSO); it now comes before anything is written, no `login_denied` audit row
+  included. A password reset is refused the same way before the password changes.
+- An inactive guest row with an unverified contact no longer stands in the way of the
+  person who proves it: it loses the contact and stays inactive, and the person signs
+  in to the active account that has the contact or registers.
 - A token issued to a guest no longer turns the account it became back into a
   guest. As a guest, a registered account could be merged into another one and
   removed.
@@ -188,8 +206,10 @@ Added
   `would_lose_email` are the accounts that lose the contact if their owner proves
   it signed out, `would_be_handed_over_phone` and `would_be_handed_over_email` those
   that pass to whoever proves it. `guests_holding_contact` lists guest rows with a
-  contact, `..._inactive` the inactive ones among them, `erased_accounts` the rows
-  an erasure left (in no other count), `self_merged_ledger_rows` the merge records whose account is its own
+  contact, `would_lose_*_inactive` the inactive guests that lose it,
+  `refused_*_inactive` the inactive accounts whose proof is refused until an operator
+  acts, `erased_accounts` the rows an erasure left (in no other count),
+  `self_merged_ledger_rows` the merge records whose account is its own
   survivor. No phone or e-mail in its output; `--json` adds ids.
 - `RELEASED_LOGIN_RETENTION_DAYS` (180), purged by `cleanup_expired_requests`.
 - Events `user.account_claimed` `{user_id, kind, claimed_at}` (an account passed
@@ -283,6 +303,24 @@ Upgrading
   contact; until then, a proof of another account's contact in its guest session
   still merges it into that account. Upgrade every instance before you ask such
   people to confirm.
+- Inactive accounts. What the person sees who proves the contact of one:
+  - an inactive guest whose contact is unverified (`would_lose_*_inactive`): they
+    sign in to an active account with that contact, or register, where the
+    `AUTH_*_REGISTRATION` axis is open. The row loses the contact and stays inactive
+    with its data. If the data should follow the person, reactivate the row BEFORE
+    they sign in;
+  - any other inactive account, or one that proved the contact
+    (`refused_*_inactive`): 401 `error.401.account_disabled`, as before. The code is
+    spent. A login grant answers `error.400.grant_invalid`, a magic link
+    `invalid_link`, as before, and a signed-in account that wants to add the contact
+    409. It stays so until an operator opens the account in the Django admin (the user
+    page of `stapel_core.django.users`) and either ticks `is_active`, or clears `email`
+    or `phone` and its verified flag, after which the person can register;
+  - what an erasure left (`erased_accounts`): nothing to do, nobody can prove its
+    generated address.
+- An account in the grace period of a closure cannot sign in to cancel it:
+  stapel-gdpr deactivates it when the closure starts. This is unchanged; a
+  stapel-gdpr release will follow.
 - `self_merged_ledger_rows` above 0: each row is an account an earlier release
   removed when a guest confirmed the contact it already held. The record has its id,
   the time and the door. Its e-mail, phone and username can still be in the
@@ -377,8 +415,8 @@ What an existing deployment will see. "Audit" is the count of
 | 2 | It proves the new value | Requests made before the upgrade are rejected with a notice; those applied earlier are only listed | `pending_unproven`, `completed_unproven` |
 | 3 | Applied only after its last warning | A change may be applied a day or more later than announced; never, without `send_change_notifications` | none |
 | 4 | Only a proved request reserves its value | A registration that answered "taken" because of an unproved request succeeds | none |
-| 5 | Proving a phone another account typed in | The person gets an account of their own; the other account is told at its verified e-mail, if it has one, loses the phone and still opens as before. An account nobody can sign in to passes to the person instead | `would_lose_phone`, `would_be_handed_over_phone`; shared now: `unverified_phone_held_by_verified`, `unverified_phone_held_by_unverified` |
-| 6 | Proving an e-mail another account typed in | An account with no way in but that password, or with none at all, passes to the person: its password and sessions end, and a guest row becomes a registered account. Any other account loses the e-mail | `would_be_handed_over_email` (`..._no_other_way_in`, `..._password_only`), `would_lose_email`, `guests_holding_contact`; shared now: `unverified_email_held_by_verified`, `unverified_email_held_by_unverified` |
+| 5 | Proving a phone another account typed in | The person gets an account of their own; the other account is told at its verified e-mail, if it has one, loses the phone and still opens as before. An account nobody can sign in to passes to the person instead | `would_lose_phone`, `would_be_handed_over_phone`, `refused_phone_inactive`; shared now: `unverified_phone_held_by_verified`, `unverified_phone_held_by_unverified` |
+| 6 | Proving an e-mail another account typed in | An account with no way in but that password, or with none at all, passes to the person: its password and sessions end, and a guest row becomes a registered account. Any other account loses the e-mail | `would_be_handed_over_email` (`..._no_other_way_in`, `..._password_only`), `would_lose_email`, `guests_holding_contact`, `refused_email_inactive`; shared now: `unverified_email_held_by_verified`, `unverified_email_held_by_unverified` |
 | 7 | Privileged accounts are never handed over | An administrator with an unverified contact who signs in by code lands in a new, ordinary account; verify the contact first | `privileged_with_unverified_contact` |
 | 8 | Nor are members without an SSO identity | A member added by hand who signs in by e-mail code gets a separate account outside the organisation | `memberships_without_sso_subject` |
 | 9 | Nor are issued accounts | An issued member who signs in by e-mail code gets a separate account; username and password still open the issued one | `issued_logins_with_unverified_email` |

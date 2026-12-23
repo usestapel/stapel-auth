@@ -179,15 +179,25 @@ class LoginGrantService:
         from stapel_auth.accounts import (
             account_for_proof,
             claim_by_proof,
-            find_user_by_email,
+            holder_for_proof,
             release_contact,
+            users_by_email,
+            yields_to_proof,
         )
 
         email = data['email']
         # A grant whose issuer proved the mailbox is a proof of it, with the
         # same consequences as an e-mail code.
         proved = bool(data.get('verified_email', True))
-        user = account_for_proof('email', email) if proved else find_user_by_email(email)
+        if proved:
+            holder = holder_for_proof('email', email)
+            if holder is not None and not holder.is_active:
+                return None
+            user = account_for_proof('email', email)
+        else:
+            user = next(
+                (row for row in users_by_email(email) if not yields_to_proof(row, 'email')), None
+            )
         if user is not None:
             if not user.is_active:
                 return None

@@ -43,7 +43,7 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
         responses={200: MagicLinkRequestResponseSerializer},
     )
     def request_link(self, request):
-        from stapel_auth.accounts import account_for_proof
+        from stapel_auth.accounts import holder_for_proof
 
         from .services import MagicLinkService
 
@@ -51,13 +51,12 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
         ser.is_valid(raise_exception=True)
         email = ser.validated_data["email"].lower()
         redirect_url = ser.validated_data.get("redirect_url") or "/"
-        U = _get_user_model()
         # Same answer whether or not the address is registered — including
         # the 429: the hourly cap is spent for every requested address.
         if not MagicLinkService.spend_rate(email):
             return StapelErrorResponse(429, ERR_429_MAGIC_LINK_RATE)
-        user = account_for_proof("email", email, U.objects.filter(is_active=True))
-        if user is not None:
+        user = holder_for_proof("email", email)
+        if user is not None and user.is_active:
             MagicLinkService.send(
                 user, request=request, redirect_url=redirect_url, rate_spent=True
             )
@@ -122,7 +121,10 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
             accepts_proof,
             claim_by_proof,
             contact_transaction,
+            holder_for_proof,
+            release_contact,
             same_mailbox,
+            yields_to_proof,
         )
 
         sent_to = data.get("email") or user.email
@@ -130,6 +132,10 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
             user.refresh_from_db()
             if not same_mailbox(user.email, sent_to) or not accepts_proof(user, "email"):
                 return redirect(f"{frontend_url}/login?error=invalid_link")
+            holder = holder_for_proof("email", sent_to)
+            if holder is not None and not holder.is_active:
+                return redirect(f"{frontend_url}/login?error=invalid_link")
+            release_contact("email", sent_to, keep=user, only=yields_to_proof)
             claim_by_proof(user, "is_email_verified", request=request)
         AuditService.log("magic_link_used", user=user, request=request)
         redirect_url = data.get("redirect_url") or "/"

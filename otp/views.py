@@ -115,6 +115,7 @@ from stapel_auth.signup import notify_user_signed_up
 from stapel_auth.signup_context import signup_context_from_body, signup_context_from_query
 from stapel_auth.accounts import (
     account_for_proof,
+    holder_for_proof,
     claim_by_proof,
     contact_reserved,
     contact_taken,
@@ -408,6 +409,7 @@ def _anonymous_mint_budget_spent(client_ip: str) -> int:
 from stapel_auth.sessions.guard import (
     SessionIssuanceDenied,
     SessionPath,
+    account_disabled_error,
     denial_redirect_url,
 )
 from stapel_auth.sessions.services import current_session, inherit
@@ -632,7 +634,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             # Whoever proves an address a staff account carries signs in to it or
             # takes the address off it: never on the mock code.
             force_real_otp = False
-            target_user = account_for_proof("email", email)
+            target_user = holder_for_proof("email", email)
             if any(u.is_staff or u.is_superuser for u in users_by_contact("email", email)):
                 force_real_otp = True
                 logger.info(f"Admin account detected for {email}, forcing real OTP")
@@ -845,7 +847,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             with contact_transaction(("email", email)):
                 # The row a proof of this email signs in to. A row that only claimed
                 # it is not one: it loses the email below and keeps the rest.
-                existing_user = account_for_proof("email", email)
+                # An inactive one refuses here, before anything is written.
+                existing_user = None
+                if not request_user or request_user.is_anonymous:
+                    existing_user = account_for_proof("email", email)
 
                 if request_user and not request_user.is_anonymous:
                     # CASE: Authenticated non-anonymous user adding/changing email
@@ -891,7 +896,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         # to its own row, signed out or not: no gate.
                         if not existing_user and not registration_open("email"):
                             return _registration_closed_verify_response()
-                        release_contact("email", email, keep=request_user)
+                        released = release_contact("email", email, keep=request_user)
+                        if existing_user:  # its own row, read a second time
+                            mark_released(request_user, released or was_released_elsewhere(existing_user))
                         request_user.email = email
                         request_user.is_email_verified = True
                         promote_anonymous_session(request_user, auth_type="email")
@@ -1071,7 +1078,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             # Whoever proves a number a staff account carries signs in to it or
             # takes the number off it: never on the mock code.
             force_real_otp = False
-            target_user = account_for_proof("phone", phone)
+            target_user = holder_for_proof("phone", phone)
             if any(u.is_staff or u.is_superuser for u in users_by_contact("phone", phone)):
                 force_real_otp = True
                 logger.info(f"Admin account detected for {phone}, forcing real OTP")
@@ -1254,7 +1261,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             with contact_transaction(("phone", phone)):
                 # The row a proof of this phone signs in to. A row that only claimed
                 # it is not one: it loses the phone below and keeps the rest.
-                existing_user = account_for_proof("phone", phone)
+                # An inactive one refuses here, before anything is written.
+                existing_user = None
+                if not request_user or request_user.is_anonymous:
+                    existing_user = account_for_proof("phone", phone)
 
                 if request_user and not request_user.is_anonymous:
                     # CASE: Authenticated non-anonymous user adding/changing phone
@@ -1299,7 +1309,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         # to its own row, signed out or not: no gate.
                         if not existing_user and not registration_open("phone"):
                             return _registration_closed_verify_response()
-                        release_contact("phone", phone, keep=request_user)
+                        released = release_contact("phone", phone, keep=request_user)
+                        if existing_user:  # its own row, read a second time
+                            mark_released(request_user, released or was_released_elsewhere(existing_user))
                         request_user.phone = phone
                         request_user.is_phone_verified = True
                         promote_anonymous_session(request_user, auth_type="phone")
@@ -1742,12 +1754,26 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 request_user.id,
             )
             request_user = None
+
+        def denied_redirect(denied):
+            return redirect(
+                denial_redirect_url(
+                    denied,
+                    frontend_url=frontend_url_for(request),
+                    next_url=_sanitize_redirect_after(
+                        state_data.get("redirect_after", "")
+                    ),
+                )
+            )
+
         try:
             with contact_transaction(("email", user_data.email)):
                 user, auth_status = self._resolve_oauth_user(
                     provider, user_data, request_user=request_user, request=request,
                     signup_context=state_data.get("signup_context"),
                 )
+        except SessionIssuanceDenied as denied:
+            return denied_redirect(denied)
         except OAuthEmailNotVerified:
             return StapelErrorResponse(400, ERR_400_OAUTH_FAILED)
         except RegistrationClosed:
@@ -1796,15 +1822,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 user, request, path=SessionPath.OAUTH_CALLBACK
             )
         except SessionIssuanceDenied as denied:
-            return redirect(
-                denial_redirect_url(
-                    denied,
-                    frontend_url=frontend_url_for(request),
-                    next_url=_sanitize_redirect_after(
-                        state_data.get("redirect_after", "")
-                    ),
-                )
-            )
+            return denied_redirect(denied)
 
         redirect_after = _sanitize_redirect_after(state_data.get("redirect_after", ""))
         if redirect_after:
@@ -1889,6 +1907,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
         def claim(survivor, verified_flag, source):
             """Hand *survivor* back, taking the guest's rows along if there is one."""
+            denied = account_disabled_error(survivor)
+            if denied is not None:
+                raise denied
             if guest is None or str(guest.id) == str(survivor.id):
                 if verified_flag:
                     claim_by_proof(

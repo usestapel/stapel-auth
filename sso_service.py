@@ -471,8 +471,20 @@ def _may_claim_existing_account(org, user, email: str, *, denied: bool = False) 
     return domain_vouches(org, email) and not denied
 
 
-def _single_user_for(email: str):
+def _proves_mailbox(org, attrs: dict) -> bool:
+    """Whether this login proves its address. The org speaks for the mailboxes
+    of its own domain and for no other, unless its IdP says outright that the
+    address is not verified."""
+    from .accounts import domain_vouches
+
+    return domain_vouches(org, attrs['email']) and attrs.get('email_verified') is not False
+
+
+def _single_user_for(email: str, *, proved: bool = False):
     """The one account this address names, or None — never one OF several.
+
+    When the login *proved* the address, a row that
+    :func:`~stapel_auth.accounts.yields_to_proof` or was erased is not one.
 
     Several rows name one account when exactly one of them proved the address:
     the others only typed it.
@@ -484,9 +496,12 @@ def _single_user_for(email: str):
     ``MultipleObjectsReturned`` from inside the login, with no name for what
     had happened.
     """
-    from stapel_auth.accounts import users_by_email
+    from stapel_auth.accounts import is_erased, users_by_email, yields_to_proof
 
-    matches = list(users_by_email(email))  # verified first
+    matches = [  # verified first
+        user for user in users_by_email(email)
+        if not (proved and (is_erased(user) or yields_to_proof(user, 'email')))
+    ]
     verified = [user for user in matches if user.is_email_verified]
     if len(verified) == 1:
         return verified[0]
@@ -571,6 +586,8 @@ class SSOUserService:
                 )
             except OrgMembership.DoesNotExist:
                 known = None
+            if known is not None and not known.user.is_active:
+                return known.user, False  # the view refuses it
             if known is not None:
                 _sync_names_from_idp(known.user, attrs)
                 return known.user, False
@@ -580,7 +597,8 @@ class SSOUserService:
         #    the address is read and written under its lock.
         try:
             with contact_transaction(('email', email)):
-                existing = _single_user_for(email)
+                proved = _proves_mailbox(org, attrs)
+                existing = _single_user_for(email, proved=proved)
                 if existing is not None and not _may_claim_existing_account(
                     org, existing, email, denied=attrs.get('email_verified') is False
                 ):
@@ -589,6 +607,8 @@ class SSOUserService:
                         f'this address: it holds no membership and the address is '
                         f'outside the org domain, or its IdP denies it'
                     )
+                if existing is not None and not existing.is_active:
+                    return existing, False  # the view refuses it; nothing is written
                 if existing is None:
                     # JIT provisioning IS registration (#86) — an employee the IdP
                     # vouches for but who has no account here gets one created.
@@ -643,21 +663,21 @@ class SSOUserService:
         from stapel_auth.accounts import (
             accepts_proof,
             claim_by_proof,
-            domain_vouches,
             mark_released,
             release_contact,
+            yields_to_proof,
         )
 
-        # The org speaks for the mailboxes of its own domain and for no other:
-        # only there does its assertion prove the address, unless its IdP says
-        # outright that the address is not verified.
-        proved = domain_vouches(org, attrs['email']) and attrs.get('email_verified') is not False
+        proved = _proves_mailbox(org, attrs)
         if existing is not None and proved and not accepts_proof(existing, 'email', vouched_by=org):
             # That row only claimed the address; this login gets its own.
             require_registration_open('sso')
             existing = None
         if existing is not None:
             if proved:
+                release_contact(
+                    'email', attrs['email'], keep=existing, only=yields_to_proof
+                )
                 claim_by_proof(existing, 'is_email_verified')
             return existing, False
 
