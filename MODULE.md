@@ -558,8 +558,10 @@ refuses but events are still applied to the originals: declare `False` there.
 
 | Where | Arguments | What |
 |---|---|---|
-| issuer | `--export FILE` | `id,is_active,erased` of every account (no contact, no name) |
+| issuer | `--export FILE [--guest-flag]` | `id,is_active,erased` of every account (no contact, no name); with the flag also `is_anonymous,auth_type`, in a file that a service before 0.58.0 refuses |
 | issuer | `--end-inactive-sessions [--apply]` | revokes live sessions of accounts that are inactive |
+| issuer | `--restore-registered [--apply]` | counts accounts marked as guests that did register: `to_restore`, by evidence (`sign_up_record`, `verified_contact`, `oauth_identity`; one account can have several), and the `inactive` ones, which it leaves; `--apply` clears the mark through the model, account by account, so `user.updated` is emitted. No `user.signed_up` |
+| each service with copies | `--status FILE --guest-flag [--confirm-guests] [--apply ...]` | the row below, then the guest flag: `to_registered` and `auth_type` are written; `to_guest` only with `--confirm-guests`; `skipped` is erased or inactive, here or in the file |
 | each service with copies | `--status FILE [--apply [--allow-stale] [--confirm-bulk]] [--actor NAME]` | counts, then writes: `activate`, `deactivate`, `erase` (anonymised), `unchanged`, `held` (the file says active, the revocation store says ended: left alone), `absent` (no copy here, none is made), `unlisted` (a copy the file does not name: left alone) |
 | each service with copies | `--inspect-events FILE [--status FILE]` | counts parked events (a JSON array or one JSON event per line) by what to do with them; never writes |
 
@@ -570,6 +572,18 @@ applying. `--apply` refuses a file older than 24 hours, dated in the future or
 undated (`--allow-stale`), and a run that would deactivate or erase more than
 10% of the copies (`--confirm-bulk`); the dry run says so in advance. A row that
 is both active and erased refuses the file.
+
+**An account that is a guest again.** A token issued to a guest says so until it
+expires, and stapel-core writes the claim to the row. The issuer keeps what it
+stored (`accounts.keep_stored_identity`); rows turned back by an earlier release
+stay until they are repaired, and a guest can be merged away. The issuer first:
+`--restore-registered`, look, `--apply`. Then the copies: each repaired row has
+announced itself, `emit_user_projection` announces all of them, and
+`--status FILE --guest-flag` with a fresh export shows what is left. Until the
+stapel-core release that stops a token from turning an existing account back
+into a guest, an old token that is still valid can undo a copy again, never the
+issuer's row: repeat the comparison once the tokens issued before the upgrade
+have expired.
 
 **Backfill.** The observer only sees writes made after it is installed, so
 accounts that predate the release are invisible to a consumer's table — the

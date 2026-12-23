@@ -7,8 +7,10 @@ parked (:func:`inspect_events`). Files only: nothing here calls another
 service or a broker.
 
 The status file is CSV: a ``# exported_at=...`` line, the header
-``id,is_active,erased`` (``erased`` optional), then one account per line. It
-holds ids and flags, no contact and no name.
+``id,is_active,erased`` (``erased`` optional), then one account per line. With
+``guest_flag`` the header goes on with ``is_anonymous,auth_type``; a release
+before 0.58.0 refuses such a file. It holds ids and flags, no contact and no
+name.
 """
 import csv
 import json
@@ -31,6 +33,9 @@ CLOCK_SKEW = timedelta(minutes=5)
 #: The largest share of the copies one run deactivates or erases unconfirmed.
 BULK_SHARE = 0.10
 
+HEADER = ["id", "is_active", "erased"]
+GUEST_COLUMNS = ["is_anonymous", "auth_type"]
+
 _TRUE = {"true", "t", "1"}
 _FALSE = {"false", "f", "0"}
 
@@ -42,22 +47,28 @@ class StatusFileError(ValueError):
 # ── the issuer's side ───────────────────────────────────────────────────────
 
 
-def export_status(stream) -> tuple[int, int]:
+def export_status(stream, *, guest_flag: bool = False) -> tuple[int, int]:
     """Write every account's id and status to *stream*. Returns how many, and
     how many of them have the shape of an erased account but are active: those
-    are written as active, not erased, and somebody should look at them."""
+    are written as active, not erased, and somebody should look at them.
+    *guest_flag* adds what :func:`reconcile_guest_flag` compares."""
     User = get_user_model()
     stream.write(f"# exported_at={timezone.now().isoformat()}\n")
     out = csv.writer(stream, lineterminator="\n")
-    out.writerow(["id", "is_active", "erased"])
+    out.writerow(HEADER + (GUEST_COLUMNS if guest_flag else []))
     count = contradictory = 0
-    rows = User._default_manager.order_by("pk").only("pk", "username", "email", "is_active")
+    rows = User._default_manager.order_by("pk").only(
+        "pk", "username", "email", "is_active", *(GUEST_COLUMNS if guest_flag else [])
+    )
     for row in rows.iterator(chunk_size=BATCH):
         erased = copies.is_erased_payload({"username": row.username, "email": row.email})
         if erased and row.is_active:
             contradictory += 1
             erased = False
-        out.writerow([row.pk, str(bool(row.is_active)).lower(), str(erased).lower()])
+        cells = [row.pk, str(bool(row.is_active)).lower(), str(erased).lower()]
+        if guest_flag:
+            cells += [str(bool(row.is_anonymous)).lower(), row.auth_type]
+        out.writerow(cells)
         count += 1
     return count, contradictory
 
@@ -75,8 +86,8 @@ def _flag(raw, line: int, name: str) -> bool:
 
 
 def read_status(stream) -> tuple[dict, str]:
-    """``({id: (is_active, erased)}, exported_at)`` from a status file. The
-    whole file is read before anything is compared; one bad line refuses it."""
+    """``({id: (is_active, erased)}, exported_at)`` from a status file, with
+    ``is_anonymous, auth_type`` after them when the file has them. The whole file is read before anything is compared; one bad line refuses it."""
     to_python = get_user_model()._meta.pk.to_python
     exported_at, header, statuses = "", None, {}
     for number, line in enumerate(stream, start=1):
@@ -94,8 +105,11 @@ def read_status(stream) -> tuple[dict, str]:
             raise StatusFileError(f"line {number}: {exc}") from None
         if header is None:
             header = cells
-            if header not in (["id", "is_active"], ["id", "is_active", "erased"]):
-                raise StatusFileError(f"line {number}: the header must be id,is_active or id,is_active,erased")
+            if header not in (HEADER[:2], HEADER, HEADER + GUEST_COLUMNS):
+                raise StatusFileError(
+                    f"line {number}: the header must be id,is_active or id,is_active,erased "
+                    "or id,is_active,erased,is_anonymous,auth_type"
+                )
             continue
         if len(cells) != len(header):
             raise StatusFileError(f"line {number}: {len(cells)} value(s), expected {len(header)}")
@@ -107,10 +121,14 @@ def read_status(stream) -> tuple[dict, str]:
             raise StatusFileError(f"line {number}: {cells[0]!r} is not a user id")
         status = (
             _flag(cells[1], number, "is_active"),
-            _flag(cells[2], number, "erased") if len(cells) == 3 else False,
+            _flag(cells[2], number, "erased") if len(cells) > 2 else False,
         )
         if status == (True, True):
             raise StatusFileError(f"line {number}: {pk} is listed as active and erased")
+        if len(cells) > 3:
+            if not cells[4]:
+                raise StatusFileError(f"line {number}: auth_type is empty")
+            status += (_flag(cells[3], number, "is_anonymous"), cells[4])
         if statuses.setdefault(pk, status) != status:
             raise StatusFileError(f"line {number}: {pk} is listed twice with different values")
     if not statuses:
@@ -161,7 +179,7 @@ def reconcile(statuses: dict, *, apply: bool = False) -> dict:
             found = 0
             for copy in rows:
                 found += 1
-                active, erased = statuses[copy.pk]
+                active, erased = statuses[copy.pk][:2]
                 outcome = _outcome(copy, active, erased)
                 counts[outcome] += 1
                 if not apply:
@@ -170,6 +188,57 @@ def reconcile(statuses: dict, *, apply: bool = False) -> dict:
                     copies.erase(copy)
                 elif outcome in ("activate", "deactivate"):
                     copies.set_active(copy, outcome == "activate")
+            counts["absent"] += len(batch) - found
+    return counts
+
+
+#: What :func:`reconcile_guest_flag` counts, in the order the command prints it.
+GUEST_OUTCOMES = ("to_registered", "to_guest", "auth_type", "unchanged", "skipped", "absent")
+
+
+def _guest_outcome(copy, status) -> str:
+    active, erased, is_anonymous, auth_type = status
+    if erased or not active or not copy.is_active or copies.is_erased(copy):
+        return "skipped"
+    if bool(copy.is_anonymous) != is_anonymous:
+        return "to_guest" if is_anonymous else "to_registered"
+    return "unchanged" if copy.auth_type == auth_type else "auth_type"
+
+
+def reconcile_guest_flag(statuses: dict, *, apply: bool = False, confirm_guests: bool = False) -> dict:
+    """Compare ``is_anonymous`` and ``auth_type`` of the copies with *statuses*
+    and return the count per outcome.
+
+    ``to_registered``: the account is registered, the copy says guest.
+    ``to_guest``: the other way round; written only with *confirm_guests*,
+    because a guest can be merged away and a registered account cannot, and the
+    issuer's own row may be the wrong one. ``auth_type``: only that differs.
+    ``skipped``: erased or inactive, here or in the file. Locks and repeats as
+    :func:`reconcile` does.
+    """
+    if any(len(status) != 4 for status in statuses.values()):
+        raise StatusFileError("the file has no is_anonymous,auth_type: export it with --guest-flag")
+    User = get_user_model()
+    using = router.db_for_write(User)
+    counts = dict.fromkeys(GUEST_OUTCOMES, 0)
+    ids = list(statuses)
+    for start in range(0, len(ids), BATCH):
+        batch = ids[start:start + BATCH]
+        with transaction.atomic(using=using):
+            rows = User._default_manager.using(using).filter(pk__in=batch).order_by("pk")
+            if apply:
+                rows = rows.select_for_update(
+                    no_key=connections[using].features.has_select_for_no_key_update
+                )
+            found = 0
+            for copy in rows:
+                found += 1
+                outcome = _guest_outcome(copy, statuses[copy.pk])
+                counts[outcome] += 1
+                if apply and (
+                    outcome in ("to_registered", "auth_type") or outcome == "to_guest" and confirm_guests
+                ):
+                    copies.set_guest_flag(copy, *statuses[copy.pk][2:])
             counts["absent"] += len(batch) - found
     return counts
 

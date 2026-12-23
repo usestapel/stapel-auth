@@ -24,10 +24,11 @@ ONE_COLUMN = {
 #: Writers of a user copy at a service that does not own the accounts. Their
 #: callers hold the row's lock from the decision to the write: named here,
 #: with the lock each takes.
-COPIES = {"projection/copies.py::set_active", "projection/copies.py::drop_privileges"}
+COPIES = {f"projection/copies.py::{name}" for name in ("set_active", "drop_privileges", "set_guest_flag")}
 COPY_WRITERS = {
     "projection/handlers.py::apply_user_projection": "lock_user",
     "projection/reconcile.py::reconcile": "select_for_update",
+    "projection/reconcile.py::reconcile_guest_flag": "select_for_update",
 }
 #: The one save of an account.
 SAVES = {"accounts.py::save_account"}
@@ -189,7 +190,11 @@ def test_the_writers_of_a_copy_hold_its_lock():
         if name not in COPIES and _calls(function, {n.split("::")[1] for n in COPIES})
     }
     # The handler's decision helper runs inside apply_user_projection only.
-    assert writing == {"projection/handlers.py::_settled_here", "projection/reconcile.py::reconcile"}
+    assert writing == {
+        "projection/handlers.py::_settled_here",
+        "projection/reconcile.py::reconcile",
+        "projection/reconcile.py::reconcile_guest_flag",
+    }
     assert {
         name for name, function in functions.items() if _calls(function, {"_settled_here"})
     } == {"projection/handlers.py::apply_user_projection"}

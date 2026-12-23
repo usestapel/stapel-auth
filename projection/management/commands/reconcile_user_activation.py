@@ -1,17 +1,19 @@
-"""Repair ``is_active`` on the user copies other services hold.
+"""Repair ``is_active``, and on request the guest flag, on the user copies other
+services hold.
 
 ``JWT_CREATE_USERS_FROM_TOKEN`` must be set in the settings, so that the
 command knows which side it is on.
 
 On the issuer (``False``, with ``stapel_auth`` installed)::
 
-    manage.py reconcile_user_activation --export users-status.csv
+    manage.py reconcile_user_activation --export users-status.csv [--guest-flag]
     manage.py reconcile_user_activation --end-inactive-sessions [--apply]
+    manage.py reconcile_user_activation --restore-registered [--apply]
 
 In every service that holds copies (``True``, with ``stapel_auth.projection``
 and without ``stapel_auth``)::
 
-    manage.py reconcile_user_activation --status users-status.csv [--apply [--allow-stale] [--confirm-bulk]]
+    manage.py reconcile_user_activation --status users-status.csv [--guest-flag [--confirm-guests]] [--apply [--allow-stale] [--confirm-bulk]]
     manage.py reconcile_user_activation --inspect-events parked.jsonl [--status users-status.csv]
 
 Nothing is written to a database without ``--apply``. ``-`` means stdout for
@@ -69,6 +71,11 @@ class Command(BaseCommand):
             help="Issuer: revoke the live sessions of accounts that are inactive.",
         )
         mode.add_argument(
+            "--restore-registered", action="store_true",
+            help="Issuer: count the accounts marked as guests that registered (a sign-up record, a "
+                 "verified contact or an OAuth identity); with --apply clear the mark.",
+        )
+        mode.add_argument(
             "--inspect-events", metavar="FILE",
             help="Copy: count parked user events (a JSON array, or one JSON event per line) by "
                  "what to do with them. Never writes.",
@@ -76,6 +83,15 @@ class Command(BaseCommand):
         parser.add_argument(
             "--status", metavar="FILE",
             help="Copy: the file --export wrote. Alone: compare the copies with it.",
+        )
+        parser.add_argument(
+            "--guest-flag", action="store_true",
+            help="With --export: add is_anonymous,auth_type to the file (services before 0.58.0 refuse it). "
+                 "With --status: compare them too.",
+        )
+        parser.add_argument(
+            "--confirm-guests", action="store_true",
+            help="With --status --guest-flag --apply: also turn copies of registered accounts into guests.",
         )
         parser.add_argument("--apply", action="store_true", help="Write the changes. Without it: a dry run.")
         parser.add_argument(
@@ -97,13 +113,17 @@ class Command(BaseCommand):
                 "the users are copies. This command does not guess which side it is on."
             )
         holds_copies = copies.holds_copies()
-        on_issuer = bool(options["export"] or options["end_inactive_sessions"])
+        on_issuer = bool(options["export"] or options["end_inactive_sessions"] or options["restore_registered"])
         if not on_issuer and not (options["status"] or options["inspect_events"]):
-            raise CommandError("Say what to do: --export, --end-inactive-sessions, --status or --inspect-events.")
+            raise CommandError("Say what to do: --export, --end-inactive-sessions, --restore-registered, --status or --inspect-events.")
         if on_issuer and options["status"]:
             raise CommandError("--status is for the services that hold copies.")
         if options["apply"] and (options["export"] or options["inspect_events"]):
-            raise CommandError("--apply goes with --status alone or --end-inactive-sessions.")
+            raise CommandError("--apply goes with --status alone, --end-inactive-sessions or --restore-registered.")
+        if options["guest_flag"] and not (options["export"] or options["status"] and not options["inspect_events"]):
+            raise CommandError("--guest-flag goes with --export or --status.")
+        if options["confirm_guests"] and not (options["guest_flag"] and options["status"]):
+            raise CommandError("--confirm-guests goes with --status --guest-flag.")
         if on_issuer and holds_copies:
             raise CommandError(
                 "This service holds copies (JWT_CREATE_USERS_FROM_TOKEN is on). Run this on the issuer."
@@ -122,6 +142,8 @@ class Command(BaseCommand):
                 self._export(reconcile, options)
             elif options["end_inactive_sessions"]:
                 self._end_sessions(options)
+            elif options["restore_registered"]:
+                self._restore_registered(options)
             else:
                 self._copies(reconcile, options)
         except reconcile.StatusFileError as exc:
@@ -133,7 +155,7 @@ class Command(BaseCommand):
 
     def _export(self, reconcile, options):
         with _opened(options["export"], "w", self.stdout) as stream:
-            count, contradictory = reconcile.export_status(stream)
+            count, contradictory = reconcile.export_status(stream, guest_flag=options["guest_flag"])
         # stderr: stdout may be the file.
         self.stderr.write(f"exported {count} account(s)")
         if contradictory:
@@ -144,6 +166,11 @@ class Command(BaseCommand):
 
         done = settle_deactivated(dry_run=not options["apply"])
         self._report("inactive accounts with live sessions", done, options)
+
+    def _restore_registered(self, options):
+        from stapel_auth.guest_flag import restore_registered
+
+        self._report("accounts marked as guests", restore_registered(apply=options["apply"]), options)
 
     def _copies(self, reconcile, options):
         statuses, exported_at = None, ""
@@ -160,6 +187,8 @@ class Command(BaseCommand):
                 self.stdout.write(f"  {kind:<20}: {counts[kind]:<6} {advice}")
             self.stdout.write("Nothing was changed, and no event was moved.")
             return
+        if options["guest_flag"]:
+            guests = reconcile.reconcile_guest_flag(statuses)
         planned = reconcile.reconcile(statuses)
         unlisted = reconcile.copies_not_listed(statuses)
         refused = reconcile.refusals(
@@ -170,6 +199,17 @@ class Command(BaseCommand):
             raise CommandError("; ".join(refused) + ". Nothing was changed.")
         counts = reconcile.reconcile(statuses, apply=True) if options["apply"] else planned
         self._report("user copies", counts, options, unlisted=unlisted)
+        if options["guest_flag"]:
+            if options["apply"]:
+                guests = reconcile.reconcile_guest_flag(
+                    statuses, apply=True, confirm_guests=options["confirm_guests"]
+                )
+            self._report("guest flag of the copies", guests, options)
+            if guests["to_guest"] and not options["confirm_guests"]:
+                self.stdout.write(
+                    f"{guests['to_guest']} registered here and a guest at the issuer: left alone. Look at the "
+                    "issuer first (--restore-registered); --confirm-guests if the file is right"
+                )
         for reason in refused:
             self.stdout.write(f"--apply would be refused: {reason}")
 
@@ -178,7 +218,7 @@ class Command(BaseCommand):
     def _counts(self, what, counts, **notes):
         self.stdout.write(f"{what}:")
         for name, count in {**counts, **notes}.items():
-            self.stdout.write(f"  {name:<10}: {count}")
+            self.stdout.write(f"  {name:<16}: {count}")
 
     def _report(self, what, counts, options, **notes):
         self._counts(what, counts, **notes)
@@ -190,7 +230,7 @@ class Command(BaseCommand):
             timezone.now().isoformat(timespec="seconds"),
             " ".join(f"{name}={count}" for name, count in counts.items()),
         )
-        for flag in ("allow_stale", "confirm_bulk"):
+        for flag in ("allow_stale", "confirm_bulk", "confirm_guests"):
             audit += f" {flag}=yes" if options[flag] else ""
         # WARNING: a bulk status write must survive a default log level.
         logger.warning(audit)

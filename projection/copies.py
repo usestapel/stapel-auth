@@ -91,6 +91,12 @@ def set_active(copy, active: bool) -> bool:
     return True
 
 
+def set_guest_flag(copy, is_anonymous: bool, auth_type: str) -> None:
+    """Write whether the account is a guest, and how it signs in."""
+    copy.is_anonymous, copy.auth_type = is_anonymous, auth_type
+    copy.save(update_fields=["is_anonymous", "auth_type"])
+
+
 def drop_privileges(copy, payload: dict) -> None:
     """Take away what *payload* says the account no longer has; grant nothing."""
     changed = []
@@ -118,5 +124,5 @@ def erase(copy) -> None:
 
 __all__ = [
     "drop_privileges", "ended_at_issuer", "erase", "erased_clean", "holds_copies", "is_erased", "is_erased_payload",
-    "set_active",
+    "set_active", "set_guest_flag",
 ]

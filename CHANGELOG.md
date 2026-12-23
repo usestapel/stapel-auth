@@ -274,6 +274,16 @@ Added
   survivor. No phone or e-mail in its output; `--json` adds account ids, whether
   each contact was proved, and for a self-merge its time and door.
   `would_lose_credentials_at_first_proof` is the number to look at first.
+- `manage.py reconcile_user_activation --restore-registered [--apply]` (issuer):
+  counts accounts that are marked as guests although they registered (a sign-up
+  record, a verified contact or an OAuth identity), and with `--apply` clears the
+  mark one account at a time through the model.
+- `reconcile_user_activation --guest-flag`, off by default: `--export` adds
+  `is_anonymous,auth_type` to the status file and `--status` compares them with
+  the copies. A copy that says guest for a registered account is repaired; the
+  other direction is only counted unless `--confirm-guests` is given. Files
+  without the columns are read as before; a service on 0.57.2 refuses a file that
+  has them, so upgrade it first or export without the flag.
 - `RELEASED_LOGIN_RETENTION_DAYS` (180), purged by `cleanup_expired_requests`.
 - Events `user.account_claimed` `{user_id, kind, claimed_at}` (an account passed
   to the person who proved its contact) and `user.contact_released`
@@ -445,6 +455,22 @@ Nothing is removed from an account with TOTP, and none of its sessions ends,
 before its second factor is confirmed: such an account is never taken over. If
 its contact was never proved, the prover gets an account of their own and this
 one loses the contact.
+
+**Accounts that became guests again.** Until this release a token issued to a
+guest, used after the guest had registered, wrote `is_anonymous` and `auth_type`
+back to the account, on the issuer and on every copy. In this order:
+
+1. On the issuer, once every instance runs this release:
+   `manage.py reconcile_user_activation --restore-registered`, look at the
+   counts, then `--apply`.
+2. Then the copies: `manage.py emit_user_projection` on the issuer, or a fresh
+   `--export FILE --guest-flag` there and `--status FILE --guest-flag [--apply]`
+   in each service. Not before step 1: the file states what the issuer's rows
+   say.
+3. Until the stapel-core release that stops token sync from turning an existing
+   account back into a guest, an old token that is still valid can undo a copy
+   in another service, not the issuer's row. Repeat the comparison after the
+   tokens issued before the upgrade have expired.
 
 Upgrading from 0.37.0. No setting was renamed or removed. In order, then the
 0.55.x list below (its steps 3 to 7 apply as well):
