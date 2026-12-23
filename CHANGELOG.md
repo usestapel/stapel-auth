@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.57.2] — 2026-12-23
 
-Patch. No migration, no new setting, no new error key. Contract: paths,
+Patch (0.57.2). No migration, no new setting, no new error key. Contract: paths,
 parameters and bodies are unchanged; `docs/schema.v2.json` lists
 `error.401.account_disabled` under 401 of `token/refresh/`, `verify/`,
 `qr/{key}/confirm/` and `password/change/otp/verify/`. `docs/schema*.json` also carry one
@@ -170,10 +170,10 @@ goes on parking inactive events.
 - A copy with a real username and an erased e-mail address is treated as erased
   here (it receives no updates and cannot be reactivated in that service) until
   the repair command or an erased event completes it; run the repair before or
-  together with the stapel-core 0.107.4 upgrade.
-- A ban record written with stapel-core's `blacklist_user()` is not an account
-  block: it expires (2 hours by default) and does not stop a password sign-in;
-  to block an account use `deactivate_user()`.
+  together with the upgrade to the next stapel-core release.
+- A ban record written with stapel-core's `blacklist_user()` is temporary and
+  does not end the account's access: to block an account use
+  `deactivate_user()`.
 
 ## [0.57.1] — 2026-12-16
 

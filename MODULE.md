@@ -508,7 +508,8 @@ off and `stapel_auth` installed, "with copies" one with it on and without
 `stapel_auth`. Anything else is refused. The event handler asks the same
 `projection.copies.holds_copies()`, which also answers for an undeclared
 setting: with `stapel_auth` installed the users are the originals, and events
-leave them alone.
+leave them alone. With `stapel_auth` installed and the setting on, the command
+refuses but events are still applied to the originals: declare `False` there.
 
 | Where | Arguments | What |
 |---|---|---|
