@@ -3,7 +3,8 @@
 - **Every mint path refuses it.** :data:`MINT_PATHS` names every function of
   this package that mints a token (or asks the session minter for one) with how
   it is exercised here. The scan of the source must find exactly these: a new
-  mint path fails until it is registered, and a registered one is run.
+  mint path fails until it is registered, and a registered one is run. What
+  the scan cannot see is listed at :func:`_scan`.
 - **The sessions end with the flag**, whoever writes it, and stay ended after
   a reactivation.
 
@@ -247,6 +248,9 @@ def _scan():
     Any use of a minter's name counts, called or handed on. Bounded by the
     names in :data:`MINTERS` and by this package's source; a mint inside
     stapel-core is not seen (``test_core_mints_nothing_from_its_refresh``).
+    Nor are: a minter reached by a computed name (``getattr(provider, name)``),
+    a token encoded directly (``jwt.encode``), and a second mint inside a
+    function that is registered already.
     """
     found, aliased = {}, []
     for file in sorted(_REPO_ROOT.rglob("*.py")):
@@ -373,6 +377,47 @@ def test_a_door_hands_an_inactive_account_nothing(door):
     user.refresh_from_db()
     _assert_no_token(door(user))
     assert UserSession.objects.filter(user=user).count() == 1
+
+
+def _erase_account(user):
+    from stapel_core.gdpr.identity import anonymize_identity
+
+    anonymize_identity(User.objects.get(pk=user.pk))
+
+
+def _delete_account(user):
+    User.objects.get(pk=user.pk).delete()
+
+
+@pytest.mark.parametrize("end, key", [
+    (_switch_off, ERR_401_ACCOUNT_DISABLED),
+    (_erase_account, ERR_401_ACCOUNT_DISABLED),
+    (_delete_account, "error.401.user_not_found"),
+])
+def test_no_door_vouches_for_a_token_of_an_ended_account(end, key):
+    """The two endpoints and the host's helper that answer whether a token is
+    good. The token has no session row, so nothing blacklists it: the account
+    itself is checked."""
+    from stapel_auth.models import ServiceAPIKey
+
+    service = ServiceAPIKey.objects.create(name="svc", key=f"svc-{uuid.uuid4().hex}", is_active=True)
+    user = _user()
+    token = {"token": TokenService.create_tokens_for_user(user)["access"]}
+
+    def ask():
+        return (
+            APIClient().post(reverse("verify_token"), token, format="json"),
+            APIClient().post(reverse("oauth2_introspect"), token, format="json", HTTP_X_API_KEY=service.key),
+        )
+
+    verified, introspected = ask()
+    assert verified.data["valid"] is True and introspected.data["active"] is True
+    assert TokenService.verify_token(token["token"])["user_id"] == str(user.pk)
+    end(user)
+    assert TokenService.verify_token(token["token"]) is None
+    verified, introspected = ask()
+    assert (verified.status_code, verified.data["localizable_error"]) == (401, key)
+    assert (introspected.status_code, introspected.data) == (200, {"active": False})
 
 
 def test_a_guest_session_ends_with_the_account():

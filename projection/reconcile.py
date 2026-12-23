@@ -12,15 +12,24 @@ holds ids and flags, no contact and no name.
 """
 import csv
 import json
+from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import router, transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from . import copies
 
 BATCH = 500
+
+#: The oldest status file ``--apply`` takes.
+MAX_AGE = timedelta(hours=24)
+#: How far ahead of this host's clock the file may be dated.
+CLOCK_SKEW = timedelta(minutes=5)
+#: The largest share of the copies one run deactivates or erases unconfirmed.
+BULK_SHARE = 0.10
 
 _TRUE = {"true", "t", "1"}
 _FALSE = {"false", "f", "0"}
@@ -33,19 +42,24 @@ class StatusFileError(ValueError):
 # ── the issuer's side ───────────────────────────────────────────────────────
 
 
-def export_status(stream) -> int:
-    """Write every account's id and status to *stream*; returns the count."""
+def export_status(stream) -> tuple[int, int]:
+    """Write every account's id and status to *stream*. Returns how many, and
+    how many of them have the shape of an erased account but are active: those
+    are written as active, not erased, and somebody should look at them."""
     User = get_user_model()
     stream.write(f"# exported_at={timezone.now().isoformat()}\n")
     out = csv.writer(stream, lineterminator="\n")
     out.writerow(["id", "is_active", "erased"])
-    count = 0
+    count = contradictory = 0
     rows = User._default_manager.order_by("pk").only("pk", "username", "email", "is_active")
     for row in rows.iterator(chunk_size=BATCH):
         erased = copies.is_erased_payload({"username": row.username, "email": row.email})
+        if erased and row.is_active:
+            contradictory += 1
+            erased = False
         out.writerow([row.pk, str(bool(row.is_active)).lower(), str(erased).lower()])
         count += 1
-    return count
+    return count, contradictory
 
 
 # ── the status file ─────────────────────────────────────────────────────────
@@ -74,7 +88,10 @@ def read_status(stream) -> tuple[dict, str]:
             if key == "exported_at":
                 exported_at = value
             continue
-        cells = [cell.strip() for cell in next(csv.reader([line]))]
+        try:
+            cells = [cell.strip() for cell in next(csv.reader([line]))]
+        except csv.Error as exc:
+            raise StatusFileError(f"line {number}: {exc}") from None
         if header is None:
             header = cells
             if header not in (["id", "is_active"], ["id", "is_active", "erased"]):
@@ -92,6 +109,8 @@ def read_status(stream) -> tuple[dict, str]:
             _flag(cells[1], number, "is_active"),
             _flag(cells[2], number, "erased") if len(cells) == 3 else False,
         )
+        if status == (True, True):
+            raise StatusFileError(f"line {number}: {pk} is listed as active and erased")
         if statuses.setdefault(pk, status) != status:
             raise StatusFileError(f"line {number}: {pk} is listed twice with different values")
     if not statuses:
@@ -106,11 +125,11 @@ OUTCOMES = ("activate", "deactivate", "erase", "unchanged", "held", "absent")
 
 
 def _outcome(copy, active: bool, erased: bool) -> str:
-    if copies.is_erased(copy):
-        # An erased copy only ever goes down.
-        return "deactivate" if copy.is_active else "unchanged"
     if erased:
-        return "erase"
+        return "unchanged" if copies.erased_clean(copy) else "erase"
+    if copies.is_erased(copy):
+        # An erased copy is never switched on.
+        return "deactivate" if copy.is_active and not active else "unchanged"
     if bool(copy.is_active) == active:
         return "unchanged"
     if not active:
@@ -153,6 +172,34 @@ def reconcile(statuses: dict, *, apply: bool = False) -> dict:
     return counts
 
 
+def refusals(exported_at: str, counts: dict, *, allow_stale=False, confirm_bulk=False) -> list[str]:
+    """Why an applied run must not go ahead: *counts* is what a dry run of the
+    same file returned. What ``erase`` does cannot be undone."""
+    found = []
+    if not allow_stale:
+        try:
+            written = parse_datetime(exported_at)
+        except ValueError:
+            written = None
+        now = timezone.now()
+        if written is None or timezone.is_naive(written):
+            found.append("the file does not say when it was exported (exported_at with a time zone); --allow-stale overrides")
+        elif written < now - MAX_AGE:
+            found.append(
+                f"the file is older than {MAX_AGE // timedelta(hours=1)} hours; export it again (--allow-stale overrides)"
+            )
+        elif written > now + CLOCK_SKEW:
+            found.append("the file is dated in the future; check the clocks (--allow-stale overrides)")
+    total = get_user_model()._default_manager.count()
+    taken = counts["deactivate"] + counts["erase"]
+    if taken > total * BULK_SHARE and not confirm_bulk:
+        found.append(
+            f"it would deactivate or erase {taken} of {total} copies, more than {BULK_SHARE:.0%}; "
+            "--confirm-bulk if that is right"
+        )
+    return found
+
+
 def copies_not_listed(statuses: dict) -> int:
     """How many copies here the status file does not name."""
     listed = 0
@@ -187,14 +234,14 @@ def read_events(stream):
     if text.lstrip().startswith("["):
         try:
             return json.loads(text)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise StatusFileError(f"the events file is not valid JSON: {exc}") from None
     events = []
     for line in text.splitlines():
         if line.strip():
             try:
                 events.append(json.loads(line))
-            except ValueError:
+            except (ValueError, RecursionError):
                 events.append(None)
     return events
 

@@ -2124,6 +2124,11 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
             user_id = payload.get("user_id")
             user = User.objects.get(id=user_id)
+            # The token check above knows the token, not the account.
+            from stapel_auth.sessions.guard import account_disabled_error
+
+            if account_disabled_error(user) is not None:
+                return StapelErrorResponse(401, ERR_401_ACCOUNT_DISABLED)
 
             verify_dto = TokenVerifyResponse(valid=True, user=user)
             return StapelResponse(

@@ -15,13 +15,22 @@ side). Only an active account on an active (or missing) copy gets that far.
 
 | copy | payload | result |
 |---|---|---|
-| erased | any | nothing written (a flag still up goes down) |
+| erased, nothing personal left | any | nothing |
+| erased name or address, the rest refilled | erased shape | anonymised again |
+| erased name or address | any other | status off if the payload says so, privileges only removed |
 | any other | erased shape | the copy is anonymised |
 | missing | erased shape or inactive | nothing; no row is inserted |
 | any | inactive | ``is_active`` off, privileges only removed, no identity |
 | any | active, but the issuer's revocation store says deactivated or deleted | nothing: the event is older |
 | inactive | active | ``is_active`` on, privileges only removed, no identity |
-| active or missing | active | core's get-or-create and field sync |
+| inactive | no ``is_active`` | nothing |
+| active or missing | active, or no ``is_active`` | core's get-or-create and field sync |
+
+Two answers leave a trace for the operator, because the copy may now differ
+from the issuer: a WARNING that starts with a stable key and one count on
+:data:`METRIC`. :data:`IGNORED`: an event that is not inactive met a published
+end. :data:`STORE_UNREADABLE`: the end could not be looked up and the event is
+raised back to the transport.
 
 Every row of the table is idempotent, and an inactive payload never raises, so
 it is never retried or parked. Events carry no per-user version: one replayed
@@ -35,6 +44,13 @@ from stapel_core.comm import on_action
 from stapel_auth.events import EVENT_USER_CREATED, EVENT_USER_UPDATED
 
 logger = logging.getLogger(__name__)
+
+#: The first word of each WARNING, and the ``reason`` label of the counter.
+IGNORED = "user_projection_event_ignored"
+STORE_UNREADABLE = "user_projection_store_unreadable"
+
+#: Counter in stapel-core's metrics facade.
+METRIC = "stapel_auth_user_projection_unapplied_total"
 
 __all__ = ["apply_user_projection"]
 
@@ -108,13 +124,22 @@ def _materialise(payload: dict):
     return get_or_create_user_from_jwt(payload)
 
 
+def _count(reason: str) -> None:
+    from stapel_core.observability.metrics import counter
+
+    counter(METRIC, labels={"reason": reason}, description="User events the projection did not apply")
+
+
 def _settled_here(copy, user_id, payload: dict, active) -> bool:
     """Apply the account's status to *copy*. False: core's writer goes on."""
     from . import copies
 
-    if copy is not None and copies.is_erased(copy):
+    if copy is not None and copies.is_erased(copy) and (
+        copies.erased_clean(copy) or not copies.is_erased_payload(payload)
+    ):
         if active is False:
             copies.set_active(copy, False)
+        copies.drop_privileges(copy, payload)
         return True
     if copies.is_erased_payload(payload):
         if copy is not None:
@@ -125,11 +150,21 @@ def _settled_here(copy, user_id, payload: dict, active) -> bool:
             copies.set_active(copy, False)
             copies.drop_privileges(copy, payload)
         return True
-    if copies.ended_at_issuer(user_id):
-        logger.info(
-            "user projection %s ignored: the issuer has deactivated or deleted "
-            "the account since this event", user_id,
+    try:
+        ended = copies.ended_at_issuer(user_id)
+    except Exception:
+        logger.warning(
+            "%s user=%s: the revocation store cannot be read, the event goes back to its transport",
+            STORE_UNREADABLE, user_id,
         )
+        _count(STORE_UNREADABLE)
+        raise
+    if ended:
+        logger.warning(
+            "%s user=%s: the revocation store says the account is deactivated or deleted",
+            IGNORED, user_id,
+        )
+        _count(IGNORED)
         return True
     if copy is not None and not copy.is_active:
         # Status only. The rest of the payload lands with the next event or

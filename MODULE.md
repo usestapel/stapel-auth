@@ -469,34 +469,58 @@ does). `projection/handlers.py` decides this before core's writer runs:
 
 | Copy | Payload | Result |
 |---|---|---|
-| erased shape | any | nothing written (a flag still up goes down) |
+| erased, nothing personal left | any | nothing |
+| erased name or address, the rest refilled | erased shape | anonymised again |
+| erased name or address | any other | `is_active` off if the payload says so, privileges only removed, no identity |
 | any other | erased shape | the copy is anonymised |
 | none | erased shape, or inactive | nothing; no row is inserted |
 | any | inactive | `is_active` off, privileges only removed, no identity |
 | any | active, while the issuer's revocation store says deactivated or deleted | nothing: the event is older |
 | inactive | active | `is_active` on, privileges only removed, no identity |
-| active or none | active | core's get-or-create and field sync |
+| inactive | no `is_active` | nothing |
+| active or none | active, or no `is_active` | core's get-or-create and field sync |
 
 An inactive payload never raises, so it is never retried or parked. Known
 limit: events carry no per-user version, so event order is not guaranteed. An
 old event replayed out of order can still move a copy's status, or put an older
 address on an active copy, until the next event. Do not replay parked `user.*`
-events; purge them and run `emit_user_projection` on the issuer.
+events; purge them and run `emit_user_projection` on the issuer. A copy that
+missed a reactivation stays inactive, whatever a token says: save the account
+with its flag on the issuer (that lifts the store entry), then announce it with
+`user_projection.replay()`.
+
+**What to alert on.** An event the projection did not apply is logged at
+WARNING by `stapel_auth.projection.handlers`, with a stable first word, and
+counted on `stapel_auth_user_projection_unapplied_total` (stapel-core's metrics
+facade, default namespace) under the same word as `reason`:
+
+| Key | When | The copy |
+|---|---|---|
+| `user_projection_event_ignored` | the event is not inactive, the revocation store says deactivated or deleted | may miss a reactivation; harmless if the event is old |
+| `user_projection_store_unreadable` | the store could not be read | unchanged; the event is retried, then parked (`bus_dlq_total`) |
+
+The dry run below measures the same thing offline.
 
 **Repairing the copies.** `manage.py reconcile_user_activation`; nothing is
 written to a database without `--apply`, and no service calls another.
+`JWT_CREATE_USERS_FROM_TOKEN` must be declared; "issuer" is a service with it
+off and `stapel_auth` installed, "with copies" one with it on and without
+`stapel_auth`. Anything else is refused.
 
 | Where | Arguments | What |
 |---|---|---|
 | issuer | `--export FILE` | `id,is_active,erased` of every account (no contact, no name) |
 | issuer | `--end-inactive-sessions [--apply]` | revokes live sessions of accounts that are inactive |
-| each service with copies | `--status FILE [--apply] [--actor NAME]` | counts, then writes: `activate`, `deactivate`, `erase` (anonymised), `unchanged`, `held` (the file says active, the revocation store says ended: left alone), `absent` (no copy here, none is made), `unlisted` (a copy the file does not name: left alone) |
+| each service with copies | `--status FILE [--apply [--allow-stale] [--confirm-bulk]] [--actor NAME]` | counts, then writes: `activate`, `deactivate`, `erase` (anonymised), `unchanged`, `held` (the file says active, the revocation store says ended: left alone), `absent` (no copy here, none is made), `unlisted` (a copy the file does not name: left alone) |
 | each service with copies | `--inspect-events FILE [--status FILE]` | counts parked events (a JSON array or one JSON event per line) by what to do with them; never writes |
 
 An applied run locks the rows, decides again under the lock, can be repeated,
 and prints and logs (WARNING, `stapel_auth.projection.reconcile`) one audit
 line with who, when and the counts. The file is a snapshot: export right before
-applying.
+applying. `--apply` refuses a file older than 24 hours, dated in the future or
+undated (`--allow-stale`), and a run that would deactivate or erase more than
+10% of the copies (`--confirm-bulk`); the dry run says so in advance. A row that
+is both active and erased refuses the file.
 
 **Backfill.** The observer only sees writes made after it is installed, so
 accounts that predate the release are invisible to a consumer's table — the
@@ -552,8 +576,9 @@ the service functions, the admin, and a management shell all announce
 exactly once, and a no-op re-save announces nothing.
 
 **The sessions end with the flag.** On `True → False` the same observer revokes
-every session of the account in the transaction that writes the flag, and
-blacklists their tokens after the commit. A reactivation restores none of them:
+every session of the account, in the same transaction as the flag when there is
+one (a bare `save()` in autocommit commits the flag first), and blacklists
+their tokens after the commit. A reactivation restores none of them:
 the person signs in again. `token/refresh/` refuses an inactive account by
 itself as well (401 `error.401.account_disabled`, sessions revoked,
 `login_denied` audited).

@@ -1,18 +1,24 @@
 """Repair ``is_active`` on the user copies other services hold.
 
-On the issuer (``JWT_CREATE_USERS_FROM_TOKEN`` off)::
+``JWT_CREATE_USERS_FROM_TOKEN`` must be set in the settings, so that the
+command knows which side it is on.
+
+On the issuer (``False``, with ``stapel_auth`` installed)::
 
     manage.py reconcile_user_activation --export users-status.csv
     manage.py reconcile_user_activation --end-inactive-sessions [--apply]
 
-In every service that installs ``stapel_auth.projection``::
+In every service that holds copies (``True``, with ``stapel_auth.projection``
+and without ``stapel_auth``)::
 
-    manage.py reconcile_user_activation --status users-status.csv [--apply]
+    manage.py reconcile_user_activation --status users-status.csv [--apply [--allow-stale] [--confirm-bulk]]
     manage.py reconcile_user_activation --inspect-events parked.jsonl [--status users-status.csv]
 
 Nothing is written to a database without ``--apply``. ``-`` means stdout for
 ``--export`` and stdin for the other files. An applied run prints and logs one
-audit line: who, when, counts.
+audit line: who, when, counts. ``--apply`` refuses a status file that is too old
+or undated, and a run that would deactivate or erase a large share of the
+copies, until told otherwise; the dry run says so in advance.
 """
 import getpass
 import logging
@@ -20,6 +26,7 @@ import os
 import sys
 from contextlib import contextmanager
 
+from django.apps import apps
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
@@ -32,12 +39,12 @@ def _opened(path: str, mode: str, std):
     if path == "-":
         yield std
         return
+    # An error while reading or writing arrives here too, through the yield.
     try:
-        stream = open(path, mode, encoding="utf-8")
+        with open(path, mode, encoding="utf-8") as stream:
+            yield stream
     except OSError as exc:
-        raise CommandError(f"cannot open {path}: {exc.strerror}") from None
-    with stream:
-        yield stream
+        raise CommandError(f"cannot use {path}: {exc.strerror or exc}") from None
 
 
 def _operator() -> str:
@@ -71,12 +78,25 @@ class Command(BaseCommand):
             help="Copy: the file --export wrote. Alone: compare the copies with it.",
         )
         parser.add_argument("--apply", action="store_true", help="Write the changes. Without it: a dry run.")
+        parser.add_argument(
+            "--allow-stale", action="store_true",
+            help="With --status --apply: take a file older than 24 hours, or one that does not say when it was exported.",
+        )
+        parser.add_argument(
+            "--confirm-bulk", action="store_true",
+            help="With --status --apply: go ahead although more than 10%% of the copies would be deactivated or erased.",
+        )
         parser.add_argument("--actor", default="", help="Who runs this, for the audit line (default: the OS user).")
 
     def handle(self, *args, **options):
         from stapel_auth.projection import reconcile
 
-        holds_copies = bool(getattr(settings, "JWT_CREATE_USERS_FROM_TOKEN", True))
+        if not hasattr(settings, "JWT_CREATE_USERS_FROM_TOKEN"):
+            raise CommandError(
+                "Set JWT_CREATE_USERS_FROM_TOKEN in the settings first: False on the issuer, True where "
+                "the users are copies. This command does not guess which side it is on."
+            )
+        holds_copies = bool(settings.JWT_CREATE_USERS_FROM_TOKEN)
         on_issuer = bool(options["export"] or options["end_inactive_sessions"])
         if not on_issuer and not (options["status"] or options["inspect_events"]):
             raise CommandError("Say what to do: --export, --end-inactive-sessions, --status or --inspect-events.")
@@ -92,6 +112,11 @@ class Command(BaseCommand):
             raise CommandError(
                 "This service owns its user table (JWT_CREATE_USERS_FROM_TOKEN is off): there are no copies to repair."
             )
+        if on_issuer != apps.is_installed("stapel_auth"):
+            raise CommandError(
+                "stapel_auth is not installed here: this is not the issuer." if on_issuer else
+                "stapel_auth is installed here, so this is the issuer: its users are the originals, not copies."
+            )
         try:
             if options["export"]:
                 self._export(reconcile, options)
@@ -101,20 +126,20 @@ class Command(BaseCommand):
                 self._copies(reconcile, options)
         except reconcile.StatusFileError as exc:
             raise CommandError(f"{exc}. Nothing was changed.") from None
+        except UnicodeDecodeError:
+            raise CommandError("The file is not UTF-8 text. Nothing was changed.") from None
 
     # ── the modes ──
 
     def _export(self, reconcile, options):
         with _opened(options["export"], "w", self.stdout) as stream:
-            count = reconcile.export_status(stream)
+            count, contradictory = reconcile.export_status(stream)
         # stderr: stdout may be the file.
         self.stderr.write(f"exported {count} account(s)")
+        if contradictory:
+            self.stderr.write(f"{contradictory} of them look erased but are active: written as active, look at them")
 
     def _end_sessions(self, options):
-        from django.apps import apps
-
-        if not apps.is_installed("stapel_auth"):
-            raise CommandError("stapel_auth is not installed here: this service has no sessions.")
         from stapel_auth.activation import settle_deactivated
 
         done = settle_deactivated(dry_run=not options["apply"])
@@ -135,15 +160,28 @@ class Command(BaseCommand):
                 self.stdout.write(f"  {kind:<20}: {counts[kind]:<6} {advice}")
             self.stdout.write("Nothing was changed, and no event was moved.")
             return
-        counts = reconcile.reconcile(statuses, apply=options["apply"])
-        self._report("user copies", counts, options, unlisted=reconcile.copies_not_listed(statuses))
+        planned = reconcile.reconcile(statuses)
+        unlisted = reconcile.copies_not_listed(statuses)
+        refused = reconcile.refusals(
+            exported_at, planned, allow_stale=options["allow_stale"], confirm_bulk=options["confirm_bulk"],
+        )
+        if options["apply"] and refused:
+            self._counts("user copies", planned, unlisted=unlisted)
+            raise CommandError("; ".join(refused) + ". Nothing was changed.")
+        counts = reconcile.reconcile(statuses, apply=True) if options["apply"] else planned
+        self._report("user copies", counts, options, unlisted=unlisted)
+        for reason in refused:
+            self.stdout.write(f"--apply would be refused: {reason}")
 
     # ── output ──
 
-    def _report(self, what, counts, options, **notes):
+    def _counts(self, what, counts, **notes):
         self.stdout.write(f"{what}:")
         for name, count in {**counts, **notes}.items():
             self.stdout.write(f"  {name:<10}: {count}")
+
+    def _report(self, what, counts, options, **notes):
+        self._counts(what, counts, **notes)
         if not options["apply"]:
             self.stdout.write("DRY RUN: nothing was changed. Run again with --apply to write.")
             return
@@ -152,6 +190,8 @@ class Command(BaseCommand):
             timezone.now().isoformat(timespec="seconds"),
             " ".join(f"{name}={count}" for name, count in counts.items()),
         )
+        for flag in ("allow_stale", "confirm_bulk"):
+            audit += f" {flag}=yes" if options[flag] else ""
         # WARNING: a bulk status write must survive a default log level.
         logger.warning(audit)
         self.stdout.write(audit)

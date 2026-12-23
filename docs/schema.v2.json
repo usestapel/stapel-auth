@@ -11602,6 +11602,7 @@
             },
             "description": "",
             "x-stapel-errors": [
+              "error.401.account_disabled",
               "error.401.token_invalid",
               "error.401.token_revoked",
               "error.401.user_not_found"

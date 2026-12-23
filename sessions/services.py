@@ -76,10 +76,17 @@ class TokenService:
 
     @staticmethod
     def verify_token(token):
-        """Verify JWT token and return payload"""
+        """The payload of a valid access token whose account exists and is
+        active now, else ``None``."""
         try:
+            from django.contrib.auth import get_user_model
             from stapel_core.django.jwt.provider import jwt_provider
-            return jwt_provider.validate_token(token)
+
+            payload = jwt_provider.validate_token(token)
+            if not payload:
+                return None
+            user = get_user_model().objects.filter(pk=payload.get("user_id")).first()
+            return payload if user is not None and user.is_active else None
         except Exception as e:
             logger.error(f"Failed to verify token: {e}")
             return None

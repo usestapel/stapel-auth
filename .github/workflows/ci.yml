@@ -111,6 +111,8 @@ jobs:
   # (test_oauth_server_connection_notice_pg); and the activity consumer racing
   # the disconnect, erasure, the user's deletion and the retention purge
   # (test_oauth_server_activity_pg).
+  # The last four modules cover a deactivation racing refreshes and the
+  # row-locked writes of the user copies.
   concurrency:
     runs-on: ubuntu-latest
     services:
@@ -137,7 +139,7 @@ jobs:
           STAPEL_TEST_DATABASE_URL: postgres://postgres:stapel@127.0.0.1:5432/auth_test
         # The suite asserts the variable was honoured, so this job cannot go
         # green by quietly running on SQLite.
-        run: python -m pytest --pyargs stapel_auth.tests.test_sso_identity_race stapel_auth.tests.test_oauth_server_race_pg stapel_auth.tests.test_oauth_server_connections_pg stapel_auth.tests.test_oauth_server_connected_apps_pg stapel_auth.tests.test_oauth_server_connection_notice_pg stapel_auth.tests.test_oauth_server_activity_pg stapel_auth.tests.test_oauth_server_assertion stapel_auth.tests.test_oauth_server_storable -q -v
+        run: python -m pytest --pyargs stapel_auth.tests.test_sso_identity_race stapel_auth.tests.test_oauth_server_race_pg stapel_auth.tests.test_oauth_server_connections_pg stapel_auth.tests.test_oauth_server_connected_apps_pg stapel_auth.tests.test_oauth_server_connection_notice_pg stapel_auth.tests.test_oauth_server_activity_pg stapel_auth.tests.test_oauth_server_assertion stapel_auth.tests.test_oauth_server_storable stapel_auth.tests.test_inactive_account_race_pg stapel_auth.tests.test_inactive_account_sessions stapel_auth.tests.test_projection_status stapel_auth.tests.test_reconcile_user_activation -q -v
 
   core-main:
     # Advisory / early-warning job — installs stapel-core (and any sibling)

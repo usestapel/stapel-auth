@@ -29,6 +29,19 @@ def is_erased(row) -> bool:
     return any(_markers(getattr(row, "username", ""), getattr(row, "email", "")))
 
 
+def erased_clean(row) -> bool:
+    """Erased shape with nothing personal and no privilege left on it. A row
+    can have the name and still carry the rest: core's field sync never writes
+    ``username``, so it can refill the other columns of an erased row."""
+    from stapel_core.gdpr.identity import IDENTITY_FIELDS
+
+    left = {*IDENTITY_FIELDS, "is_active", "is_staff", "is_superuser", "staff_roles"} - {"username", "email"}
+    return (
+        all(_markers(getattr(row, "username", ""), getattr(row, "email", "")))
+        and not any(getattr(row, name, None) for name in left)
+    )
+
+
 def is_erased_payload(payload: dict) -> bool:
     """Does *payload* describe an erased account? Both markers are needed:
     the answer anonymises a copy, which cannot be undone."""
@@ -87,4 +100,6 @@ def erase(copy) -> None:
     logger.info("user copy %s anonymised: the account is erased at the issuer", copy.pk)
 
 
-__all__ = ["drop_privileges", "ended_at_issuer", "erase", "is_erased", "is_erased_payload", "set_active"]
+__all__ = [
+    "drop_privileges", "ended_at_issuer", "erase", "erased_clean", "is_erased", "is_erased_payload", "set_active",
+]

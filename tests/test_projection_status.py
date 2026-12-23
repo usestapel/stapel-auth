@@ -12,6 +12,7 @@ import uuid
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.management import call_command
 from stapel_core.bus import Event
 from stapel_core.comm.actions import deliver_to_subscribers
 from stapel_core.comm.registry import action_registry
@@ -94,6 +95,32 @@ class Fleet:
 @pytest.fixture
 def fleet(settings):
     return Fleet(settings)
+
+
+@pytest.fixture
+def unapplied(caplog):
+    """What an operator sees: ``([(metric, labels)], [warning])`` so far, the
+    metric under the name its backend gets."""
+    from stapel_core.observability import metrics
+    from stapel_core.observability.backends import NoopMetricsBackend
+
+    counted = []
+
+    class Recorder(NoopMetricsBackend):
+        def counter(self, name, value=1.0, labels=None, **kwargs):
+            if "user_projection" in name:
+                counted.append((name, dict(labels or {}), value))
+
+    metrics.set_backend(Recorder())
+    yield lambda: (
+        counted,
+        [r.getMessage() for r in caplog.records if r.name == handlers.__name__ and r.levelname == "WARNING"],
+    )
+    metrics.set_backend(None)
+
+
+def _values(fleet):
+    return User.objects.filter(pk=fleet.pk).values().first()
 
 
 def _off(user):
@@ -203,7 +230,180 @@ def test_an_unreadable_revocation_store_is_retried_not_dropped(fleet, monkeypatc
     assert [type(e) for e in fleet.deliver(created)] == [ConnectionError]
 
 
+# ── what an operator sees ──
+
+METRIC = "stapel_auth_user_projection_unapplied_total"
+
+
+@pytest.mark.parametrize("copy", [{"is_active": False}, {}, {"absent": True}])
+def test_an_ignored_event_is_reported(fleet, unapplied, copy):
+    old = fleet.sent[0]
+    fleet.copy(**copy)
+    deactivation.deactivate_user(fleet.pk)
+    assert fleet.deliver(old) == []
+    key = "user_projection_event_ignored"
+    counted, (warning,) = unapplied()
+    assert counted == [(METRIC, {"reason": key}, 1)]
+    assert warning.startswith(f"{key} user={fleet.pk}")
+    assert REAL["email"] not in warning and REAL["phone"] not in warning
+
+
+def test_an_unreadable_store_is_reported(fleet, unapplied, monkeypatch):
+    from stapel_core.core import revocation_store
+
+    def down():
+        raise ConnectionError("store down")
+
+    created = fleet.sent[0]
+    fleet.copy(email="old@example.org")
+    before = _values(fleet)
+    monkeypatch.setattr(revocation_store, "revocation_cache", down)
+    assert [type(e) for e in fleet.deliver(created)] == [ConnectionError]
+    assert _values(fleet) == before
+    key = "user_projection_store_unreadable"
+    counted, (warning,) = unapplied()
+    assert counted == [(METRIC, {"reason": key}, 1)]
+    assert warning.startswith(f"{key} user={fleet.pk}")
+
+
+def test_an_applied_event_reports_nothing(fleet, unapplied):
+    created, off, on = fleet.sent[0], fleet.issuer(_off), fleet.issuer(_on)
+    fleet.copy()
+    for event in (created, off, on):
+        assert fleet.deliver(event) == []
+    # The issuer has ended the account and the event says so too: not a loss.
+    deactivation.deactivate_user(fleet.pk)
+    assert fleet.deliver(off) == []
+    assert unapplied() == ([], [])
+
+
+# ── a payload that does not say ──
+
+
+@pytest.fixture
+def silent(fleet):
+    """An event of an issuer that does not send ``is_active``: it says nothing
+    about the status, so it never moves it. An active or missing copy is
+    synced as from a token; an inactive one is left exactly as it is."""
+    event = fleet.sent[0]
+    del event["payload"]["is_active"]
+    return event
+
+
+def test_without_a_status_an_active_copy_is_synced(fleet, silent):
+    fleet.copy(email="old@example.org")
+    assert fleet.deliver(silent) == []
+    assert fleet.identity() == fleet.real and fleet.row.is_active is True
+
+
+def test_without_a_status_a_missing_copy_is_made(fleet, silent):
+    fleet.copy(absent=True)
+    assert fleet.deliver(silent) == []
+    assert fleet.identity() == fleet.real and fleet.row.is_active is True
+
+
+def test_without_a_status_an_inactive_copy_is_left_alone(fleet, silent):
+    fleet.copy(email="old@example.org", is_active=False, is_staff=True)
+    before = _values(fleet)
+    assert fleet.deliver(silent) == []
+    assert _values(fleet) == before
+
+
+def test_without_a_status_a_published_end_still_counts(fleet, silent, unapplied):
+    fleet.copy(email="old@example.org")
+    before = _values(fleet)
+    deactivation.deactivate_user(fleet.pk)
+    assert fleet.deliver(silent) == []
+    assert _values(fleet) == before
+    assert [labels["reason"] for _, labels, _ in unapplied()[0]] == ["user_projection_event_ignored"]
+
+
+# ── a reactivation that never arrived ──
+
+
+def test_a_lost_reactivation_is_announced_again(fleet):
+    """The remedy MODULE.md gives: save the account with its flag, then
+    announce it. The save has to lift the published end although the flag does
+    not change, or the copy would ignore the announcement."""
+    off = fleet.issuer(_off)
+    fleet.issuer(_on)  # lost
+    deactivation.deactivate_user(fleet.pk)  # and the store still says ended
+
+    fleet.user.is_active = True
+    fleet.user.save(update_fields=["is_active"])
+    assert not deactivation.is_user_deactivated(fleet.pk)
+    fleet._drain()
+    call_command("emit_user_projection", verbosity=0)
+    (again,) = fleet._drain()
+
+    fleet.copy()
+    assert fleet.deliver(off) == []
+    assert fleet.row.is_active is False
+    assert fleet.deliver(again) == []
+    assert fleet.row.is_active is True and fleet.identity() == fleet.real
+
+
 # ── erased accounts ──
+
+
+def _refill(fleet):
+    """An erased copy whose other columns an earlier release wrote back."""
+    anonymize_identity(fleet.row)
+    User.objects.filter(pk=fleet.pk).update(**REAL, is_staff=True, is_superuser=True)
+    cache.clear()
+    assert copies.is_erased(fleet.row) and not copies.erased_clean(fleet.row)
+
+
+def test_the_erased_event_repairs_a_refilled_copy(fleet):
+    erased = fleet.issuer(_erase)
+    fleet.copy()
+    _refill(fleet)
+    assert fleet.deliver(erased) == []
+    row = fleet.row
+    assert copies.erased_clean(row)
+    assert (row.phone, row.is_active, row.is_staff, row.is_superuser) == (None, False, False, False)
+    assert row.email != REAL["email"]
+    # Clean now: a redelivery changes no column.
+    before = _values(fleet)
+    assert fleet.deliver(erased) == []
+    assert _values(fleet) == before
+
+
+def test_no_event_touches_a_clean_erased_copy(fleet):
+    created, off, on, erased = fleet.sent[0], fleet.issuer(_off), fleet.issuer(_on), fleet.issuer(_erase)
+    created["payload"].update(is_staff=True, is_superuser=True)
+    fleet.copy()
+    anonymize_identity(fleet.row)
+    cache.clear()
+    before = _values(fleet)
+    for event in (created, off, on, erased):
+        assert fleet.deliver(event) == []
+        assert _values(fleet) == before
+
+
+def test_a_refilled_copy_only_loses_with_any_other_event(fleet):
+    """An event that is not in erased shape cannot say the account is erased:
+    privileges and status go down, the rest waits for one that can."""
+    off = fleet.issuer(_off)
+    fleet.copy()
+    _refill(fleet)
+    User.objects.filter(pk=fleet.pk).update(is_active=True)
+    name = fleet.row.username
+    assert fleet.deliver(off) == []
+    row = fleet.row
+    assert (row.is_active, row.is_staff, row.is_superuser) == (False, False, False)
+    assert (row.username, row.email) == (name, REAL["email"])
+
+
+def test_an_active_account_with_an_erased_looking_name_is_demoted(fleet):
+    demoted = fleet.sent[0]
+    name = f"deleted-{uuid.uuid4().hex}"
+    demoted["payload"].update(username=name, is_staff=False, is_superuser=False)
+    fleet.copy(username=name, is_staff=True, is_superuser=True)
+    assert fleet.deliver(demoted) == []
+    row = fleet.row
+    assert (row.is_active, row.is_staff, row.is_superuser) == (True, False, False)
+    assert fleet.identity() == (name, REAL["email"], REAL["phone"])
 
 
 def test_no_event_writes_identity_back_onto_an_erased_copy(fleet):

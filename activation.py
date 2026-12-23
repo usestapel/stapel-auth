@@ -51,9 +51,9 @@ Two things the observer deliberately cannot see, both by construction:
   without them, which is exactly what the schema's optional fields mean.
 
 **The sessions end with the flag.** The same observer revokes every session of
-the account on ``True -> False``, in the transaction that writes the flag, so
-the admin checkbox and a host's own ``save()`` do it too. A reactivated
-account signs in again.
+the account on ``True -> False``, so the admin checkbox and a host's own
+``save()`` do it too. It is in the same transaction as the flag when there is
+one (see below for a bare ``save()``). A reactivated account signs in again.
 
 Atomicity: ``post_save`` fires *outside* the transaction ``Model.save()``
 opens for itself, so the emit is atomic with the write only when the caller
@@ -203,7 +203,10 @@ def settle_deactivated(user_ids=None, *, dry_run: bool = False) -> dict:
     for user_id in ids:
         with transaction.atomic():
             row = (
-                User._default_manager.select_for_update()
+                # NO KEY: an insert that refers to the user (a session, an
+                # audit row) does not wait for this lock, so neither side can
+                # deadlock on it.
+                User._default_manager.select_for_update(no_key=True)
                 .filter(pk=user_id, is_active=False).values("pk").first()
             )
             if row is None:
