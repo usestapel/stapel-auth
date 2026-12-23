@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from contextlib import contextmanager
+from functools import partial
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -61,13 +62,39 @@ def users_by_email(email: str, queryset=None):
     ``MultipleObjectsReturned``. Ordered verified first, then oldest, so
     ``.first()`` is the same row every time. Duplicates that already exist are
     listed by ``manage.py auth_email_duplicates``.
+
+    The database narrows the rows and :func:`same_mailbox` decides: what
+    ``iexact`` folds together depends on the server and its locale.
     """
     from django.contrib.auth import get_user_model
 
     qs = queryset if queryset is not None else get_user_model().objects.all()
-    return qs.filter(email__iexact=(email or "").strip()).order_by(
+    return only_mailbox(qs, "email", email).order_by(
         "-is_email_verified", "date_joined", "pk"
     )
+
+
+def same_mailbox(one: str | None, other: str | None) -> bool:
+    """Whether two addresses are one mailbox: equal up to letter case.
+
+    A letter outside ASCII never equals an ASCII one, although Unicode case
+    mapping turns a few into each other (dotless i, long s, the Kelvin sign).
+    """
+    def folded(value):
+        return "".join(
+            low if (low := char.lower()).isascii() == char.isascii() else char
+            for char in (value or "").strip()
+        )
+
+    return folded(one) == folded(other)
+
+
+def only_mailbox(queryset, field: str, address: str | None):
+    """*queryset* narrowed to the rows whose *field* is the mailbox *address*."""
+    rows = queryset.filter(**{f"{field}__iexact": (address or "").strip()})
+    return queryset.filter(pk__in=[
+        pk for pk, held in rows.values_list("pk", field) if same_mailbox(held, address)
+    ])
 
 
 def users_by_phone(phone: str, queryset=None):
@@ -105,9 +132,54 @@ def authenticate_by_email(email: str, password: str):
     return None
 
 
-#: Accounts issued by a trusted party under a username (``provision_user``):
-#: their email, if any, was set by the issuer, not claimed by a stranger.
-_ISSUED_AUTH_TYPES = frozenset({"login"})
+#: What handing a row over does with everything bound to its user, by model:
+#:
+#: * ``"revoke"``: :func:`claim_by_proof` ends or deletes it;
+#: * ``"inert"``: a record that opens nothing and grants nothing; it stays;
+#: * ``"blocks"``: a row of it means the account is not handed over at all.
+#:
+#: A model of these apps that is missing here, and any ``@access.secret``
+#: model of another app, blocks as well: doubt gives the prover a new account.
+#: ``tests/test_account_handover.py`` fails on an unclassified model.
+HANDOVER = {
+    "authentication.usersession": "revoke",
+    "authentication.sessionaccesstoken": "revoke",
+    "authentication.passkeycredential": "revoke",
+    "authentication.totpdevice": "revoke",
+    "authentication.linkedoauthaccount": "revoke",
+    "authentication.authenticatorchangerequest": "revoke",
+    "authentication.verificationpreference": "revoke",
+    # Written by no code path and read by none.
+    "authentication.refreshtokentracker": "inert",
+    "authentication.authauditlog": "inert",
+    "authentication.signupattribution": "inert",
+    "authentication.usersignup": "inert",
+    "authentication.staffroleassignment": "blocks",
+    # Without an SSO subject: a membership somebody granted by hand. One with
+    # a subject is a way in and is judged by _ways_in.
+    "authentication.orgmembership": "blocks",
+    # Ended by the server's account listener when the sessions are revoked.
+    "stapel_auth_oauth_server.connection": "revoke",
+    "stapel_auth_oauth_server.delegatedmint": "revoke",
+    # Answered only from the session that opened it, which is revoked.
+    "stapel_auth_oauth_server.authorizationtransaction": "inert",
+    "oauth2_provider.accesstoken": "revoke",
+    "oauth2_provider.refreshtoken": "revoke",
+    "oauth2_provider.idtoken": "revoke",
+    "oauth2_provider.grant": "revoke",
+    "oauth2_provider.devicegrant": "revoke",
+    "oauth2_provider.application": "blocks",
+    "social_django.usersocialauth": "blocks",
+}
+
+#: The apps whose every user-bound model must be in :data:`HANDOVER`.
+_HANDOVER_APPS = frozenset(label.split(".")[0] for label in HANDOVER)
+
+
+def contact_lock_key(kind: str, value: str) -> int:
+    """The advisory lock of one contact: 64 signed bits, no contact in them."""
+    digest = hashlib.sha256(f"stapel_auth:{kind}:{str(value).strip().lower()}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
 
 
 @contextmanager
@@ -124,13 +196,7 @@ def contact_transaction(*contacts):
     from django.db import connections, router, transaction
 
     using = router.db_for_write(get_user_model())
-    keys = sorted({
-        int.from_bytes(
-            hashlib.sha256(f"stapel_auth:{kind}:{str(value).strip().lower()}".encode()).digest()[:8],
-            "big", signed=True,
-        )
-        for kind, value in contacts if value
-    })
+    keys = sorted({contact_lock_key(kind, value) for kind, value in contacts if value})
     with transaction.atomic(using=using):
         if connections[using].vendor == "postgresql":
             with connections[using].cursor() as cursor:
@@ -159,9 +225,8 @@ def _ways_in(user, kind: str) -> set:
     for membership in OrgMembership.objects.filter(user=user).exclude(
         sso_subject_id=""
     ).select_related("org"):
-        # An organisation speaks for the mailboxes of its own domain: its
-        # sign-in and the mailbox belong to the same person.
-        if not (kind == "email" and domain_vouches(membership.org, user.email)):
+        # Its sign-in and the mailbox belong to the same person.
+        if not (kind == "email" and sso_speaks_for(membership.org, user.email)):
             ways.add("sso")
     return ways
 
@@ -174,24 +239,89 @@ def domain_vouches(org, email: str | None) -> bool:
     return bool(domain) and (email or "").rsplit("@", 1)[-1].strip().lower() == domain
 
 
+def sso_speaks_for(org, email: str | None) -> bool:
+    """Whether an SSO sign-in of *org* and the mailbox *email* are one person.
+
+    Inside the organisation's domain, yes. An organisation without a domain
+    keeps the earlier behaviour: yes for any address.
+    """
+    return not (getattr(org, "domain", "") or "").strip() or domain_vouches(org, email)
+
+
+def _is_privileged(user) -> bool:
+    from stapel_auth.models import StaffRoleAssignment
+
+    return bool(
+        getattr(user, "is_staff", False)
+        or getattr(user, "is_superuser", False)
+        or getattr(user, "staff_roles", None)
+        or StaffRoleAssignment.objects.filter(user=user).exists()
+        or (hasattr(user, "groups") and user.groups.exists())
+        or (hasattr(user, "user_permissions") and user.user_permissions.exists())
+    )
+
+
+def _handover_relations(user_model):
+    """``(label, relation)`` of every model with a relation to the user."""
+    for relation in user_model._meta.get_fields(include_hidden=True):
+        if relation.auto_created and not relation.concrete and relation.is_relation:
+            yield relation.related_model._meta.label_lower, relation
+
+
+def _handover_blockers(user, vouched_by=None) -> list[str]:
+    """What keeps *user* from being handed over: privileges, and rows of a
+    model that :data:`HANDOVER` marks ``"blocks"`` or does not know. A
+    membership of the organisation *vouched_by* is not one."""
+    from stapel_core.access import declared_access
+
+    blockers = ["privileges"] if _is_privileged(user) else []
+    for label, relation in _handover_relations(type(user)):
+        effect = HANDOVER.get(label)
+        if effect is None and (
+            label.split(".")[0] in _HANDOVER_APPS
+            or declared_access(relation.related_model).category == "secret"
+        ):
+            effect = "blocks"
+        if effect != "blocks" or label in blockers:
+            continue
+        rows = relation.related_model._base_manager.filter(**{relation.field.name: user})
+        if label == "authentication.orgmembership":
+            rows = rows.filter(sso_subject_id="").exclude(org=vouched_by)
+        if rows.exists():
+            blockers.append(label)
+    return blockers
+
+
+def _may_change_hands(user, vouched_by=None) -> bool:
+    """Not an account issued under a username (its password was chosen by the
+    issuer, its contact typed by them), and nothing blocks it."""
+    return getattr(user, "auth_type", "") != "login" and not _handover_blockers(user, vouched_by)
+
+
 def _held_for_its_owner(user, kind: str) -> bool:
     """An unproven contact that is nevertheless not somebody's bare claim:
-    a trusted issuer set it, or nobody can sign in to the row (an import)."""
-    return user.auth_type in _ISSUED_AUTH_TYPES or not _ways_in(user, kind)
+    nobody can sign in to the row (an import)."""
+    return not _ways_in(user, kind) and _may_change_hands(user)
 
 
-def accepts_proof(user, kind: str) -> bool:
+def accepts_proof(user, kind: str, *, vouched_by=None) -> bool:
     """Whether proving *user*'s *kind* contact signs in to this very row.
 
-    Yes when the row proved it already, when it is held for its owner, and —
-    e-mail only — when a password is the only other way in: the e-mail is the
+    Yes when the row proved it already, when it is held for its owner, and,
+    e-mail only, when a password is the only other way in: the e-mail is the
     row's sign-in name, so :func:`claim_by_proof` hands the row over and drops
-    the password. Otherwise the row belongs to whoever holds the other ways
-    in, and :func:`release_contact` takes the contact off it instead.
+    the password. Otherwise, and whenever :func:`_handover_blockers` names
+    something, the row belongs to whoever holds the other ways in, and
+    :func:`release_contact` takes the contact off it instead. *vouched_by* is
+    the organisation whose SSO sign-in is the proof: an account it made a member
+    before the first sign-in is still that member's.
     """
-    if getattr(user, VERIFIED_FLAGS[kind], False) or _held_for_its_owner(user, kind):
+    if getattr(user, VERIFIED_FLAGS[kind], False):
         return True
-    return kind == "email" and _ways_in(user, kind) == {"password"}
+    ways = _ways_in(user, kind)
+    if ways and not (kind == "email" and ways == {"password"}):
+        return False
+    return _may_change_hands(user, vouched_by)
 
 
 def account_for_proof(kind: str, value: str, queryset=None):
@@ -234,14 +364,13 @@ def contact_reserved(kind: str, value: str, *, exclude=None) -> bool:
 
     if not value or not auth_settings.AUTH_DELAYED_CONTACT_CHANGE:
         return False
-    lookup = "new_value__iexact" if kind == "email" else "new_value"
     rows = AuthenticatorChangeRequest.objects.filter(
         change_type=kind,
         status=AuthenticatorChangeStatus.PENDING,
         scheduled_at__isnull=False,
         new_value_proved_at__isnull=False,
-        **{lookup: value},
     )
+    rows = only_mailbox(rows, "new_value", value) if kind == "email" else rows.filter(new_value=value)
     if exclude is not None:
         rows = rows.exclude(user=exclude)
     return rows.exists()
@@ -252,14 +381,23 @@ def release_contact(kind: str, value: str, *, keep=None) -> int:
 
     Those accounts keep everything else: data, credentials, sessions. One that
     signs in with a password and loses its e-mail gets the e-mail as its
-    username when that is free, so the same name and password still open it.
-    Returns how many rows were changed.
+    username when that is free, so the same name and password still open it
+    (never one issued under a username, and never a privileged one). Each
+    release writes ``user.contact_released`` in the same transaction, and the
+    account is told at its other contact. Returns how many rows were changed;
+    *keep*, the prover's row, remembers it for its sign-in answer
+    (:func:`mark_released`).
     """
     from django.contrib.auth import get_user_model
+    from django.db import router, transaction
 
+    from stapel_core.comm import emit
+
+    from stapel_auth.events import EVENT_USER_CONTACT_RELEASED
     from stapel_auth.models import AuthEventType
     from stapel_auth.sessions.services import AuditService
 
+    using = router.db_for_write(get_user_model())
     released = 0
     for user in users_by_contact(kind, value):
         if keep is not None and user.pk == keep.pk:
@@ -268,15 +406,92 @@ def release_contact(kind: str, value: str, *, keep=None) -> int:
             continue
         held = getattr(user, kind)
         setattr(user, kind, None)
-        if kind == "email" and user.password and user.has_usable_password():
+        if (
+            kind == "email"
+            and user.password and user.has_usable_password()
+            and user.auth_type != "login" and not _is_privileged(user)
+        ):
             longest = user._meta.get_field("username").max_length
             taken = get_user_model().objects.filter(username__iexact=held).exists()
             if len(held) <= longest and not taken:
                 user.username = held
-        user.save()
-        AuditService.log(AuthEventType.CONTACT_RELEASED, user=user, contact=kind)
+        with transaction.atomic(using=using):
+            user.save()
+            AuditService.log(AuthEventType.CONTACT_RELEASED, user=user, contact=kind)
+            emit(
+                EVENT_USER_CONTACT_RELEASED,
+                {"user_id": str(user.pk), "kind": kind},
+                key=str(user.pk),
+                service="auth",
+            )
+            transaction.on_commit(partial(_tell_released, user, kind), using=using)
         released += 1
+    if keep is not None:
+        mark_released(keep, released)
     return released
+
+
+def _tell_released(user, kind: str) -> None:
+    """``auth_contact_released`` to the contact the account still has."""
+    from stapel_core.notifications import request_notification
+
+    other = "email" if kind == "phone" else "phone"
+    if not getattr(user, other):
+        return
+    try:
+        request_notification(
+            notification_type="auth_contact_released",
+            user_id=str(user.pk),
+            variables={"change_type": kind},
+            source_service="auth",
+            **{other: getattr(user, other)},
+        )
+    except Exception:
+        logger.exception("Failed to send auth_contact_released for user %s", user.pk)
+
+
+def mark_released(user, released: int):
+    """Remember on this *user* instance that the contact it just proved was
+    taken off another account; ``AuthResponse`` reports it. Not stored."""
+    user.contact_released_from_another_account = bool(released)
+    return user
+
+
+def was_released_elsewhere(user) -> bool:
+    return bool(getattr(user, "contact_released_from_another_account", False))
+
+
+def contacts_to_confirm(user) -> list[str]:
+    """The kinds of contact taken off *user* by :func:`release_contact` and
+    not added again since: an account that shows none of that kind."""
+    from stapel_auth.models import AuthAuditLog, AuthEventType
+
+    missing = [kind for kind in VERIFIED_FLAGS if not getattr(user, kind, None)]
+    if not missing or getattr(user, "is_anonymous", False):
+        return []
+    lost = {
+        (metadata or {}).get("contact")
+        for metadata in AuthAuditLog.objects.filter(
+            user_id=user.pk, event_type=AuthEventType.CONTACT_RELEASED
+        ).values_list("metadata", flat=True)
+    }
+    return [kind for kind in missing if kind in lost]
+
+
+def _drop_third_party_tokens(user) -> None:
+    """Delete the django-oauth-toolkit tokens and grants still issued to
+    *user*. The connections ended with the sessions; this reaches the rows no
+    connection holds, which a host may have issued without this package."""
+    from django.apps import apps
+
+    if not apps.is_installed("oauth2_provider"):
+        return
+    for name in ("Grant", "DeviceGrant", "RefreshToken", "AccessToken", "IDToken"):
+        try:
+            model = apps.get_model("oauth2_provider", name)
+        except LookupError:  # an older toolkit
+            continue
+        model._base_manager.filter(user=user).delete()
 
 
 def claim_by_proof(user, verified_flag: str, *, save: bool = True) -> bool:
@@ -288,52 +503,98 @@ def claim_by_proof(user, verified_flag: str, *, save: bool = True) -> bool:
     The prover does, so the account is theirs, and nothing the other party
     could have set stays a way in: live sessions (and the third-party
     connections that end with them), password, passkeys, TOTP, OAuth links,
-    pending contact changes and a second contact that is itself unproven.
+    pending contact changes, step-up preferences and a second contact that is
+    itself unproven. :data:`HANDOVER` is the full list.
 
     Callers ask :func:`accepts_proof` first (:func:`account_for_proof` does):
-    a row with a proven owner or its own strong credential is never handed
-    over. Accounts issued under a username by a trusted party keep their
-    credentials. Returns True when such a takeover happened; a proven anchor
-    is left as it is.
+    a row with a proven owner, its own strong credential or a blocker is never
+    handed over. Returns True when such a takeover happened, with
+    ``user.account_claimed`` and an audit row written in the same transaction.
+    A proven anchor is left as it is, and an account whose only way in is an
+    organisation that speaks for this mailbox just gets the flag: it is the
+    same person.
     """
+    from django.contrib.auth import get_user_model
+    from django.db import router, transaction
+
     if getattr(user, verified_flag, False):
         return False
-    took_over = getattr(user, "auth_type", "") not in _ISSUED_AUTH_TYPES
-    if took_over:
-        from django.utils import timezone
-
-        from stapel_auth.mfa.services import TOTPService
-        from stapel_auth.models import (
-            AuthenticatorChangeRequest,
-            AuthenticatorChangeStatus,
-            LinkedOAuthAccount,
-            PasskeyCredential,
-            TOTPDevice,
-        )
-        from stapel_auth.sessions.services import SessionService
-
-        kind = "phone" if verified_flag == VERIFIED_FLAGS["phone"] else "email"
-        other = "email" if kind == "phone" else "phone"
-        if _ways_in(user, kind) and not getattr(user, VERIFIED_FLAGS[other], False):
-            setattr(user, other, None)
-        SessionService.revoke_all(user)
-        if user.has_usable_password():
-            user.set_unusable_password()
-        PasskeyCredential.objects.filter(user=user).delete()
-        TOTPService.force_disable(user)
-        TOTPDevice.objects.filter(user=user).delete()  # a setup never confirmed
-        LinkedOAuthAccount.objects.filter(user=user).delete()
-        user.oauth_provider = user.oauth_id = None
-        AuthenticatorChangeRequest.objects.filter(
-            user=user, status=AuthenticatorChangeStatus.PENDING
-        ).update(status=AuthenticatorChangeStatus.CANCELLED, cancelled_at=timezone.now())
-    setattr(user, verified_flag, True)
-    if save:
-        user.save()
+    kind = "phone" if verified_flag == VERIFIED_FLAGS["phone"] else "email"
+    with transaction.atomic(using=router.db_for_write(get_user_model())):
+        took_over = not _entered_only_by_sso(user, kind)
+        if took_over:
+            _hand_over(user, kind)
+        setattr(user, verified_flag, True)
+        if save:
+            user.save()
     return took_over
 
 
+def _entered_only_by_sso(user, kind: str) -> bool:
+    from stapel_auth.models import OrgMembership
+
+    return (
+        not _ways_in(user, kind)
+        and OrgMembership.objects.filter(user=user).exclude(sso_subject_id="").exists()
+    )
+
+
+def _hand_over(user, kind: str) -> None:
+    """Remove from *user* everything an earlier party could have set. Inside
+    the caller's transaction; the caller saves the row."""
+    from django.utils import timezone
+
+    from django.contrib.auth import get_user_model
+    from django.db import router, transaction
+    from stapel_core.comm import emit
+    from stapel_core.verification.policy import invalidate_policy_cache
+
+    from stapel_auth.events import EVENT_USER_ACCOUNT_CLAIMED
+    from stapel_auth.mfa.services import TOTPService
+    from stapel_auth.models import (
+        AuthenticatorChangeRequest,
+        AuthenticatorChangeStatus,
+        AuthEventType,
+        LinkedOAuthAccount,
+        PasskeyCredential,
+        TOTPDevice,
+        VerificationPreference,
+    )
+    from stapel_auth.sessions.services import AuditService, SessionService
+
+    now = timezone.now()
+    other = "email" if kind == "phone" else "phone"
+    if _ways_in(user, kind) and not getattr(user, VERIFIED_FLAGS[other], False):
+        setattr(user, other, None)
+    SessionService.revoke_all(user)
+    _drop_third_party_tokens(user)
+    # Also when it was unusable already: a new stored value ends the
+    # first-login challenges issued before (password/services.py).
+    user.set_unusable_password()
+    PasskeyCredential.objects.filter(user=user).delete()
+    TOTPService.force_disable(user)
+    TOTPDevice.objects.filter(user=user).delete()  # a setup never confirmed
+    LinkedOAuthAccount.objects.filter(user=user).delete()
+    user.oauth_provider = user.oauth_id = None
+    AuthenticatorChangeRequest.objects.filter(
+        user=user, status=AuthenticatorChangeStatus.PENDING
+    ).update(status=AuthenticatorChangeStatus.CANCELLED, cancelled_at=now)
+    if VerificationPreference.objects.filter(user=user).delete()[0]:
+        transaction.on_commit(
+            partial(invalidate_policy_cache, user.pk),
+            using=router.db_for_write(get_user_model()),
+        )
+    AuditService.log(AuthEventType.ACCOUNT_CLAIMED, user=user, contact=kind)
+    emit(  # emit-check: ok — called only from claim_by_proof, inside its atomic
+        EVENT_USER_ACCOUNT_CLAIMED,
+        {"user_id": str(user.pk), "kind": kind, "claimed_at": now.isoformat()},
+        key=str(user.pk),
+        service="auth",
+    )
+
+
 __all__ = [
+    "HANDOVER",
     "VERIFIED_FLAGS",
     "accepts_proof",
     "account_for_proof",
@@ -342,11 +603,17 @@ __all__ = [
     "contact_reserved",
     "contact_taken",
     "contact_transaction",
+    "contacts_to_confirm",
     "create_account",
     "domain_vouches",
     "find_user_by_email",
+    "mark_released",
+    "only_mailbox",
     "release_contact",
+    "same_mailbox",
+    "sso_speaks_for",
     "users_by_contact",
     "users_by_email",
     "users_by_phone",
+    "was_released_elsewhere",
 ]

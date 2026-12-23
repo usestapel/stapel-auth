@@ -118,12 +118,17 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
 
         # Following the link proves the mailbox it was sent to, which must
         # still be the account's and must be what signs in to it.
-        from stapel_auth.accounts import accepts_proof, claim_by_proof, contact_transaction
+        from stapel_auth.accounts import (
+            accepts_proof,
+            claim_by_proof,
+            contact_transaction,
+            same_mailbox,
+        )
 
         sent_to = data.get("email") or user.email
         with contact_transaction(("email", sent_to)):
             user.refresh_from_db()
-            if (user.email or "").lower() != (sent_to or "").lower() or not accepts_proof(user, "email"):
+            if not same_mailbox(user.email, sent_to) or not accepts_proof(user, "email"):
                 return redirect(f"{frontend_url}/login?error=invalid_link")
             claim_by_proof(user, "is_email_verified")
         AuditService.log("magic_link_used", user=user, request=request)

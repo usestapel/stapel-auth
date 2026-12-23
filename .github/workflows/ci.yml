@@ -111,7 +111,8 @@ jobs:
   # (test_oauth_server_connection_notice_pg); and the activity consumer racing
   # the disconnect, erasure, the user's deletion and the retention purge
   # (test_oauth_server_activity_pg); and two callers deciding who holds one
-  # phone (test_contact_change_proof_pg).
+  # phone (test_contact_change_proof_pg), and every writer of a contact shown
+  # waiting for that contact's lock (test_contact_lock_pg).
   concurrency:
     runs-on: ubuntu-latest
     services:
@@ -136,9 +137,11 @@ jobs:
       - name: SSO first-login and OAuth refresh races against Postgres
         env:
           STAPEL_TEST_DATABASE_URL: postgres://postgres:stapel@127.0.0.1:5432/auth_test
-        # The suite asserts the variable was honoured, so this job cannot go
-        # green by quietly running on SQLite.
-        run: python -m pytest --pyargs stapel_auth.tests.test_sso_identity_race stapel_auth.tests.test_oauth_server_race_pg stapel_auth.tests.test_oauth_server_connections_pg stapel_auth.tests.test_oauth_server_connected_apps_pg stapel_auth.tests.test_oauth_server_connection_notice_pg stapel_auth.tests.test_oauth_server_activity_pg stapel_auth.tests.test_oauth_server_assertion stapel_auth.tests.test_oauth_server_storable stapel_auth.tests.test_contact_change_proof_pg -q -v
+        # The suite asserts the variable was honoured, and with it set a skipped
+        # PostgreSQL-only test is an error (tests/conftest.py), so this job
+        # cannot go green by running on SQLite or by running nothing. addopts
+        # are replaced: their -q would cancel -v and hide the test names.
+        run: python -m pytest -o addopts="--import-mode=importlib" -v --tb=short --pyargs stapel_auth.tests.test_sso_identity_race stapel_auth.tests.test_oauth_server_race_pg stapel_auth.tests.test_oauth_server_connections_pg stapel_auth.tests.test_oauth_server_connected_apps_pg stapel_auth.tests.test_oauth_server_connection_notice_pg stapel_auth.tests.test_oauth_server_activity_pg stapel_auth.tests.test_oauth_server_assertion stapel_auth.tests.test_oauth_server_storable stapel_auth.tests.test_contact_change_proof_pg stapel_auth.tests.test_contact_lock_pg
 
   core-main:
     # Advisory / early-warning job — installs stapel-core (and any sibling)

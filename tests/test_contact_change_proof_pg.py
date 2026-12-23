@@ -107,7 +107,7 @@ def test_a_due_change_and_a_sign_in_leave_one_holder(round_):
     now = timezone.now()
     row = AuthenticatorChangeRequest.objects.create(
         user=owner, change_type="phone", old_value=owner.phone, new_value=PHONE,
-        new_value_proved_at=now, scheduled_at=now - timedelta(minutes=1),
+        new_value_proved_at=now, scheduled_at=now - timedelta(minutes=1), notification_day_13_sent=True,
     )
     with override_settings(URL_PREFIX="", STAPEL_AUTH=AUTH), patch(
         "stapel_auth.otp.services.PhoneVerificationService.verify_code", return_value={"success": True}

@@ -3334,6 +3334,7 @@ class CeleryTaskTests(TestCase):
             new_value="+13125550800",
             scheduled_at=timezone.now() - timedelta(hours=1),
             new_value_proved_at=timezone.now(),
+            notification_day_13_sent=True,
         )
 
         count = execute_pending_changes()
@@ -4334,6 +4335,16 @@ class MockAdminOtpBlockTests(APITestCase):
 # =============================================================================
 
 
+def _session_access(user):
+    """An access token of a recorded session: a QR key is honoured only while
+    the session that vouched for it is live."""
+    from stapel_auth.sessions.services import SessionService
+
+    access, refresh = create_token_for_user(user)
+    SessionService.create_for_pair(user, access, refresh, authenticated_at=None)
+    return access
+
+
 @override_settings(URL_PREFIX="")
 class QRAuthGenerateTests(APITestCase):
     """Tests for POST /qr/generate/"""
@@ -4492,7 +4503,7 @@ class QRAuthStatusTests(APITestCase):
 
     def test_status_fulfilled_after_confirm(self):
         user = User.objects.create_user(username="confirmuser", password="pass")
-        access, _ = create_token_for_user(user)
+        access = _session_access(user)
 
         # Generate login_request key
         key = self._generate_key("login_request")
@@ -4523,7 +4534,7 @@ class QRAuthStatusTests(APITestCase):
         `qr/views.py::scan`, magic link, SSO); this one has to as well.
         """
         user = User.objects.create_user(username="cookiepoller", password="pass")
-        access, _ = create_token_for_user(user)
+        access = _session_access(user)
 
         key = self._generate_key("login_request")
 
@@ -4561,7 +4572,7 @@ class QRAuthStatusTests(APITestCase):
         able to find out. `except Exception: pass` made it unfindable.
         """
         user = User.objects.create_user(username="loudpoller", password="pass")
-        access, _ = create_token_for_user(user)
+        access = _session_access(user)
         key = self._generate_key("login_request")
 
         confirmer = APIClient()
@@ -4646,8 +4657,7 @@ class QRAuthScanTests(APITestCase):
             password="pass",
             email="owner@x.com",
         )
-        access, _ = create_token_for_user(self.owner)
-        self.owner_token = access
+        self.owner_token = _session_access(self.owner)
 
     def _generate_session_share_key(self, allow_unauthenticated_scanner=False):
         c = APIClient()

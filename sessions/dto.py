@@ -44,6 +44,7 @@ USER_EXAMPLE = {
     "last_login": "2026-06-19T12:00:00Z",
     "onboarding_completed": False,
     "profile_completed": False,
+    "contacts_to_confirm": [],
 }
 
 TOKENS_EXAMPLE = {
@@ -74,10 +75,12 @@ class AuthResponse:
         status: Authentication outcome. Example: LOGGED_IN
         user: Authenticated user object.
         tokens: JWT token pair.
+        contact_released_from_another_account: The e-mail or phone just proved had been entered on another account without confirmation, and was removed from it. If that account is the caller's, it still opens the way it did before; they sign in there and confirm the contact again. Example: false
     """
     status: AuthStatus
     user: Any = field(metadata={'example': USER_EXAMPLE})
     tokens: TokenPairResponse = field(metadata={'example': TOKENS_EXAMPLE})
+    contact_released_from_another_account: bool = False
 
 
 @dataclass

@@ -77,7 +77,7 @@ class AuthenticatorChangeRequestAdmin(StapelModelAdmin):
     # mixin already makes every concrete field read-only, swapping masked
     # fields for their placeholder — but only if the raw name isn't already
     # present in readonly_fields (admin-suite AS-5).
-    readonly_fields = ['id', 'created_at', 'completed_at', 'cancelled_at']
+    readonly_fields = ['id', 'created_at', 'completed_at', 'cancelled_at', 'new_value_proved_at']
 
 
 @admin.register(LoginAttempt)

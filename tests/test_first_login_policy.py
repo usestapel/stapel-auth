@@ -88,12 +88,15 @@ class LoginIntermediateTests(APITestCase):
         self.assertEqual(resp.data["requires"], "password_change")
 
     def test_unflagged_login_unchanged(self):
-        """Release gate: no flags → the pre-0.12 AuthResponse, no new keys."""
+        """No flags → the plain AuthResponse, no key of the intermediate."""
         user = _make_user()
         resp = self._login(user)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["status"], "LOGGED_IN")
-        self.assertEqual(set(resp.data), {"status", "user", "tokens"})
+        self.assertEqual(
+            set(resp.data),
+            {"status", "user", "tokens", "contact_released_from_another_account"},
+        )
         self.assertTrue(resp.data["tokens"]["access"])
 
     def test_mfa_enroll_self_heals_with_existing_strong_factor(self):

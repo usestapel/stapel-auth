@@ -134,13 +134,28 @@ def _applicable():
     return allowed
 
 
+#: A phone/e-mail change is applied no sooner than this after its last notice.
+NOTICE_LEAD = timedelta(hours=24)
+
+
+def _after_notice(req, now):
+    """When *req* may be applied once a notice about it goes out now: its own
+    date, or ``NOTICE_LEAD`` from now when that is later. A TOTP removal keeps
+    its date."""
+    if req.change_type == "totp":
+        return req.scheduled_at
+    return max(req.scheduled_at, now + NOTICE_LEAD)
+
+
 def _reject_inapplicable(now) -> int:
     """Close the phone/e-mail changes that must not be applied any more.
 
     First the ones without a proved new value, then the ones overdue by more
     than ``DELAYED_CHANGE_MAX_OVERDUE_DAYS``. Runs before anything is applied
-    and does not rely on ``cleanup_expired_requests`` having run. TOTP
-    removals are not touched.
+    and does not rely on ``cleanup_expired_requests`` having run. Both hold
+    whether ``AUTH_DELAYED_CONTACT_CHANGE`` is on or off: with it off, a
+    proved request waits (it can be cancelled) until this limit closes it.
+    TOTP removals are not touched.
     """
     from .conf import auth_settings
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
@@ -174,11 +189,15 @@ def send_change_notifications():
     """Send notifications for pending delayed authenticator changes (day 1/7/13).
 
     Only for changes that can still be applied: a notice about one that never
-    will be would announce a change that is not coming.
+    will be would announce a change that is not coming. A notice that goes out
+    late moves the date of a phone/e-mail change (:func:`_after_notice`), so
+    the person always has a day to cancel.
     """
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
 
     now = timezone.now()
+    # First, or a late notice would give a long overdue change a new date.
+    _reject_inapplicable(now)
     pending = AuthenticatorChangeRequest.objects.filter(
         _applicable(),
         status=AuthenticatorChangeStatus.PENDING,
@@ -190,57 +209,69 @@ def send_change_notifications():
         days_since = (now - req.created_at).days
 
         if days_since >= 1 and not req.notification_day_1_sent:
+            scheduled_at = _after_notice(req, now)
             try:
-                request_notification(
+                queued = request_notification(
                     notification_type="auth_change_requested",
                     user_id=str(req.user_id),
                     variables={
                         "change_type": req.change_type,
                         "masked_new_value": _masked_new_value_for_request(req),
-                        "scheduled_date": req.scheduled_at.strftime("%Y-%m-%d %H:%M UTC"),
+                        "scheduled_date": scheduled_at.strftime("%Y-%m-%d %H:%M UTC"),
                     },
                     source_service="auth",
                     **_notify_kwargs_for_request(req),
                 )
+                if queued is False:
+                    raise RuntimeError("the notification was not queued")
                 req.notification_day_1_sent = True
-                req.save(update_fields=['notification_day_1_sent'])
+                req.scheduled_at = scheduled_at
+                req.save(update_fields=['notification_day_1_sent', 'scheduled_at'])
                 sent_count += 1
             except Exception:
                 logger.exception("Failed to send day-1 notification for request %s", req.id)
 
         if days_since >= 7 and not req.notification_day_7_sent:
+            scheduled_at = _after_notice(req, now)
             try:
-                request_notification(
+                queued = request_notification(
                     notification_type="auth_change_reminder",
                     user_id=str(req.user_id),
                     variables={
                         "change_type": req.change_type,
                         "masked_new_value": _masked_new_value_for_request(req),
-                        "days_remaining": "7",
+                        "days_remaining": str(max(round((scheduled_at - now) / timedelta(days=1)), 1)),
                     },
                     source_service="auth",
                     **_notify_kwargs_for_request(req),
                 )
+                if queued is False:
+                    raise RuntimeError("the notification was not queued")
                 req.notification_day_7_sent = True
-                req.save(update_fields=['notification_day_7_sent'])
+                req.scheduled_at = scheduled_at
+                req.save(update_fields=['notification_day_7_sent', 'scheduled_at'])
                 sent_count += 1
             except Exception:
                 logger.exception("Failed to send day-7 notification for request %s", req.id)
 
         if days_since >= 13 and not req.notification_day_13_sent:
+            scheduled_at = _after_notice(req, now)
             try:
-                request_notification(
+                queued = request_notification(
                     notification_type="auth_change_urgent",
                     user_id=str(req.user_id),
                     variables={
                         "change_type": req.change_type,
-                        "scheduled_date": req.scheduled_at.strftime("%Y-%m-%d"),
+                        "scheduled_date": scheduled_at.strftime("%Y-%m-%d"),
                     },
                     source_service="auth",
                     **_notify_kwargs_for_request(req),
                 )
+                if queued is False:
+                    raise RuntimeError("the notification was not queued")
                 req.notification_day_13_sent = True
-                req.save(update_fields=['notification_day_13_sent'])
+                req.scheduled_at = scheduled_at
+                req.save(update_fields=['notification_day_13_sent', 'scheduled_at'])
                 sent_count += 1
             except Exception:
                 logger.exception("Failed to send day-13 notification for request %s", req.id)
@@ -254,9 +285,13 @@ def execute_pending_changes():
     """Execute authenticator changes that have reached their scheduled time.
 
     Order matters: phone/e-mail requests without a proved new value and long
-    overdue ones are rejected first (``_reject_inapplicable``), so the first
-    tick of a schedule wired late applies no backlog.
+    overdue ones are rejected first (``_reject_inapplicable``). A phone/e-mail
+    change is applied only when its last warning (day 13) was sent: when
+    ``send_change_notifications`` was not running, the change waits for it and
+    then for ``NOTICE_LEAD`` more.
     """
+    from django.db.models import Q
+
     from .accounts import contact_transaction
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
     from .otp.services import AuthenticatorChangeService
@@ -266,6 +301,7 @@ def execute_pending_changes():
     due = list(
         AuthenticatorChangeRequest.objects.filter(
             _applicable(),
+            Q(change_type="totp") | Q(notification_day_13_sent=True),
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at__lte=now,
             scheduled_at__isnull=False,
@@ -282,6 +318,7 @@ def execute_pending_changes():
                 req = AuthenticatorChangeRequest.objects.select_for_update().get(
                     id=req_id,
                     status=AuthenticatorChangeStatus.PENDING,
+                    scheduled_at__lte=now,  # a late notice may have moved it
                 )
                 user = req.user
 

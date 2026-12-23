@@ -46,7 +46,10 @@ class QRScanHintCookieTests(APITestCase):
 
     def setUp(self):
         self.owner = _make_user()
-        access, _ = _create_token_for_user(self.owner)
+        from stapel_auth.sessions.services import SessionService
+
+        access, refresh = _create_token_for_user(self.owner)
+        SessionService.create_for_pair(self.owner, access, refresh, authenticated_at=None)
         self.owner_token = access
 
     def _generate_session_share_key(self):

@@ -201,12 +201,14 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       },
                       "tokens": {
                         "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
                         "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                      }
+                      },
+                      "contact_released_from_another_account": false
                     }
                   }
                 }
@@ -1281,12 +1283,14 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       },
                       "tokens": {
                         "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
                         "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                      }
+                      },
+                      "contact_released_from_another_account": false
                     }
                   }
                 }
@@ -1562,7 +1566,8 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       },
                       "tokens": {
                         "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
@@ -1591,7 +1596,8 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       },
                       "tokens": {
                         "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
@@ -2049,12 +2055,14 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       },
                       "tokens": {
                         "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
                         "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                      }
+                      },
+                      "contact_released_from_another_account": false
                     }
                   }
                 }
@@ -3098,12 +3106,14 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       },
                       "tokens": {
                         "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
                         "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                      }
+                      },
+                      "contact_released_from_another_account": false
                     }
                   }
                 }
@@ -3612,12 +3622,14 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       },
                       "tokens": {
                         "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
                         "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                      }
+                      },
+                      "contact_released_from_another_account": false
                     }
                   }
                 }
@@ -3804,12 +3816,14 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       },
                       "tokens": {
                         "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
                         "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                      }
+                      },
+                      "contact_released_from_another_account": false
                     }
                   }
                 }
@@ -3986,12 +4000,14 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       },
                       "tokens": {
                         "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
                         "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                      }
+                      },
+                      "contact_released_from_another_account": false
                     }
                   }
                 }
@@ -4520,12 +4536,14 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       },
                       "tokens": {
                         "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
                         "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                      }
+                      },
+                      "contact_released_from_another_account": false
                     }
                   }
                 }
@@ -5003,7 +5021,7 @@
     "/auth/api/v1/qr/{key}/status/": {
       "get": {
         "operationId": "auth_api_v1_qr_status_retrieve",
-        "description": "Poll the status of a QR auth key.\n\n**Statuses:**\n- `pending` — waiting for scan/confirm.\n- `fulfilled` — action completed; for `login_request`, tokens are included so the polling device can authenticate, AND the same session is set as httponly JWT cookies on this response (plus the non-httponly `stapel_auth_hint`), so a cookie-mode front end is signed in without touching the body.\n- `expired` — key was not found (TTL elapsed).\n- `rejected` — scanner or confirmer rejected the request; show error UI.\n\n\n**Permissions:** `AllowAny`",
+        "description": "Poll the status of a QR auth key.\n\n**Statuses:**\n- `pending` — waiting for scan/confirm.\n- `fulfilled` — action completed; for `login_request`, tokens are included so the polling device can authenticate, AND the same session is set as httponly JWT cookies on this response (plus the non-httponly `stapel_auth_hint`), so a cookie-mode front end is signed in without touching the body.\n- `expired` — key was not found (TTL elapsed), or the session that approved it was signed out before the tokens were collected.\n- `rejected` — scanner or confirmer rejected the request; show error UI.\n\n\n**Permissions:** `AllowAny`",
         "parameters": [
           {
             "in": "path",
@@ -7751,7 +7769,8 @@
                         "created_at": "2026-06-19T12:00:00Z",
                         "last_login": "2026-06-19T12:00:00Z",
                         "onboarding_completed": false,
-                        "profile_completed": false
+                        "profile_completed": false,
+                        "contacts_to_confirm": []
                       }
                     }
                   }
@@ -8137,7 +8156,8 @@
               "created_at": "2026-06-19T12:00:00Z",
               "last_login": "2026-06-19T12:00:00Z",
               "onboarding_completed": false,
-              "profile_completed": false
+              "profile_completed": false,
+              "contacts_to_confirm": []
             }
           },
           "status": {
@@ -8160,6 +8180,11 @@
               "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
               "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
             }
+          },
+          "contact_released_from_another_account": {
+            "type": "boolean",
+            "description": "The e-mail or phone just proved had been entered on another account without confirmation, and was removed from it. If that account is the caller's, it still opens the way it did before; they sign in there and confirm the contact again",
+            "example": false
           }
         },
         "required": [
@@ -11848,7 +11873,8 @@
               "created_at": "2026-06-19T12:00:00Z",
               "last_login": "2026-06-19T12:00:00Z",
               "onboarding_completed": false,
-              "profile_completed": false
+              "profile_completed": false,
+              "contacts_to_confirm": []
             }
           },
           "valid": {
@@ -11967,10 +11993,19 @@
           },
           "profile_completed": {
             "type": "boolean"
+          },
+          "contacts_to_confirm": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PasswordOtpMethodEnum"
+            },
+            "readOnly": true,
+            "description": "Contacts removed from this account because somebody else confirmed them and this account never had. A kind leaves the list once the account has a contact of that kind again."
           }
         },
         "required": [
           "auth_type",
+          "contacts_to_confirm",
           "created_at",
           "id",
           "is_anonymous",

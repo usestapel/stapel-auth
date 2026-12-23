@@ -64,6 +64,7 @@ class LoginGrantViewSet(SerializerSeamsMixin, ViewSet):
         from stapel_core.django.errors import error_403_forbidden
         from stapel_core.django.jwt.utils import set_jwt_cookies
 
+        from stapel_auth.accounts import was_released_elsewhere
         from stapel_auth.conf import auth_settings
         from stapel_auth.hint_cookie import set_auth_hint_cookie
 
@@ -106,6 +107,7 @@ class LoginGrantViewSet(SerializerSeamsMixin, ViewSet):
             status=AuthStatus.REGISTERED if created else AuthStatus.LOGGED_IN,
             user=user,
             tokens=tokens_dto,
+            contact_released_from_another_account=was_released_elsewhere(user),
         )
         response = Response(
             self.get_response_serializer_class()(auth_dto).data,

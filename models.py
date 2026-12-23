@@ -324,6 +324,7 @@ class AuthEventType(models.TextChoices):
     TOTP_FAILED         = 'totp_failed'
     CAPTCHA_FAILED      = 'captcha_failed'
     CONTACT_RELEASED    = 'contact_released'
+    ACCOUNT_CLAIMED     = 'account_claimed'
 
 
 @access.ops  # audit log (admin-suite AS-5)

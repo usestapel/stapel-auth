@@ -14,7 +14,7 @@
     },
     "email": {
       "type": ["string", "null"],
-      "description": "Normally null — org-provisioned accounts have no email anchor (spec C1). A non-null value is stored UNVERIFIED."
+      "description": "Normally null — org-provisioned accounts have no email anchor (spec C1). A non-null value is stored UNVERIFIED and does not lead to this account: the person who proves that mailbox gets an account of their own, and this one loses the address."
     },
     "display_name": {
       "type": ["string", "null"],

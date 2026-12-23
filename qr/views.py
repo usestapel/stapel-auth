@@ -115,6 +115,7 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         # as an httponly cookie, so another device polling a stolen key can
         # never present it.
         nonce = _secrets.token_urlsafe(32)
+        session = current_session(request) if request.user.is_authenticated else None
         key = QRAuthService.generate(
             qr_type=qr_type,
             owner_user_id=owner_user_id,
@@ -123,10 +124,11 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             allow_unauthenticated_scanner=allow_unauth,
             # The shared session is as fresh as the session sharing it.
             owner_authenticated_at=(
-                inherit(current_session(request)).as_record()
+                inherit(session).as_record()
                 if request.user.is_authenticated
                 else None
             ),
+            owner_session_id=getattr(session, "pk", None),
         )
 
         # reverse() follows whatever prefix this URLconf is mounted under
@@ -182,7 +184,7 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 **Statuses:**
 - `pending` — waiting for scan/confirm.
 - `fulfilled` — action completed; for `login_request`, tokens are included so the polling device can authenticate, AND the same session is set as httponly JWT cookies on this response (plus the non-httponly `stapel_auth_hint`), so a cookie-mode front end is signed in without touching the body.
-- `expired` — key was not found (TTL elapsed).
+- `expired` — key was not found (TTL elapsed), or the session that approved it was signed out before the tokens were collected.
 - `rejected` — scanner or confirmer rejected the request; show error UI.
 """,
         responses={200: QRStatusResponseSerializer},
@@ -214,6 +216,17 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         if data["status"] == QRStatus.FULFILLED:
             access_token = data.get("access_token")
             refresh_token = data.get("refresh_token")
+            # The approving session was revoked since (sign out everywhere, a
+            # password reset, the account changing hands): so is this grant.
+            if access_token and not QRAuthService.redeemable(
+                data.get("fulfilled_user_id"), data.get("approver_session_id")
+            ):
+                QRAuthService.delete(key)
+                return StapelResponse(
+                    self.get_status_response_serializer_class()(
+                        QRStatusResponse(status=QRStatus.EXPIRED)
+                    )
+                )
             # Create session for the polling device (once — key is deleted after)
             if access_token and data.get("fulfilled_user_id"):
                 try:
@@ -340,6 +353,10 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                     from stapel_auth.errors import ERR_403_QR_UNAUTH_SCAN
 
                     return StapelErrorResponse(403, ERR_403_QR_UNAUTH_SCAN)
+                # The session being shared is gone: so is the key.
+                if not QRAuthService.redeemable(owner.id, data.get("owner_session_id")):
+                    QRAuthService.delete(key)
+                    return StapelErrorResponse(404, ERR_404_QR_NOT_FOUND)
                 # Issue tokens for the owner and log in the scanner
                 QRAuthService.fulfill_session_share(key, scanner_user_id=owner.id)
                 # Browser navigation (a phone camera followed this URL): a
@@ -464,13 +481,15 @@ Issues tokens for the waiting device. The device polling `/status` will receive 
         # the waiting device a session on this account, so this account is
         # logging in — on the other device — right now.
         stamp_last_login(request.user)
+        session = current_session(request)
         QRAuthService.fulfill_login_request(
             key,
             approver_user_id=request.user.id,
             access_token=access_token,
             refresh_token=refresh_token,
             # The waiting device's session is as fresh as the confirming one.
-            approver_authenticated_at=inherit(current_session(request)).as_record(),
+            approver_authenticated_at=inherit(session).as_record(),
+            approver_session_id=getattr(session, "pk", None),
         )
         from stapel_auth.dto import SimpleStatusResponse
 

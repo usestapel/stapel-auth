@@ -395,10 +395,13 @@ class QRDeviceBindingTests(APITestCase):
         resp = self.client.post(reverse('qr_generate'), {'type': 'login_request'})
         key = resp.data['key']
 
+        from stapel_auth.sessions.services import SessionService
+
         approver = User.objects.create_user(
             username=f'approver_{uuid.uuid4().hex[:6]}', password='pass'
         )
-        access, _ = _create_tokens(approver)
+        access, refresh = _create_tokens(approver)
+        SessionService.create_for_pair(approver, access, refresh, authenticated_at=None)
         scanner = APIClient()
         scanner.credentials(HTTP_AUTHORIZATION=f'Bearer {access}')
         confirm = scanner.post(reverse('qr_confirm', kwargs={'key': key}))

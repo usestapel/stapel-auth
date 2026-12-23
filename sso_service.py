@@ -422,12 +422,16 @@ class OIDCService:
         given = info.get('given_name') or (name.split()[0] if name else '')
         family = info.get('family_name') or (name.split()[-1] if ' ' in name else '')
 
-        return {
+        attrs = {
             'subject_id': info.get('sub', email),
             'email': email,
             'first_name': given,
             'last_name': family,
         }
+        # Only a stated "no" is passed on; most IdPs send no claim at all.
+        if str(info.get('email_verified')).lower() == 'false':
+            attrs['email_verified'] = False
+        return attrs
 
 
 # =============================================================================
@@ -539,8 +543,9 @@ class SSOUserService:
         already belongs to an existing account is a collision/merge case,
         left exactly as before — request_user is intentionally ignored there.
         """
-        from django.db import IntegrityError, transaction
+        from django.db import IntegrityError
 
+        from .accounts import contact_transaction
         from .models import OrgMembership
         from .otp.services import promote_anonymous_session
         from .registration import require_registration_open
@@ -564,21 +569,22 @@ class SSOUserService:
                 return known.user, False
 
         # 2. No identity here yet: link to the one existing account this
-        #    address names, if the org may claim it, or provision.
-        existing = _single_user_for(email)
-        if existing is not None and not _may_claim_existing_account(org, existing, email):
-            raise ValueError(
-                f'SSO org {org.slug!r} may not claim the existing account for '
-                f'this address: it holds no membership and the address is '
-                f'outside the org domain'
-            )
-        if existing is None:
-            # JIT provisioning IS registration (#86) — an employee the IdP
-            # vouches for but who has no account here gets one created.
-            require_registration_open('sso')
-
+        #    address names, if the org may claim it, or provision. Who holds
+        #    the address is read and written under its lock.
         try:
-            with transaction.atomic():
+            with contact_transaction(('email', email)):
+                existing = _single_user_for(email)
+                if existing is not None and not _may_claim_existing_account(org, existing, email):
+                    raise ValueError(
+                        f'SSO org {org.slug!r} may not claim the existing account for '
+                        f'this address: it holds no membership and the address is '
+                        f'outside the org domain'
+                    )
+                if existing is None:
+                    # JIT provisioning IS registration (#86) — an employee the IdP
+                    # vouches for but who has no account here gets one created.
+                    require_registration_open('sso')
+
                 user, created = SSOUserService._provision(
                     org, attrs, existing, request_user,
                     promote_anonymous_session=promote_anonymous_session,
@@ -630,12 +636,13 @@ class SSOUserService:
             claim_by_proof,
             domain_vouches,
             release_contact,
+            sso_speaks_for,
         )
 
         # The org speaks for the mailboxes of its own domain and for no other:
         # only there does its assertion prove the address.
         proved = domain_vouches(org, attrs['email'])
-        if existing is not None and proved and not accepts_proof(existing, 'email'):
+        if existing is not None and proved and not accepts_proof(existing, 'email', vouched_by=org):
             # That row only claimed the address; this login gets its own.
             require_registration_open('sso')
             existing = None
@@ -650,7 +657,12 @@ class SSOUserService:
             if proved:
                 release_contact('email', attrs['email'], keep=request_user)
             request_user.email = attrs['email']
-            request_user.is_email_verified = proved
+            # An organisation without a domain keeps the earlier behaviour,
+            # unless its IdP says outright that the address is not verified.
+            request_user.is_email_verified = proved or (
+                sso_speaks_for(org, attrs['email'])
+                and attrs.get('email_verified') is not False
+            )
             request_user.is_active = True
             if attrs.get('first_name'):
                 request_user.first_name = attrs['first_name']

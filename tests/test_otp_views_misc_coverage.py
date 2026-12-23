@@ -996,11 +996,17 @@ class QRViewBranchTests(APITestCase):
         from stapel_auth.qr.dto import QRType
         from stapel_auth.qr.services import QRAuthService
 
+        from stapel_auth.sessions.services import SessionService
+
         access, refresh = _tokens(user)
+        approver = SessionService.create(
+            user, uuid.uuid4().hex, timezone.now() + timedelta(days=1), authenticated_at=None
+        )
         key = QRAuthService.generate(qr_type=QRType.LOGIN_REQUEST, nonce=nonce)
         data = QRAuthService.get(key)
         data["status"] = "fulfilled"
         data["fulfilled_user_id"] = str(user.id)
+        data["approver_session_id"] = str(approver.pk)
         data["access_token"] = access
         data["refresh_token"] = refresh
         QRAuthService._update(key, data)
@@ -1151,6 +1157,7 @@ class TasksBranchTests(TestCase):
             old_value=self.user.email,
             new_value="changed@example.com",
             scheduled_at=timezone.now() - timedelta(minutes=5),
+            notification_day_13_sent=True,
         )
         with patch(f"{_ACS}._apply_change"), \
              patch(f"{_ACS}._invalidate_all_tokens"), \
@@ -1169,6 +1176,7 @@ class TasksBranchTests(TestCase):
             old_value=self.user.email,
             new_value="changed2@example.com",
             scheduled_at=timezone.now() - timedelta(minutes=5),
+            notification_day_13_sent=True,
         )
         with patch(f"{_ACS}._apply_change", side_effect=Exception("apply fail")):
             # Exception is caught (149-150); nothing executed.

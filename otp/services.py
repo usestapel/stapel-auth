@@ -750,7 +750,7 @@ class AuthenticatorChangeService:
         """
         from django.db import IntegrityError
 
-        from stapel_auth.accounts import contact_transaction
+        from stapel_auth.accounts import contact_transaction, only_mailbox
         from stapel_auth.models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
 
         old_value = user.phone if change_type == 'phone' else user.email
@@ -772,14 +772,17 @@ class AuthenticatorChangeService:
 
         # Requests older than the proof hold the value without having shown
         # anything; they never apply, so they make way here.
-        lookup = 'new_value__iexact' if change_type == 'email' else 'new_value'
-        for stale_id in AuthenticatorChangeRequest.objects.filter(
+        stale = AuthenticatorChangeRequest.objects.filter(
             change_type=change_type,
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at__isnull=False,
             new_value_proved_at__isnull=True,
-            **{lookup: new_value},
-        ).exclude(user=user).values_list('pk', flat=True):
+        ).exclude(user=user)
+        stale = (
+            only_mailbox(stale, 'new_value', new_value) if change_type == 'email'
+            else stale.filter(new_value=new_value)
+        )
+        for stale_id in stale.values_list('pk', flat=True):
             self.reject_pending(stale_id, AuthenticatorChangeStatus.EXPIRED, 'unproven')
 
         try:

@@ -35,7 +35,7 @@ class Command(BaseCommand):
         report = []
         for group in groups:
             rows = (
-                User.objects.filter(email__iexact=group["mailbox"])
+                User.objects.annotate(mailbox=Lower("email")).filter(mailbox=group["mailbox"])
                 .order_by("date_joined", "pk")
                 .values("pk", "email", "date_joined", "is_email_verified", "is_active")
             )

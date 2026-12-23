@@ -23,7 +23,8 @@ class QRAuthService:
     @classmethod
     def generate(cls, *, qr_type: QRType, owner_user_id=None, redirect_url: str = None,
                  nonce: str = None, allow_unauthenticated_scanner: bool = False,
-                 owner_authenticated_at: str | None = None) -> str:
+                 owner_authenticated_at: str | None = None,
+                 owner_session_id=None) -> str:
         """Create a QR record.
 
         nonce — random secret bound to the generating device via an httponly
@@ -33,6 +34,8 @@ class QRAuthService:
         owner_authenticated_at — session_share only: the generating
         session's ``authenticated_at`` (``Inherited.as_record()``), which the
         session handed to the scanner inherits.
+        owner_session_id — session_share only: the generating
+        ``UserSession``; the key is honoured while it is live (:meth:`redeemable`).
         """
         from django.core.cache import cache
         key = secrets.token_urlsafe(20)
@@ -44,6 +47,7 @@ class QRAuthService:
             "nonce": nonce or None,
             "allow_unauthenticated_scanner": bool(allow_unauthenticated_scanner),
             "owner_authenticated_at": owner_authenticated_at,
+            "owner_session_id": str(owner_session_id) if owner_session_id else None,
         }), cls.TTL)
         return key
 
@@ -70,10 +74,12 @@ class QRAuthService:
 
     @classmethod
     def fulfill_login_request(cls, key: str, *, approver_user_id, access_token: str, refresh_token: str,
-                              approver_authenticated_at: str | None = None) -> bool:
+                              approver_authenticated_at: str | None = None,
+                              approver_session_id=None) -> bool:
         """``approver_authenticated_at``: the confirming session's
         ``authenticated_at`` (``Inherited.as_record()``), which the polling
-        device's session inherits."""
+        device's session inherits. ``approver_session_id``: that session; the
+        tokens are released while it is live (:meth:`redeemable`)."""
         data = cls.get(key)
         if not data or data['status'] != QRStatus.PENDING:
             return False
@@ -82,8 +88,19 @@ class QRAuthService:
         data['access_token'] = access_token
         data['refresh_token'] = refresh_token
         data['approver_authenticated_at'] = approver_authenticated_at
+        data['approver_session_id'] = str(approver_session_id) if approver_session_id else None
         cls._update(key, data)
         return True
+
+    @staticmethod
+    def redeemable(user_id, session_id) -> bool:
+        """Whether the session that vouched for a key may still hand one out:
+        recorded, the user's own, and not revoked since."""
+        from stapel_auth.models import UserSession
+
+        return bool(session_id and user_id) and UserSession.objects.filter(
+            pk=session_id, user_id=user_id, is_revoked=False
+        ).exists()
 
     @classmethod
     def reject(cls, key: str) -> bool:

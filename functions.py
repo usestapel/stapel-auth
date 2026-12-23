@@ -143,7 +143,9 @@ PROVISION_USER_SCHEMA = {
         "email": {
             "type": ["string", "null"],
             "description": "Normally null — org-provisioned accounts have no "
-            "email anchor (spec C1). A non-null value is stored UNVERIFIED.",
+            "email anchor (spec C1). A non-null value is stored UNVERIFIED and "
+            "does not lead to this account: the person who proves that mailbox "
+            "gets an account of their own, and this one loses the address.",
         },
         "display_name": {
             "type": ["string", "null"],
@@ -335,13 +337,13 @@ def provision_user(payload: dict) -> dict:
     from django.contrib.auth import get_user_model
     from django.contrib.auth.password_validation import validate_password
     from django.core.exceptions import ValidationError
-    from django.db import IntegrityError, transaction
+    from django.db import IntegrityError
 
     from stapel_auth.errors import (
         ERR_400_USERNAME_NAMESPACE_INVALID,
         ERR_409_USERNAME_TAKEN,
     )
-    from stapel_auth.accounts import create_account
+    from stapel_auth.accounts import contact_transaction, create_account
     from stapel_auth.password.services import FirstLoginPolicyService
     from stapel_auth.utils import parse_namespaced_login, validate_local_username
 
@@ -383,7 +385,7 @@ def provision_user(payload: dict) -> dict:
 
     display_name = payload.get("display_name") or None
     try:
-        with transaction.atomic():
+        with contact_transaction(("email", payload.get("email"))):
             user = create_account(
                 display_name=display_name,
                 username=username,

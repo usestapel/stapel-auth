@@ -157,6 +157,16 @@ class FirstLoginPolicyService:
             return cls.REQUIRES_MFA_ENROLL
         return None
 
+    @staticmethod
+    def credential_digest(user) -> str:
+        """A keyed digest of the stored password hash. What was issued for the
+        account under one password is not honoured under another."""
+        from django.utils.crypto import salted_hmac
+
+        return salted_hmac(
+            "stapel_auth.first_login", user.password or "", algorithm="sha256"
+        ).hexdigest()
+
     @classmethod
     def create_challenge(cls, user, requires: str) -> str:
         """Store a short-lived first-login challenge; return opaque token."""
@@ -165,7 +175,11 @@ class FirstLoginPolicyService:
         token = secrets.token_urlsafe(32)
         cache.set(
             cls._key(token),
-            {"user_id": str(user.pk), "requires": requires},
+            {
+                "user_id": str(user.pk),
+                "requires": requires,
+                "credential": cls.credential_digest(user),
+            },
             cls.CHALLENGE_TTL,
         )
         return token
@@ -175,13 +189,14 @@ class FirstLoginPolicyService:
         """Resolve (WITHOUT consuming) a challenge to its active user.
 
         Returns the user or None (unknown/expired token, requirement
-        mismatch, inactive user). Non-consuming so a recoverable downstream
+        mismatch, inactive user, a password changed since). Non-consuming so a recoverable downstream
         failure — e.g. a too-weak new password on forced change — does not
         burn the challenge; call :meth:`burn_challenge` once the flow
         actually succeeds.
         """
         from django.contrib.auth import get_user_model
         from django.core.cache import cache
+        from django.utils.crypto import constant_time_compare
 
         data = cache.get(cls._key(token))
         if not data or data.get("requires") != requires:
@@ -189,6 +204,8 @@ class FirstLoginPolicyService:
         User = get_user_model()
         user = User.objects.filter(pk=data.get("user_id")).first()
         if user is None or not user.is_active:
+            return None
+        if not constant_time_compare(data.get("credential") or "", cls.credential_digest(user)):
             return None
         return user
 

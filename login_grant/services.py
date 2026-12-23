@@ -203,16 +203,16 @@ class LoginGrantService:
             return user, False
         if not data.get('create_if_missing'):
             return None
-        from stapel_auth.accounts import create_account
+        from stapel_auth.accounts import create_account, mark_released
 
-        if proved:
-            release_contact('email', email)
+        released = release_contact('email', email) if proved else 0
         user = create_account(
             language=data.get('language'),
             email=email,
             auth_type='email',
             is_email_verified=proved,
         )
+        mark_released(user, released)
         user.set_unusable_password()
         user.save(update_fields=['password'])
         return user, True

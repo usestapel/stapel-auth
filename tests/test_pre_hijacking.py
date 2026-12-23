@@ -77,17 +77,16 @@ class ClaimByProofTests(TestCase):
         user.refresh_from_db()
         self.assertTrue(user.has_usable_password())
 
-    def test_an_issued_login_account_keeps_its_credentials(self):
-        from stapel_auth.accounts import claim_by_proof
+    def test_an_issued_login_account_is_not_handed_over(self):
+        """Its password was chosen by the issuer, who also typed the e-mail."""
+        from stapel_auth.accounts import accepts_proof, contact_taken
 
         user = User.objects.create_user(
-            username="issued1", email="i1@example.com", password="pw-1234567!",
+            username="acme/issued1", email="i1@example.com", password="pw-1234567!",
             auth_type="login",
         )
-        self.assertFalse(claim_by_proof(user, "is_email_verified"))
-        user.refresh_from_db()
-        self.assertTrue(user.is_email_verified)
-        self.assertTrue(user.has_usable_password())
+        self.assertFalse(accepts_proof(user, "email"))
+        self.assertFalse(contact_taken("email", "i1@example.com"))
 
     def test_a_squatted_account_loses_the_other_partys_passkeys(self):
         from stapel_auth.accounts import claim_by_proof

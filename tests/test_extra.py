@@ -644,6 +644,7 @@ class ExecutePendingChangesTaskTests(TestCase):
             scheduled_at=timezone.now() - timedelta(minutes=5),
             change_token=uuid.uuid4(),
             new_value_proved_at=timezone.now(),
+            notification_day_13_sent=True,
         )
         with patch('stapel_auth.otp.services.AuthenticatorChangeService._apply_change'), \
              patch('stapel_auth.otp.services.AuthenticatorChangeService._invalidate_all_tokens'), \

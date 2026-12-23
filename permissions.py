@@ -28,7 +28,12 @@ ENROLL_ONLY_ALLOWED_ACTIONS = frozenset({
 
 
 def is_enroll_only_request(request) -> bool:
-    """Whether the request authenticated with an ``enroll_only`` token.
+    """Whether the request authenticated with an ``enroll_only`` token."""
+    return bool(_access_payload(request).get("enroll_only"))
+
+
+def _access_payload(request) -> dict:
+    """The claims of the access token the request presented, ``{}`` if none.
 
     Reads the claim from the access token the (already-run) authentication
     layer validated — the signature was verified there, so a plain decode
@@ -41,14 +46,26 @@ def is_enroll_only_request(request) -> bool:
     try:
         access_token, _ = extract_jwt_from_request(request)
         if not access_token:
-            return False
-        payload = jwt_provider.handler.decode_token(access_token, verify=False) or {}
+            return {}
+        return jwt_provider.handler.decode_token(access_token, verify=False) or {}
     except Exception:
         # An unreadable/undecodable token cannot be an enroll session (and
         # it never authenticated either) — the guard must not preempt the
         # view's own error handling with a 500 from check_permissions.
-        return False
-    return bool(payload.get("enroll_only"))
+        return {}
+
+
+def _enroll_token_current(request) -> bool:
+    """Whether the account still has the password it had when this enroll-only
+    token was issued. It has no session row that could be revoked."""
+    from django.utils.crypto import constant_time_compare
+
+    from .password.services import FirstLoginPolicyService
+
+    return constant_time_compare(
+        str(_access_payload(request).get("enroll_credential") or ""),
+        FirstLoginPolicyService.credential_digest(request.user),
+    )
 
 
 class DenyEnrollOnly(permissions.BasePermission):
@@ -65,7 +82,9 @@ class DenyEnrollOnly(permissions.BasePermission):
         if not is_enroll_only_request(request):
             return True
         key = (type(view).__name__, getattr(view, "action", None))
-        if key in ENROLL_ONLY_ALLOWED_ACTIONS:
+        if key in ENROLL_ONLY_ALLOWED_ACTIONS and (
+            key[1] == "logout" or _enroll_token_current(request)
+        ):
             return True
         from stapel_core.django.api.errors import StapelServiceError
 

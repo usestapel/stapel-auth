@@ -637,6 +637,12 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 return StapelErrorResponse(409, ERR_409_PHONE_TAKEN)
             if username and User.objects.filter(username=username).exists():
                 return StapelErrorResponse(409, ERR_409_USERNAME_TAKEN)
+            # The name a new account gets when none was asked for. A phone-only
+            # account signs in with it, so a taken one is the caller's to
+            # replace; with an e-mail it is decoration and one is generated.
+            default_username = email.split("@")[0] if email else phone
+            if default_username and User.objects.filter(username=default_username).exists():
+                default_username = None
 
             # A caller already on an anonymous guest session: attach the new
             # fields to that SAME row instead of creating a second one, which
@@ -690,6 +696,8 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                     auth_status = AuthStatus.MODIFIED
                 user.save()
             else:
+                if not (username or default_username or email):
+                    return StapelErrorResponse(409, ERR_409_USERNAME_TAKEN)
                 # The anchors are NOT verified: nothing proved the caller holds
                 # the mailbox or the number. Whoever proves one later is not
                 # bound to this row (``accounts.accepts_proof``).
@@ -697,7 +705,7 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                     announce=lambda created: self._publish_user_registered(created, request=request),
                     email=email,
                     phone=phone,
-                    username=username or (email.split("@")[0] if email else phone),
+                    username=username or default_username or "",
                     is_email_verified=False,
                     is_phone_verified=False,
                 )

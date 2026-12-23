@@ -1,6 +1,6 @@
 """Serializers for the sessions sub-package."""
 from rest_framework import serializers
-from drf_spectacular.utils import PolymorphicProxySerializer
+from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field
 from stapel_core.django.api.serializers import StapelDataclassSerializer
 
 from .dto import (
@@ -19,6 +19,22 @@ _User = get_user_model()
 
 
 class UserSerializer(serializers.ModelSerializer):
+    contacts_to_confirm = serializers.SerializerMethodField(
+        help_text=(
+            "Contacts removed from this account because somebody else confirmed "
+            "them and this account never had. A kind leaves the list once the "
+            "account has a contact of that kind again."
+        ),
+    )
+
+    @extend_schema_field(
+        serializers.ListField(child=serializers.ChoiceField(choices=["email", "phone"]))
+    )
+    def get_contacts_to_confirm(self, user) -> list:
+        from stapel_auth.accounts import contacts_to_confirm
+
+        return contacts_to_confirm(user)
+
     class Meta:
         model = _User
         fields = [
@@ -26,7 +42,7 @@ class UserSerializer(serializers.ModelSerializer):
             'is_email_verified', 'is_phone_verified', 'is_anonymous',
             'is_staff', 'is_superuser',
             'oauth_provider', 'avatar', 'bio', 'created_at', 'last_login',
-            'onboarding_completed', 'profile_completed',
+            'onboarding_completed', 'profile_completed', 'contacts_to_confirm',
         ]
         read_only_fields = [
             'id', 'auth_type', 'is_email_verified', 'is_phone_verified',

@@ -95,6 +95,7 @@ def _initiate(user, kind, value=None, code=CODE):
 
 def _pending(user, kind, *, proved=True, due=timedelta(minutes=1), **extra):
     now = timezone.now()
+    extra.setdefault("notification_day_13_sent", True)
     row = AuthenticatorChangeRequest.objects.create(
         user=user, change_type=kind, old_value=getattr(user, kind) or "", new_value=NEW[kind],
         scheduled_at=now - due, new_value_proved_at=now if proved else None, **extra,
@@ -179,9 +180,10 @@ def test_a_proved_change_is_applied_after_the_delay_and_the_old_contact_is_told(
     user.refresh_from_db()
     assert getattr(user, kind) == OLD[kind]
 
-    AuthenticatorChangeRequest.objects.update(created_at=timezone.now() - timedelta(days=2))
+    AuthenticatorChangeRequest.objects.update(created_at=timezone.now() - timedelta(days=13))
     send_change_notifications()
-    assert _sent(notices, "auth_change_requested")[0][kind] == OLD[kind]
+    for notice in ("auth_change_requested", "auth_change_reminder", "auth_change_urgent"):
+        assert _sent(notices, notice)[0][kind] == OLD[kind]
 
     AuthenticatorChangeRequest.objects.update(scheduled_at=timezone.now() - timedelta(minutes=1))
     assert _run() == 1
@@ -302,7 +304,10 @@ def test_the_operator_command_lists_both_groups_and_changes_nothing():
 
     out = StringIO()
     call_command("auth_contact_change_audit", stdout=out)
-    assert out.getvalue().split() == ["pending_unproven:", "1", "completed_unproven:", "1"]
+    assert out.getvalue().split() == [
+        "pending_unproven:", "1", "completed_unproven:", "1",
+        "organizations_without_domain:", "0", "sso_members_unverified_outside_domain:", "0",
+    ]
 
     out = StringIO()
     call_command("auth_contact_change_audit", "--json", stdout=out)
@@ -559,8 +564,8 @@ def test_a_login_grant_does_not_share_the_account_with_an_earlier_password():
     assert user.is_email_verified and not user.has_usable_password()
 
 
-@pytest.mark.parametrize("domain,verified", [("example.com", True), ("elsewhere.com", False), ("", False)])
-def test_an_sso_email_is_verified_only_inside_the_organisations_domain(domain, verified):
+@pytest.mark.parametrize("domain,verified", [("example.com", True), ("elsewhere.com", False), ("", True)])
+def test_a_domain_limits_which_sso_email_is_verified(domain, verified):
     from stapel_auth.models import Organization
     from stapel_auth.sso_service import SSOUserService
 

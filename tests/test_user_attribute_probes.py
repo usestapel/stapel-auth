@@ -43,6 +43,10 @@ _OPTIONAL_USER_ATTRS = {
     # here is the correct and only answer on the stock model, and nothing
     # security-relevant reads it.
     "language": "optional host field; auth owns no language of its own",
+    # Set by accounts.mark_released on the instance that has just proved a
+    # contact, read into that request's AuthResponse. Absent means no release;
+    # nothing is decided on it.
+    "contact_released_from_another_account": "transient request-scoped flag, not a field",
 }
 
 

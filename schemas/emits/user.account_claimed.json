@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "user.account_claimed",
+  "description": "An existing account passed to the person who proved its contact, which nobody had proved before. Auth ended every session and credential it holds in the same transaction. Consumers MUST drop, idempotently, what was set up under this user_id before claimed_at and still delivers or grants something (webhook subscriptions, push tokens without a session, stored connections).",
+  "type": "object",
+  "required": ["user_id", "kind", "claimed_at"],
+  "properties": {
+    "user_id":    { "type": "string", "format": "uuid" },
+    "kind":       { "type": "string", "enum": ["email", "phone"], "description": "The contact that was proved; never its value." },
+    "claimed_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false
+}

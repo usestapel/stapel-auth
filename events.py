@@ -24,6 +24,8 @@ EVENT_USER_DEACTIVATED = "user.deactivated"
 EVENT_USER_REACTIVATED = "user.reactivated"
 EVENT_USER_MERGED = "user.merged"
 EVENT_USER_CONTACT_CHANGED = "user.contact.changed"
+EVENT_USER_CONTACT_RELEASED = "user.contact_released"
+EVENT_USER_ACCOUNT_CLAIMED = "user.account_claimed"
 EVENT_USER_CONNECTION_CREATED = "user.connection_created"
 EVENT_USER_CONNECTION_ENDED = "user.connection_ended"
 
@@ -381,6 +383,46 @@ class UserContactChangedPayload:
 
 
 @dataclass
+class UserAccountClaimedPayload:
+    """Payload for ``user.account_claimed``
+    (schemas/emits/user.account_claimed.json).
+
+    An existing account passed to the person who proved its contact, which
+    nobody had proved before (``accounts.claim_by_proof``). Auth ended every
+    session and credential it holds, in this same transaction. A consumer
+    must drop what the earlier party set up under this ``user_id`` and that
+    still delivers or grants something: webhook subscriptions, push tokens
+    without a session, stored connections. Apply it idempotently.
+
+    Fields:
+        user_id: The account.
+        kind: The contact that was proved, ``"email"`` or ``"phone"``.
+        claimed_at: ISO 8601 UTC. Drop only what is older than this.
+    """
+    user_id: str
+    kind: str
+    claimed_at: str
+
+
+@dataclass
+class UserContactReleasedPayload:
+    """Payload for ``user.contact_released``
+    (schemas/emits/user.contact_released.json).
+
+    The account lost a contact it had never proved, because somebody else
+    proved it (``accounts.release_contact``). The account itself is otherwise
+    unchanged. ``user.contact.changed`` for the same write carries the
+    addresses that remain; this one says why, without the value.
+
+    Fields:
+        user_id: The account that lost the contact.
+        kind: ``"email"`` or ``"phone"``.
+    """
+    user_id: str
+    kind: str
+
+
+@dataclass
 class UserConnectionPayload:
     """Payload for ``user.connection_created`` / ``user.connection_ended``
     (schemas/emits/). Emitted by the OAuth authorization server
@@ -438,6 +480,8 @@ EVENT_REGISTRY = {
     EVENT_USER_REACTIVATED: UserReactivatedPayload,
     EVENT_USER_MERGED: UserMergedPayload,
     EVENT_USER_CONTACT_CHANGED: UserContactChangedPayload,
+    EVENT_USER_CONTACT_RELEASED: UserContactReleasedPayload,
+    EVENT_USER_ACCOUNT_CLAIMED: UserAccountClaimedPayload,
     EVENT_USER_CONNECTION_CREATED: UserConnectionPayload,
     EVENT_USER_CONNECTION_ENDED: UserConnectionPayload,
 }

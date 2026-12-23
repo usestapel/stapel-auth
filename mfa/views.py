@@ -837,6 +837,9 @@ class MfaEnrollViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
         data = serialize_user_to_jwt_data(user)
         data["enroll_only"] = True
+        # No session row stands behind this token, so nothing revokes it:
+        # DenyEnrollOnly compares this instead.
+        data["enroll_credential"] = FirstLoginPolicyService.credential_digest(user)
         access_token = jwt_provider.manager.create_access_token(data)
         expires_in = int(jwt_provider.config.access_token_lifetime.total_seconds())
 

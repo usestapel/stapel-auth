@@ -118,8 +118,10 @@ from stapel_auth.accounts import (
     contact_taken,
     contact_transaction,
     create_account,
+    mark_released,
     release_contact,
     users_by_contact,
+    was_released_elsewhere,
 )
 
 logger = logging.getLogger(__name__)
@@ -193,13 +195,15 @@ def _sanitize_redirect_after(value: str) -> str:
     return ""
 
 
-def _with_oauth_outcome(url: str, auth_status, provider: str) -> str:
+def _with_oauth_outcome(url: str, auth_status, provider: str, *, released: bool = False) -> str:
     """Append the outcome of an OAuth round-trip to a sanitized redirect target.
 
     `auth_status` is the only way the SPA can tell a registration from a login
     — same button, same redirect, and the answer exists only on the server.
     `provider` rides along because the landing page otherwise has no idea
-    which button started the flow. Neither is a credential.
+    which button started the flow. Neither is a credential. *released* adds
+    ``contact_released_from_another_account=true``, the flag ``AuthResponse``
+    carries; absent means false.
 
     Merged into the existing query rather than concatenated: the callback
     route is free to carry parameters of its own.
@@ -207,7 +211,10 @@ def _with_oauth_outcome(url: str, auth_status, provider: str) -> str:
     from urllib.parse import urlencode, urlparse, urlunparse
 
     parts = urlparse(url)
-    extra = urlencode({"auth_status": auth_status.value, "provider": provider})
+    params = {"auth_status": auth_status.value, "provider": provider}
+    if released:
+        params["contact_released_from_another_account"] = "true"
+    extra = urlencode(params)
     query = f"{parts.query}&{extra}" if parts.query else extra
     return urlunparse(parts._replace(query=query))
 
@@ -567,10 +574,11 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             if reserved and signed_in:
                 return StapelErrorResponse(409, ERR_409_EMAIL_RESERVED)
 
-            # Check if target email belongs to admin (staff/superuser) - force real OTP
+            # Whoever proves an address a staff account carries signs in to it or
+            # takes the address off it: never on the mock code.
             force_real_otp = False
             target_user = account_for_proof("email", email)
-            if target_user and (target_user.is_staff or target_user.is_superuser):
+            if any(u.is_staff or u.is_superuser for u in users_by_contact("email", email)):
                 force_real_otp = True
                 logger.info(f"Admin account detected for {email}, forcing real OTP")
 
@@ -845,13 +853,14 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         # therefore where the registration gate lives (#86).
                         if not registration_open("email"):
                             return _registration_closed_verify_response()
-                        release_contact("email", email)
+                        released = release_contact("email", email)
                         user = create_account(
                             announce=lambda created: self._publish_user_registered(
                                 created, request=request
                             ),
                             email=email, auth_type="email", is_email_verified=True,
                         )
+                        mark_released(user, released)
                         notify_user_signed_up(
                             user, request=request, was_guest=False,
                             signup_context=signup_context,
@@ -870,7 +879,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             self.log_login_attempt(email, "success", request)
             access_token, refresh_token = _issue_session_tokens(user, request, path=SessionPath.OTP_EMAIL)
             tokens_dto = TokenPairResponse(refresh=refresh_token, access=access_token)
-            auth_dto = AuthResponse(status=auth_status, user=user, tokens=tokens_dto)
+            auth_dto = AuthResponse(
+                status=auth_status, user=user, tokens=tokens_dto,
+                contact_released_from_another_account=was_released_elsewhere(user),
+            )
             response = Response(
                 self.get_auth_response_serializer_class()(auth_dto).data,
                 status=status.HTTP_200_OK,
@@ -984,10 +996,11 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             if reserved and signed_in:
                 return StapelErrorResponse(409, ERR_409_PHONE_RESERVED)
 
-            # Check if target phone belongs to admin (staff/superuser) - force real OTP
+            # Whoever proves a number a staff account carries signs in to it or
+            # takes the number off it: never on the mock code.
             force_real_otp = False
             target_user = account_for_proof("phone", phone)
-            if target_user and (target_user.is_staff or target_user.is_superuser):
+            if any(u.is_staff or u.is_superuser for u in users_by_contact("phone", phone)):
                 force_real_otp = True
                 logger.info(f"Admin account detected for {phone}, forcing real OTP")
 
@@ -1231,11 +1244,12 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         # therefore where the registration gate lives (#86).
                         if not registration_open("phone"):
                             return _registration_closed_verify_response()
-                        release_contact("phone", phone)
+                        released = release_contact("phone", phone)
                         user = create_account(
                             request=request,
                             phone=phone, auth_type="phone", is_phone_verified=True,
                         )
+                        mark_released(user, released)
                         notify_user_signed_up(
                             user, request=request, was_guest=False,
                             signup_context=signup_context,
@@ -1254,7 +1268,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             self.log_login_attempt(phone, "success", request)
             access_token, refresh_token = _issue_session_tokens(user, request, path=SessionPath.OTP_PHONE)
             tokens_dto = TokenPairResponse(refresh=refresh_token, access=access_token)
-            auth_dto = AuthResponse(status=auth_status, user=user, tokens=tokens_dto)
+            auth_dto = AuthResponse(
+                status=auth_status, user=user, tokens=tokens_dto,
+                contact_released_from_another_account=was_released_elsewhere(user),
+            )
             response = Response(
                 self.get_auth_response_serializer_class()(auth_dto).data,
                 status=status.HTTP_200_OK,
@@ -1463,7 +1480,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         tokens_dto = TokenPairResponse(refresh=refresh_token, access=access_token)
         # The resolver's own verdict: REGISTERED when this call created the
         # account, MERGED when a guest was folded into an existing one.
-        auth_dto = AuthResponse(status=auth_status, user=user, tokens=tokens_dto)
+        auth_dto = AuthResponse(
+            status=auth_status, user=user, tokens=tokens_dto,
+            contact_released_from_another_account=was_released_elsewhere(user),
+        )
         response = Response(
             self.get_auth_response_serializer_class()(auth_dto).data,
             status=status.HTTP_200_OK,
@@ -1716,14 +1736,20 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             from stapel_auth.hint_cookie import set_auth_hint_cookie
 
             response = redirect(
-                _with_oauth_outcome(redirect_after, auth_status, provider)
+                _with_oauth_outcome(
+                    redirect_after, auth_status, provider,
+                    released=was_released_elsewhere(user),
+                )
             )
             set_jwt_cookies(response, access_token, refresh_token)
             set_auth_hint_cookie(response)
             return response
 
         tokens_dto = TokenPairResponse(refresh=refresh_token, access=access_token)
-        auth_dto = AuthResponse(status=auth_status, user=user, tokens=tokens_dto)
+        auth_dto = AuthResponse(
+            status=auth_status, user=user, tokens=tokens_dto,
+            contact_released_from_another_account=was_released_elsewhere(user),
+        )
         response = Response(
             self.get_auth_response_serializer_class()(auth_dto).data,
             status=status.HTTP_200_OK,
@@ -1863,8 +1889,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         # protect here: the caller had to hold a valid provider token for
         # this identity to get this far, so the refusal is named.
         require_registration_open("oauth")
-        if email:
-            release_contact("email", email)
+        released = release_contact("email", email) if email else 0
         user = create_account(
             announce=lambda created: self._publish_user_registered(created, request=request),
             email=email,
@@ -1874,6 +1899,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             avatar=avatar,
             is_email_verified=email_verified,
         )
+        mark_released(user, released)
         notify_user_signed_up(
             user, request=request, was_guest=False, signup_context=signup_context
         )
@@ -2379,7 +2405,8 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             )
             tokens_dto = TokenPairResponse(refresh=refresh_token, access=access_token)
             auth_dto = AuthResponse(
-                status=AuthStatus.MODIFIED, user=request.user, tokens=tokens_dto
+                status=AuthStatus.MODIFIED, user=request.user, tokens=tokens_dto,
+                contact_released_from_another_account=was_released_elsewhere(request.user),
             )
             response = Response(
                 self.get_auth_response_serializer_class()(auth_dto).data
@@ -2504,7 +2531,8 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             )
             tokens_dto = TokenPairResponse(refresh=refresh_token, access=access_token)
             auth_dto = AuthResponse(
-                status=AuthStatus.MODIFIED, user=request.user, tokens=tokens_dto
+                status=AuthStatus.MODIFIED, user=request.user, tokens=tokens_dto,
+                contact_released_from_another_account=was_released_elsewhere(request.user),
             )
             response = Response(
                 self.get_auth_response_serializer_class()(auth_dto).data

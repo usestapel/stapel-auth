@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "user.contact_released",
+  "description": "The account lost a contact it had never proved, because somebody else proved it. Everything else about the account is unchanged. The addresses that remain are in user.contact.changed for the same write.",
+  "type": "object",
+  "required": ["user_id", "kind"],
+  "properties": {
+    "user_id": { "type": "string", "format": "uuid" },
+    "kind":    { "type": "string", "enum": ["email", "phone"], "description": "The contact that was removed; never its value." }
+  },
+  "additionalProperties": false
+}

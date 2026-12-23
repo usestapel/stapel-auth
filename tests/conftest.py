@@ -135,3 +135,27 @@ def django_db_setup(django_test_environment, django_db_blocker):
 
     with django_db_blocker.unblock():
         setup_databases(verbosity=0, interactive=False)
+
+
+#: How the skip reason of every PostgreSQL-only test starts. CI's
+#: ``concurrency`` job sets STAPEL_TEST_DATABASE_URL and runs them;
+#: tests/test_postgres_job_selection.py checks that the job lists every file.
+POSTGRES_ONLY_REASON = "needs a real Postgre"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """With STAPEL_TEST_DATABASE_URL set, a PostgreSQL-only test that skips is
+    an error: the PostgreSQL job cannot go green by not running them."""
+    outcome = yield
+    report = outcome.get_result()
+    if not report.skipped or not _os.environ.get("STAPEL_TEST_DATABASE_URL"):
+        return
+    longrepr = report.longrepr
+    reason = longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else str(longrepr)
+    if POSTGRES_ONLY_REASON in str(reason):
+        report.outcome = "failed"
+        report.longrepr = (
+            "a PostgreSQL-only test was skipped although STAPEL_TEST_DATABASE_URL "
+            f"is set: {reason}"
+        )
