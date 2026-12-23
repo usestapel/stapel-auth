@@ -31,6 +31,7 @@ from stapel_auth.models import (
     Organization,
     OrgMembership,
     PasskeyCredential,
+    ReleasedLogin,
     StaffRoleAssignment,
     TOTPDevice,
     UserSession,
@@ -207,6 +208,7 @@ def test_a_handover_leaves_nothing_the_earlier_party_set(django_capture_on_commi
     client, user = _register(email=EMAIL, phone=PHONE)
     TOTPDevice.objects.create(user=user, secret="S" * 32, is_active=False)
     VerificationPreference.objects.create(user=user, scope="payout", enabled=False)
+    ReleasedLogin.objects.create(user=user, kind="phone", digest="d" * 64)
     AuthenticatorChangeRequest.objects.create(
         user=user, change_type="email", old_value=EMAIL, new_value=OTHER["email"],
         scheduled_at=timezone.now() + timedelta(days=3), new_value_proved_at=timezone.now(),
@@ -224,6 +226,7 @@ def test_a_handover_leaves_nothing_the_earlier_party_set(django_capture_on_commi
     assert not UserSession.objects.filter(pk__in=earlier, is_revoked=False).exists()
     assert not TOTPDevice.objects.filter(user=user).exists()
     assert not VerificationPreference.objects.filter(user=user).exists()
+    assert not ReleasedLogin.objects.exists()
     assert get_user_policy(user)["disabled_scopes"] == []
     assert AuthenticatorChangeRequest.objects.get().status == "cancelled"
     assert not PasskeyCredential.objects.filter(user=user).exists()
@@ -349,6 +352,207 @@ def test_the_earlier_account_is_asked_to_confirm_again_until_it_has_a_contact():
     assert client.get(reverse("me")).json()["contacts_to_confirm"] == []
 
 
+# ── the released sign-in name ────────────────────────────────────────────────
+
+
+def _password_login(name, password=PASSWORD):
+    return APIClient().post(reverse("password_login"), {"login": name, "password": password})
+
+
+def _token_login(name, password=PASSWORD):
+    with override_settings(STAPEL_AUTH={**AUTH, "AUTH_LEGACY_TOKEN_LOGIN": True}):
+        return APIClient().post(reverse("token_obtain_pair"), {"username": name, "password": password})
+
+
+def _who(resp):
+    from stapel_core.django.jwt.provider import jwt_provider
+
+    assert resp.status_code == 200, resp.content
+    if "user" in resp.data:
+        return resp.data["user"]["id"]
+    return str(jwt_provider.handler.decode_token(resp.data["access"], verify=False)["user_id"])
+
+
+def _released(kind):
+    """An account that signed in by its contact and lost it, and the prover."""
+    if kind == "phone":
+        _, earlier = _register(phone=PHONE)
+        assert earlier.username == PHONE
+    else:
+        _, earlier = _register(email=EMAIL, username="earlier")
+        # A second way in: the proof does not hand the account over.
+        PasskeyCredential.objects.create(user=earlier, credential_id=b"c", public_key=b"k")
+    prover = _otp(kind, {"phone": PHONE, "email": EMAIL}[kind]).data["user"]["id"]
+    earlier.refresh_from_db()
+    assert prover != str(earlier.pk)
+    return earlier, User.objects.get(pk=prover)
+
+
+CONTACT = {"phone": PHONE, "email": EMAIL}
+
+
+@pytest.mark.parametrize("kind", ["phone", "email"])
+def test_no_projected_field_keeps_a_released_contact(kind):
+    from stapel_auth.user_projection import PROJECTED_FIELDS, projection_payload
+
+    earlier, _ = _released(kind)
+    assert CONTACT[kind] not in json.dumps([str(getattr(earlier, f, "")) for f in PROJECTED_FIELDS])
+    assert CONTACT[kind] not in json.dumps(projection_payload(earlier), default=str)
+    [row] = ReleasedLogin.objects.all()
+    assert (row.user_id, row.kind) == (earlier.pk, kind)
+    assert CONTACT[kind] not in row.digest and len(row.digest) == 64
+
+
+def test_a_token_minted_before_the_release_does_not_bring_the_contact_back():
+    client, earlier = _register(email=EMAIL, username="earlier")
+    PasskeyCredential.objects.create(user=earlier, credential_id=b"c", public_key=b"k")
+    bearer = APIClient()
+    bearer.credentials(HTTP_AUTHORIZATION=f"Bearer {client.cookies['stapel_jwt'].value}")
+    assert bearer.get(reverse("me")).status_code == 200
+    device, url = _login_request(client)
+    _otp("email", EMAIL)
+
+    # The sessions go on, without the contact their tokens still name.
+    for holder in (client, bearer):
+        resp = holder.get(reverse("me"))
+        assert resp.status_code == 200 and resp.json()["email"] is None
+    assert device.get(url).data["status"] == "expired"
+    earlier.refresh_from_db()
+    assert earlier.email is None and ReleasedLogin.objects.filter(user=earlier).exists()
+    # Nor does it replace a contact proved since.
+    User.objects.filter(pk=earlier.pk).update(email=OTHER["email"], is_email_verified=True)
+    assert bearer.get(reverse("me")).json()["email"] == OTHER["email"]
+    User.objects.filter(pk=earlier.pk).update(email=None, is_email_verified=False)
+    # Proving it brings it back.
+    User.objects.exclude(pk=earlier.pk).update(email=None, is_email_verified=False)
+    assert _otp("email", EMAIL, client=client).data["user"]["email"] == EMAIL
+    assert client.get(reverse("me")).json()["email"] == EMAIL
+
+
+def test_a_username_equal_to_the_released_address_is_replaced():
+    user = User.objects.create(username=EMAIL.upper(), email=EMAIL, is_staff=True)
+    accounts.release_contact("email", EMAIL)
+    user.refresh_from_db()
+    assert user.email is None and user.username.startswith("user_")
+    assert not ReleasedLogin.objects.exists()  # it had no password
+
+
+@pytest.mark.parametrize("login", [_password_login, _token_login])
+@pytest.mark.parametrize("kind", ["phone", "email"])
+def test_the_old_name_and_password_open_the_old_account_only(kind, login):
+    earlier, prover = _released(kind)
+    assert _who(login(CONTACT[kind])) == str(earlier.pk)
+    if kind == "email":
+        assert _who(login(EMAIL.upper())) == str(earlier.pk)
+        prover.set_password("Prover-pass-123!")
+        prover.save()
+        assert _who(login(EMAIL, "Prover-pass-123!")) == str(prover.pk)
+        # One password for both: whoever holds the address now comes first.
+        prover.set_password(PASSWORD)
+        prover.save()
+        assert _who(login(EMAIL)) == str(prover.pk)
+
+
+@pytest.mark.parametrize("login", [_password_login, _token_login])
+def test_a_wrong_password_answers_alike_whether_or_not_a_name_was_released(login):
+    from django.contrib.auth import hashers
+
+    def attempt():
+        cache.clear()
+        checked = []
+        real = hashers.verify_password
+        with patch.object(hashers, "verify_password", lambda *a, **k: checked.append(a[1]) or real(*a, **k)):
+            resp = login(PHONE, "wrong-pass-1")
+        return resp.status_code, resp.content, dict(resp.headers), len(checked)
+
+    never = attempt()
+    earlier, prover = _released("phone")
+    User.objects.filter(pk=prover.pk).update(phone=None)
+    assert ReleasedLogin.objects.exists()
+    once = attempt()
+    assert never[0] == 401 and never[3] >= 1
+    assert once == never
+
+
+def test_a_password_reset_reaches_the_current_holder_only():
+    earlier, prover = _released("email")
+    client = APIClient()
+    assert client.post(reverse("password_reset_email_request"), {"email": EMAIL}).status_code == 200
+    resp = client.post(
+        reverse("password_reset_email_verify"),
+        {"email": EMAIL, "code": CODE, "new_password": "Fresh-pass-123!"},
+    )
+    assert resp.status_code == 200, resp.content
+    earlier.refresh_from_db()
+    prover.refresh_from_db()
+    assert earlier.check_password(PASSWORD) and prover.check_password("Fresh-pass-123!")
+
+    # Nobody holds it now: the request answers as always and sends nothing.
+    User.objects.filter(pk=prover.pk).update(email=None)
+    with patch("stapel_auth.otp.services.EmailVerificationService.send_verification_code") as send:
+        APIClient().post(reverse("password_reset_email_request"), {"email": EMAIL})
+    assert not send.called
+    with patch("stapel_auth.otp.services.EmailVerificationService.verify_code", return_value={"success": True}):
+        resp = APIClient().post(
+            reverse("password_reset_email_verify"),
+            {"email": EMAIL, "code": CODE, "new_password": "Other-pass-123!"},
+        )
+    assert resp.status_code >= 400
+    earlier.refresh_from_db()
+    assert earlier.check_password(PASSWORD)
+
+
+def test_a_released_name_ends_with_a_new_contact_of_that_kind():
+    earlier, _ = _released("email")
+    earlier.first_name = "Ann"
+    earlier.phone = OTHER["phone"]
+    earlier.save()
+    assert ReleasedLogin.objects.count() == 1
+    earlier.email = OTHER["email"]
+    earlier.save()
+    assert not ReleasedLogin.objects.exists()
+
+
+def test_a_released_name_ends_with_a_new_username():
+    earlier, _ = _released("email")
+    earlier.username = "chosen"
+    earlier.save(update_fields=["username"])
+    assert not ReleasedLogin.objects.exists()
+    assert _password_login(EMAIL).status_code == 401
+
+
+def test_losing_the_second_contact_keeps_the_first_released_name():
+    _, user = _register(phone=PHONE, email=EMAIL, username=PHONE)
+    PasskeyCredential.objects.create(user=user, credential_id=b"c", public_key=b"k")
+    _otp("email", EMAIL)
+    _otp("phone", PHONE)
+    assert set(ReleasedLogin.objects.values_list("kind", flat=True)) == {"email", "phone"}
+    assert _who(_password_login(EMAIL)) == _who(_password_login(PHONE)) == str(user.pk)
+
+
+def test_a_released_name_expires():
+    from stapel_auth.tasks import cleanup_expired_requests
+
+    _released("phone")
+    cleanup_expired_requests()
+    assert ReleasedLogin.objects.count() == 1
+    ReleasedLogin.objects.update(created_at=timezone.now() - timedelta(days=181))
+    assert _password_login(PHONE).status_code == 401  # before any purge ran
+    cleanup_expired_requests()
+    assert not ReleasedLogin.objects.exists()
+
+
+def test_an_erasure_and_an_export_cover_the_released_name():
+    from stapel_auth.erasure import erase_subject
+    from stapel_auth.gdpr import AuthGDPRProvider
+
+    earlier, _ = _released("phone")
+    [exported] = AuthGDPRProvider().export(earlier.pk)["released_logins"]
+    assert set(exported) == {"kind", "created_at"}
+    assert erase_subject("account", earlier.pk)["released_logins"] == 1
+    assert not ReleasedLogin.objects.exists()
+
+
 # ── QR keys ──────────────────────────────────────────────────────────────────
 
 
@@ -406,6 +610,24 @@ def test_a_qr_key_that_records_no_session_is_refused():
     assert APIClient().get(reverse("qr_scan", kwargs={"key": key})).status_code == 404
 
 
+@pytest.mark.parametrize("change", ["password", "deactivated"])
+def test_a_sign_in_whose_account_changed_after_the_check_is_refused(change):
+    from stapel_auth.password.services import PasswordService
+
+    _, user = _register(email=EMAIL)
+    sessions = UserSession.objects.count()
+    checked = PasswordService.login(EMAIL, PASSWORD)
+    if change == "password":
+        user.set_password("Another-pass-123!")
+        user.save(update_fields=["password"])
+    else:
+        User.objects.filter(pk=user.pk).update(is_active=False)
+    with patch.object(PasswordService, "login", return_value=checked):
+        resp = _password_login(EMAIL)
+    assert resp.status_code == 401 and not resp.cookies
+    assert UserSession.objects.count() == sessions
+
+
 # ── first-login challenges ───────────────────────────────────────────────────
 
 
@@ -456,11 +678,34 @@ def _sso(org, guest=None, email=EMAIL, subject="s-1", **claims):
     return SSOUserService.get_or_create_user(org, attrs, request_user=guest)[0]
 
 
-def test_a_member_of_an_organisation_without_a_domain_keeps_one_account():
-    org = Organization.objects.create(name="Org", slug="org", domain="")
-    member = _sso(org)
+def _member_with_a_live_session(org, **claims):
+    member = _sso(org, **claims)
+    assert not member.is_email_verified or org.domain
+    User.objects.filter(pk=member.pk).update(is_email_verified=False)
     SessionService.create(member, "jti-sso", timezone.now() + timedelta(days=1), authenticated_at=None)
-    assert not member.is_email_verified
+    return member
+
+
+@pytest.mark.parametrize("claims", [{}, {"email_verified": False}])
+def test_an_organisation_without_a_domain_does_not_speak_for_a_mailbox(claims):
+    org = Organization.objects.create(name="Org", slug="org", domain="")
+    member = _member_with_a_live_session(org, **claims)
+
+    resp = _otp("email", EMAIL)
+    assert resp.data["status"] == "REGISTERED" and resp.data["user"]["id"] != str(member.pk)
+    assert resp.data["contact_released_from_another_account"] is True
+    member.refresh_from_db()
+    assert member.email is None
+    assert UserSession.objects.get(jti="jti-sso").is_revoked is False
+    assert OrgMembership.objects.get(user=member).org_id == org.pk
+    assert _events("user.contact_released") == [{"user_id": str(member.pk), "kind": "email"}]
+    assert not _events("user.account_claimed")
+    assert _sso(org, **claims).pk == member.pk
+
+
+def test_a_member_whose_address_is_in_the_organisations_domain_keeps_one_account():
+    org = Organization.objects.create(name="Org", slug="org", domain="example.com")
+    member = _member_with_a_live_session(org)
     resp = _otp("email", EMAIL)
     assert resp.data["status"] == "LOGGED_IN" and resp.data["user"]["id"] == str(member.pk)
     # The same person: nothing is taken from them and no one is told otherwise.
@@ -491,11 +736,77 @@ def test_an_sso_address_outside_the_organisations_domain_is_not_the_members():
 @pytest.mark.parametrize("domain,claims,verified", [
     ("", {}, True),
     ("", {"email_verified": False}, False),
-    ("example.com", {"email_verified": False}, True),
+    ("example.com", {}, True),
+    ("example.com", {"email_verified": False}, False),
+    ("elsewhere.com", {}, False),
 ])
-def test_an_idp_that_denies_the_address_is_believed_without_a_domain(domain, claims, verified):
+def test_an_idp_that_denies_the_address_is_believed(domain, claims, verified):
     org = Organization.objects.create(name="Org", slug="org", domain=domain)
     assert _sso(org, User.create_anonymous_user(), **claims).is_email_verified is verified
+
+
+def test_an_address_the_idp_denies_claims_nothing():
+    org = Organization.objects.create(name="Org", slug="org", domain="example.com")
+    _, holder = _register(email=EMAIL)
+    with pytest.raises(ValueError):
+        _sso(org, email_verified=False)
+    holder.refresh_from_db()
+    assert holder.email == EMAIL and not holder.is_email_verified
+    fresh = _sso(org, email=OTHER["email"], subject="s-2", email_verified=False)
+    assert not fresh.is_email_verified
+
+
+def test_the_sso_redirect_says_the_address_was_on_another_account(rf):
+    from stapel_auth.sso_service import SSOUserService
+
+    org = Organization.objects.create(name="Org", slug="org", domain="example.com")
+    _, holder = _register(phone=PHONE, email=EMAIL)
+    TOTPDevice.objects.create(user=holder, secret="S" * 32, is_active=True)
+    member = _sso(org)
+    assert member.pk != holder.pk
+    first = SSOUserService.issue_session_and_redirect(member, org, rf.get("/"))
+    assert first["Location"].endswith("/?contact_released_from_another_account=true")
+    again = SSOUserService.issue_session_and_redirect(_sso(org), org, rf.get("/"))
+    assert again["Location"].endswith("/")
+
+
+def test_a_proved_holder_is_linked_although_a_login_also_carries_the_address():
+    org = Organization.objects.create(name="Org", slug="org", domain="example.com")
+    User.objects.create(username="acme/ann", email=EMAIL, auth_type="login")
+    holder = User.objects.create(username="holder", email=EMAIL, is_email_verified=True)
+    assert _sso(org).pk == holder.pk
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_an_address_several_accounts_claim_alike_is_still_ambiguous(verified):
+    from stapel_auth.sso_service import AmbiguousSSOEmail
+
+    org = Organization.objects.create(name="Org", slug="org", domain="example.com")
+    for name in ("a", "b"):
+        User.objects.create(username=name, email=EMAIL, is_email_verified=verified)
+    with pytest.raises(AmbiguousSSOEmail):
+        _sso(org)
+
+
+@pytest.mark.parametrize("held_by", ["verified", "unverified", "pending_change"])
+def test_a_provisioned_login_does_not_store_an_address_in_use(held_by, caplog):
+    from stapel_auth.functions import provision_user
+
+    if held_by == "pending_change":
+        user = User.objects.create(username="moving", email=OTHER["email"], is_email_verified=True)
+        AuthenticatorChangeRequest.objects.create(
+            user=user, change_type="email", old_value=user.email, new_value=EMAIL,
+            scheduled_at=timezone.now() + timedelta(days=3), new_value_proved_at=timezone.now(),
+        )
+    else:
+        User.objects.create(username="holder", email=EMAIL, is_email_verified=held_by == "verified")
+    with caplog.at_level("INFO"):
+        result = provision_user({
+            "username": "acme/ann", "password": PASSWORD, "email": EMAIL.upper(), "first_login_policies": [],
+        })
+    assert set(result) == {"user_id"}
+    assert User.objects.get(pk=result["user_id"]).email is None
+    assert "in use" in caplog.text and EMAIL not in caplog.text.lower()
 
 
 @pytest.mark.parametrize("claim,passed", [(False, False), ("false", False), (True, None), (None, None)])
@@ -524,7 +835,7 @@ def test_only_a_stated_no_is_read_from_the_idp(claim, passed):
         assert OIDCService.exchange_code("org", Config, "c", {}).get("email_verified") is passed
 
 
-def test_the_audit_counts_what_a_strict_domain_rule_will_touch():
+def test_the_audit_counts_what_the_domain_rule_touches():
     blank = Organization.objects.create(name="Blank", slug="blank", domain="")
     acme = Organization.objects.create(name="Acme", slug="acme", domain="example.com")
     one = _sso(blank, email="a@outside.example", subject="a")
@@ -541,6 +852,89 @@ def test_the_audit_counts_what_a_strict_domain_rule_will_touch():
     assert members["count"] == 2
     assert {m["user_id"] for m in members["members"]} == {str(one.pk), str(two.pk)}
     assert "outside.example" not in out.getvalue()
+
+
+def _audit():
+    out = StringIO()
+    call_command("auth_contact_change_audit", "--json", stdout=out)
+    plain = StringIO()
+    call_command("auth_contact_change_audit", stdout=plain)
+    report = json.loads(out.getvalue())
+    assert dict(line.split(": ") for line in plain.getvalue().splitlines()) == {
+        name: str(group["count"]) for name, group in report.items()
+    }
+    for text in (out.getvalue(), plain.getvalue()):
+        assert "@" not in text and "+1312" not in text
+    return {
+        name: {row["user_id"] for row in next(v for k, v in group.items() if k != "count")}
+        for name, group in report.items() if name != "organizations_without_domain"
+    }
+
+
+def _row(name, password=PASSWORD, **fields):
+    user = User(username=name, **fields)
+    user.set_password(password)
+    user.save()
+    return str(user.pk)
+
+
+@pytest.mark.parametrize("kind", ["phone", "email"])
+def test_the_audit_splits_shared_contacts_by_their_holder(kind):
+    flag = f"is_{kind}_verified"
+    _row("holder", **{kind: CONTACT[kind], flag: True})
+    beside = _row("beside", **{kind: CONTACT[kind].upper()})
+    pair = {_row(name, **{kind: OTHER[kind]}) for name in ("one", "two")}
+    _row("alone", **{kind: "+13125550177" if kind == "phone" else "alone@example.com"})
+    report = _audit()
+    assert report[f"unverified_{kind}_held_by_verified"] == {beside}
+    assert report[f"unverified_{kind}_held_by_unverified"] == pair
+
+
+def test_the_audit_counts_who_would_lose_a_contact():
+    password_only = _row("both", phone=PHONE, email=EMAIL)
+    imported = _row("imported", password=None, phone=OTHER["phone"], email=OTHER["email"])
+    with_totp = _row("strong", email="strong@example.com")
+    TOTPDevice.objects.create(user_id=with_totp, secret="S" * 32, is_active=True)
+    _row("proved", email="proved@example.com", is_email_verified=True)
+    report = _audit()
+    assert report["would_lose_phone"] == {password_only}
+    assert report["would_lose_email"] == {with_totp}
+    assert imported not in report["would_lose_phone"] | report["would_lose_email"]
+
+
+def test_the_audit_counts_privileged_accounts():
+    staff = _row("staff", email=EMAIL, is_staff=True)
+    _row("proved-staff", email=OTHER["email"], is_email_verified=True, is_staff=True)
+    _row("plain", email="plain@example.com")
+    assert _audit()["privileged_with_unverified_contact"] == {staff}
+
+
+def test_the_audit_counts_memberships_without_a_subject():
+    org = Organization.objects.create(name="Org", slug="org", domain="example.com")
+    added = _row("added", email=EMAIL)
+    proved = _row("proved", email=OTHER["email"], is_email_verified=True)
+    signed_in = _row("signed-in", email="third@example.com")
+    for user_id, subject in ((added, ""), (proved, ""), (signed_in, "s-3")):
+        OrgMembership.objects.create(user_id=user_id, org=org, sso_subject_id=subject)
+    assert _audit()["memberships_without_sso_subject"] == {added}
+
+
+def test_the_audit_counts_issued_logins():
+    issued = _row("acme/ann", email=EMAIL, auth_type="login")
+    _row("acme/bob", phone=PHONE, auth_type="login")
+    assert _audit()["issued_logins_with_unverified_email"] == {issued}
+
+
+def test_the_audit_counts_sign_in_names_that_will_be_released():
+    handed_over = _row("clean", email=EMAIL)
+    by_phone = _row(PHONE, phone=PHONE)
+    _row("named", phone=OTHER["phone"])
+    staff = _row("staff", email=OTHER["email"], is_staff=True)
+    no_password = _row("+13125550188", password=None, phone="+13125550188", is_staff=True)
+    report = _audit()
+    assert report["sign_in_names_to_release"] == {by_phone, staff}
+    assert report["usernames_equal_to_unverified_contact"] == {by_phone, no_password}
+    assert handed_over not in report["sign_in_names_to_release"]
 
 
 # ── one mailbox ──────────────────────────────────────────────────────────────
@@ -665,10 +1059,7 @@ def test_with_the_axis_off_a_proved_change_waits_and_nobody_is_warned(notices):
 
 
 def test_a_registration_whose_default_name_is_taken_is_not_a_server_error():
-    _, first = _register(phone=PHONE)
-    assert first.username == PHONE
-    prover = _otp("phone", PHONE).data["user"]["id"]
-    User.objects.filter(pk=prover).update(phone=OTHER["phone"])
+    User.objects.create(username=PHONE)
 
     again = APIClient().post(reverse("password_register"), {"phone": PHONE, "password": PASSWORD})
     assert again.status_code == 409 and "error.409.username_taken" in again.content.decode()
@@ -678,6 +1069,16 @@ def test_a_registration_whose_default_name_is_taken_is_not_a_server_error():
     _, a = _register(email="ann@one.example")
     _, b = _register(email="ann@two.example")
     assert a.username == "ann" and b.username != "ann"
+
+
+def test_an_admin_created_account_whose_default_name_is_taken_gets_a_free_one():
+    User.objects.create(username="ann")
+    admin = APIClient()
+    admin.force_authenticate(User.objects.create(username="boss", is_staff=True))
+    with override_settings(STAPEL_AUTH={**AUTH, "AUTH_ADMIN_API": True}):
+        resp = admin.post(reverse("admin-users"), {"email": "ann@one.example"}, format="json")
+    assert resp.status_code == 201, resp.content
+    assert resp.data["username"].startswith("user_")
 
 
 def test_the_proof_cannot_be_edited_in_the_django_admin(rf):

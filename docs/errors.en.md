@@ -153,4 +153,4 @@
 | `error.500.send_failed` | 500 | — | `retry` | Failed to send verification code |
 | `error.503.gdpr.closure_unavailable` | 503 | — | `retry` | Account closure is temporarily unavailable. Please retry later. |
 | `error.503.mandate_unavailable` | 503 | — | `retry` | Cannot verify workspace mandate right now |
-| `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | We could not check your sign-in right now. Please try again in a moment. |
+| `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | We could not complete the check right now. Please try again in a moment. |

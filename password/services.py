@@ -324,23 +324,19 @@ class PasswordService:
 
     @staticmethod
     def login(login: str, password: str):
-        """Return User or None. Checks password directly, bypassing JWT/session backends."""
+        """Return User or None. Checks password directly, bypassing JWT/session backends.
+
+        By username, then by e-mail (another account's e-mail may be this
+        one's username), then as a name released to somebody else.
+        """
         from django.contrib.auth import get_user_model
 
-        User = get_user_model()
-        user = None
-        try:
-            user = User.objects.get(username=login)
-        except User.DoesNotExist:
-            from stapel_auth.accounts import authenticate_by_email
+        from stapel_auth.accounts import authenticate_by_email, authenticate_released
 
-            return authenticate_by_email(login, password)
-        if user.check_password(password):
+        user = get_user_model().objects.filter(username=login).first()
+        if user is not None and user.check_password(password):
             return user
-        # Another account's e-mail may be this one's username.
-        from stapel_auth.accounts import authenticate_by_email
-
-        return authenticate_by_email(login, password)
+        return authenticate_by_email(login, password) or authenticate_released(login, password)
 
     @staticmethod
     def change_via_old(

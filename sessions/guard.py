@@ -200,6 +200,7 @@ class SessionIssuanceDenied(StapelServiceError):
         requires: str | None = None,
         challenge_token: str | None = None,
         expires_in: int | None = None,
+        stale: bool = False,
     ):
         params: dict = {}
         if requires is not None:
@@ -210,6 +211,8 @@ class SessionIssuanceDenied(StapelServiceError):
         self.requires = requires
         self.challenge_token = challenge_token
         self.expires_in = expires_in
+        #: The credential was good when it was checked and is not any more.
+        self.stale = stale
 
 
 def account_disabled_error(user) -> SessionIssuanceDenied | None:
@@ -297,6 +300,19 @@ def first_login_error(
     )
 
 
+def stale_credential_error(user, stored) -> SessionIssuanceDenied | None:
+    """Refusal when the account changed between the credential check and the
+    mint, or ``None``. *stored* is what ``sessions.services.lock_user``
+    returned: the password that was checked must still be the stored one."""
+    from stapel_auth.errors import ERR_401_ACCOUNT_DISABLED, ERR_401_INVALID_CREDENTIALS
+
+    if stored is None or stored["password"] != user.password:
+        return SessionIssuanceDenied(401, ERR_401_INVALID_CREDENTIALS, stale=True)
+    if not stored["is_active"]:
+        return SessionIssuanceDenied(401, ERR_401_ACCOUNT_DISABLED)
+    return None
+
+
 def session_precondition_error(
     user, *, path: str = SessionPath.UNSPECIFIED
 ) -> SessionIssuanceDenied | None:
@@ -333,14 +349,15 @@ def denial_redirect_url(denial, *, frontend_url: str = "", next_url: str = "") -
     in ``params.challenge_token`` and resolves at the same two AllowAny
     endpoints.
 
-    A denial with no next step (disabled account) carries no token — only
-    ``?error=account_disabled``.
+    A denial with no next step carries no token: ``?error=account_disabled``,
+    or ``?error=invalid_link`` when the credential ended meanwhile (``stale``).
     """
     from urllib.parse import urlencode
 
     base = f"{frontend_url}{FIRST_LOGIN_REDIRECT_PATH}"
     if denial.requires is None:
-        return f"{base}?{urlencode({'error': 'account_disabled'})}"
+        error = "invalid_link" if denial.stale else "account_disabled"
+        return f"{base}?{urlencode({'error': error})}"
     params = {
         "first_login": denial.requires,
         "challenge_token": denial.challenge_token,

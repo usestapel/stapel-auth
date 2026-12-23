@@ -297,7 +297,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -1949,7 +1950,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -2586,7 +2588,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           }
         },
@@ -3053,7 +3056,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           }
         }
@@ -3391,7 +3395,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -3718,7 +3723,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -3793,7 +3799,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -4058,7 +4065,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -4555,7 +4563,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -4702,7 +4711,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -5165,7 +5175,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -5494,7 +5505,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           }
         },
@@ -5786,7 +5798,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -6144,7 +6157,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -7202,7 +7216,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -7754,7 +7769,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           }
         }
@@ -7982,7 +7998,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -8006,7 +8023,7 @@
     "/auth/api/v1/qr/{key}/status/": {
       "get": {
         "operationId": "auth_api_v1_qr_status_retrieve",
-        "description": "Poll the status of a QR auth key.\n\n**Statuses:**\n- `pending` — waiting for scan/confirm.\n- `fulfilled` — action completed; for `login_request`, tokens are included so the polling device can authenticate, AND the same session is set as httponly JWT cookies on this response (plus the non-httponly `stapel_auth_hint`), so a cookie-mode front end is signed in without touching the body.\n- `expired` — key was not found (TTL elapsed), or the session that approved it was signed out before the tokens were collected.\n- `rejected` — scanner or confirmer rejected the request; show error UI.\n\n\n**Permissions:** `AllowAny`",
+        "description": "Poll the status of a QR auth key.\n\n**Statuses:**\n- `pending` — waiting for scan/confirm.\n- `fulfilled` — action completed; for `login_request`, tokens are included so the polling device can authenticate, AND the same session is set as httponly JWT cookies on this response (plus the non-httponly `stapel_auth_hint`), so a cookie-mode front end is signed in without touching the body.\n- `expired` — key was not found (TTL elapsed), or no session could be created for the polling device: the session that approved it was signed out before the tokens were collected, or the write failed. Start again with a new key.\n- `rejected` — scanner or confirmer rejected the request; show error UI.\n\n\n**Permissions:** `AllowAny`",
         "parameters": [
           {
             "in": "path",
@@ -9122,7 +9139,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -9206,7 +9224,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -10283,7 +10302,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {
@@ -10895,7 +10915,8 @@
             },
             "description": "Unauthorized",
             "x-stapel-errors": [
-              "error.401.account_disabled"
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
             ]
           },
           "403": {

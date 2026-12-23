@@ -602,6 +602,33 @@ class VerificationPreference(models.Model):
 
 
 # =============================================================================
+# Released sign-in names
+# =============================================================================
+
+@access.secret  # opens a password sign-in under a name the account lost
+class ReleasedLogin(models.Model):
+    """A sign-in name an account had until somebody else proved it.
+
+    Written by ``accounts.release_contact`` for an account with a password, so
+    a person who knows only that name and the password still gets in
+    (``accounts.authenticate_released``). Holds a keyed digest of the name:
+    the name is somebody else's contact now. Removed when the account gets a
+    contact of the same ``kind`` or another username, when it changes hands or
+    is erased, and after ``RELEASED_LOGIN_RETENTION_DAYS``.
+    """
+    user       = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='released_logins')
+    kind       = models.CharField(max_length=10)
+    digest     = models.CharField(max_length=64, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'auth_released_logins'
+
+    def __str__(self):
+        return f'{self.user_id}:{self.kind}'
+
+
+# =============================================================================
 # Account merges — the ledger behind ``user.merged``
 # =============================================================================
 

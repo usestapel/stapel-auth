@@ -1,106 +1,211 @@
-"""List contacts whose proof is missing. Read-only.
+"""Count the rows each behaviour change of the contact rules touches. Read-only.
 
-Before a delayed change asked for a code sent to the new value, a request held
-a value nobody had confirmed. Two groups are left behind by those releases:
+Run it on the live database before and after the upgrade. A number in brackets
+is the behaviour change in the CHANGELOG entry (table "What an existing
+deployment will see").
 
-* ``pending_unproven`` - still waiting; they are rejected, not applied, by the
-  next run of ``tasks.execute_pending_changes``;
+Delayed changes written before the new value had to be proved [2]:
+
+* ``pending_unproven`` - rejected, not applied, by the next run of
+  ``tasks.execute_pending_changes``;
 * ``completed_unproven`` - applied back then: the account shows a verified
   value that was not confirmed. Nothing reverts them; an operator decides.
 
-And what the SSO domain rule will change once it is strict for organisations
-without a domain (a later minor):
+Unverified contacts (phone [5], e-mail [6]):
 
-* ``organizations_without_domain`` - set their domain before that release;
-* ``sso_members_unverified_outside_domain`` - members with an SSO identity
-  whose e-mail is unverified and not in their organisation's domain.
+* ``unverified_{phone,email}_held_by_verified`` / ``..._held_by_unverified`` -
+  another account has the same contact, and proved it, or did not;
+* ``would_lose_{phone,email}`` - the account loses the contact when it is
+  proved signed out: the person gets a new account unless they sign in first.
+  This is what the change costs an honest user;
+* ``privileged_with_unverified_contact`` [7], ``memberships_without_sso_subject``
+  [8] and ``issued_logins_with_unverified_email`` [9] - the reasons for it that
+  an administrator can remove by verifying the contact.
 
-Prints counts. ``--json`` adds the ids of the requests, accounts and
-organisations and whether the account still holds the value. The values
-themselves are never printed.
+SSO [10] [11]:
+
+* ``organizations_without_domain`` - they vouch for no mailbox;
+* ``sso_members_unverified_outside_domain`` - members whose unverified e-mail
+  their organisation does not vouch for: an e-mail code used signed out opens a
+  separate account.
+
+Sign-in names [13]:
+
+* ``sign_in_names_to_release`` - accounts with a password that would go on
+  signing in with a lost contact through a ``ReleasedLogin`` row, for
+  ``RELEASED_LOGIN_RETENTION_DAYS``;
+* ``usernames_equal_to_unverified_contact`` - their username is replaced by a
+  generated one when they lose that contact.
+
+Prints counts. ``--json`` adds ids, never a phone, an e-mail or a username.
+Accounts are read in chunks; the ``would_lose_*`` rule asks a few queries per
+account with an unverified contact, so on a large table use a replica.
 """
 import json
+from collections import Counter
 
 from django.core.management.base import BaseCommand
 
+CHUNK = 500
+
+#: Report name -> the key its ids are listed under with ``--json``.
+GROUPS = {
+    "pending_unproven": "requests",
+    "completed_unproven": "requests",
+    "unverified_phone_held_by_verified": "accounts",
+    "unverified_phone_held_by_unverified": "accounts",
+    "would_lose_phone": "accounts",
+    "unverified_email_held_by_verified": "accounts",
+    "unverified_email_held_by_unverified": "accounts",
+    "would_lose_email": "accounts",
+    "privileged_with_unverified_contact": "accounts",
+    "memberships_without_sso_subject": "members",
+    "issued_logins_with_unverified_email": "accounts",
+    "organizations_without_domain": "organizations",
+    "sso_members_unverified_outside_domain": "members",
+    "sign_in_names_to_release": "accounts",
+    "usernames_equal_to_unverified_contact": "accounts",
+}
+
 
 class Command(BaseCommand):
-    help = "Count unproven delayed phone/e-mail changes and SSO e-mails outside a domain (no writes)."
+    help = (
+        "Count the rows each contact-rule change touches (no writes, no phone or e-mail in the "
+        "output). CHANGELOG numbers: [2] *_unproven; [5] *_phone_*, would_lose_phone; [6] *_email_*, "
+        "would_lose_email; [7] privileged_*; [8] memberships_*; [9] issued_logins_*; [10] [11] "
+        "organizations_*, sso_members_*; [13] sign_in_names_*, usernames_*."
+    )
 
     def add_arguments(self, parser):
-        parser.add_argument("--json", action="store_true", help="Machine output with request and account ids")
+        parser.add_argument("--json", action="store_true", help="Machine output with ids")
 
     def handle(self, *args, **options):
+        self.counts, self.ids = Counter(), {name: [] for name in GROUPS}
+        self.keep_ids = options["json"]
+        self._change_requests()
+        self._organizations()
+        self._memberships()
+        self._accounts()
+        if not options["json"]:
+            for name in GROUPS:
+                self.stdout.write(f"{name}: {self.counts[name]}")
+            return
+        self.stdout.write(json.dumps({
+            name: {"count": self.counts[name], key: self.ids[name]} for name, key in GROUPS.items()
+        }, indent=2))
+
+    def _add(self, name, **row):
+        self.counts[name] += 1
+        if self.keep_ids:
+            self.ids[name].append(row)
+
+    def _change_requests(self):
         from stapel_auth.models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
 
-        rows = (
-            AuthenticatorChangeRequest.objects.filter(
-                change_type__in=("phone", "email"),
-                scheduled_at__isnull=False,
-                new_value_proved_at__isnull=True,
-            )
-            .select_related("user")
-            .order_by("created_at", "pk")
-        )
-        groups = {
-            "pending_unproven": rows.filter(status=AuthenticatorChangeStatus.PENDING),
-            "completed_unproven": rows.filter(status=AuthenticatorChangeStatus.COMPLETED),
-        }
-        sso = {
-            "organizations_without_domain": self._organizations(),
-            "sso_members_unverified_outside_domain": self._sso_members(),
-        }
-        if not options["json"]:
-            for name, group in groups.items():
-                self.stdout.write(f"{name}: {group.count()}")
-            for name, ids in sso.items():
-                self.stdout.write(f"{name}: {len(ids)}")
-            return
-        report = {
-            name: {"count": group.count(), "requests": [self._row(r) for r in group.iterator()]}
-            for name, group in groups.items()
-        }
-        report["organizations_without_domain"] = {
-            "count": len(sso["organizations_without_domain"]),
-            "organizations": sso["organizations_without_domain"],
-        }
-        report["sso_members_unverified_outside_domain"] = {
-            "count": len(sso["sso_members_unverified_outside_domain"]),
-            "members": sso["sso_members_unverified_outside_domain"],
-        }
-        self.stdout.write(json.dumps(report, indent=2))
+        rows = AuthenticatorChangeRequest.objects.filter(
+            change_type__in=("phone", "email"),
+            scheduled_at__isnull=False,
+            new_value_proved_at__isnull=True,
+        ).select_related("user").order_by("created_at", "pk")
+        for name, status in (
+            ("pending_unproven", AuthenticatorChangeStatus.PENDING),
+            ("completed_unproven", AuthenticatorChangeStatus.COMPLETED),
+        ):
+            for request in rows.filter(status=status).iterator(chunk_size=CHUNK):
+                self._add(name, **self._request(request))
 
-    @staticmethod
-    def _organizations():
+    def _organizations(self):
         from stapel_auth.models import Organization
 
-        return [
-            {"organization_id": str(pk)}
-            for pk, domain in Organization.objects.order_by("pk").values_list("pk", "domain")
-            if not (domain or "").strip()
-        ]
+        rows = Organization.objects.order_by("pk").values_list("pk", "domain")
+        for pk, domain in rows.iterator(chunk_size=CHUNK):
+            if not (domain or "").strip():
+                self._add("organizations_without_domain", organization_id=str(pk))
 
-    @staticmethod
-    def _sso_members():
+    def _memberships(self):
         from stapel_auth.accounts import domain_vouches
         from stapel_auth.models import OrgMembership
 
-        members = (
+        rows = (
             OrgMembership.objects.filter(user__is_email_verified=False)
-            .exclude(sso_subject_id="")
-            .exclude(user__email__isnull=True)
-            .exclude(user__email="")
-            .select_related("user", "org")
-            .order_by("pk")
+            .exclude(user__email__isnull=True).exclude(user__email="")
+            .select_related("user", "org").order_by("pk")
         )
-        return [
-            {"user_id": str(m.user_id), "organization_id": str(m.org_id)}
-            for m in members.iterator()
-            if not domain_vouches(m.org, m.user.email)
-        ]
+        for member in rows.iterator(chunk_size=CHUNK):
+            row = {"user_id": str(member.user_id), "organization_id": str(member.org_id)}
+            if not member.sso_subject_id:
+                self._add("memberships_without_sso_subject", **row)
+            elif not domain_vouches(member.org, member.user.email):
+                self._add("sso_members_unverified_outside_domain", **row)
+
+    def _accounts(self):
+        from django.contrib.auth import get_user_model
+        from django.db.models import Q
+
+        from stapel_auth.accounts import VERIFIED_FLAGS, _is_privileged, accepts_proof, is_username_of
+
+        unverified = {
+            kind: ~Q(**{f"{kind}__isnull": True}) & ~Q(**{kind: ""}) & Q(**{flag: False})
+            for kind, flag in VERIFIED_FLAGS.items()
+        }
+        holders = {kind: self._holders(kind, unverified[kind]) for kind in VERIFIED_FLAGS}
+        rows = get_user_model().objects.filter(unverified["phone"] | unverified["email"]).order_by("pk")
+        for user in rows.iterator(chunk_size=CHUNK):
+            row = {"user_id": str(user.pk)}
+            kinds = [
+                kind for kind, flag in VERIFIED_FLAGS.items()
+                if getattr(user, kind) and not getattr(user, flag)
+            ]
+            usable = bool(user.password) and user.has_usable_password()
+            named = {kind for kind in kinds if is_username_of(user, getattr(user, kind))}
+            lost = set()
+            for kind in kinds:
+                proved, total = holders[kind][self._key(kind, getattr(user, kind))]
+                if proved:
+                    self._add(f"unverified_{kind}_held_by_verified", **row)
+                elif total > 1:
+                    self._add(f"unverified_{kind}_held_by_unverified", **row)
+                if not accepts_proof(user, kind):
+                    lost.add(kind)
+                    self._add(f"would_lose_{kind}", **row)
+            if _is_privileged(user):
+                self._add("privileged_with_unverified_contact", **row)
+            if user.auth_type == "login" and "email" in kinds:
+                self._add("issued_logins_with_unverified_email", **row)
+            if usable and ("email" in lost or lost & named):
+                self._add("sign_in_names_to_release", **row)
+            if named:
+                self._add("usernames_equal_to_unverified_contact", **row)
 
     @staticmethod
-    def _row(request):
+    def _key(kind, value):
+        from stapel_auth.accounts import fold_address
+
+        return fold_address(value) if kind == "email" else value
+
+    def _holders(self, kind, unverified):
+        """contact -> [accounts that proved it, accounts that have it], for the
+        contacts somebody has unverified: two passes over the table instead of
+        a lookup per account."""
+        from django.contrib.auth import get_user_model
+
+        from stapel_auth.accounts import VERIFIED_FLAGS
+
+        users = get_user_model().objects.order_by("pk")
+        found = {
+            self._key(kind, value): [0, 0]
+            for value in users.filter(unverified).values_list(kind, flat=True).iterator(chunk_size=CHUNK)
+        }
+        rows = users.exclude(**{f"{kind}__isnull": True}).exclude(**{kind: ""})
+        for value, proved in rows.values_list(kind, VERIFIED_FLAGS[kind]).iterator(chunk_size=CHUNK):
+            held = found.get(self._key(kind, value))
+            if held is not None:
+                held[0] += bool(proved)
+                held[1] += 1
+        return found
+
+    @staticmethod
+    def _request(request):
         user, kind = request.user, request.change_type
         current = (getattr(user, kind) or "").lower()
         return {

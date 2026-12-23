@@ -1260,7 +1260,7 @@
     "status": 503,
     "params": [],
     "remediation": "wait_and_retry",
-    "en": "We could not check your sign-in right now. Please try again in a moment.",
+    "en": "We could not complete the check right now. Please try again in a moment.",
     "owner": "stapel_auth"
   }
 ]

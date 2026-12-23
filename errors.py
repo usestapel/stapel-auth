@@ -131,7 +131,7 @@ AUTH_ERRORS = {
     # it was already spent, or the store restarted. The answer is an invitation
     # to start over, never an accusation that the user mistyped.
     ERR_400_CODE_EXPIRED: 'The wait for your code expired. Please sign in again.',
-    ERR_503_VERIFICATION_UNAVAILABLE: 'We could not check your sign-in right now. Please try again in a moment.',
+    ERR_503_VERIFICATION_UNAVAILABLE: 'We could not complete the check right now. Please try again in a moment.',
     ERR_400_INVALID_CODE: 'Invalid verification code',
     ERR_400_INVALID_CODE_ATTEMPTS: 'Invalid verification code. {attempts_remaining} attempts remaining.',
     ERR_500_SEND_FAILED: 'Failed to send verification code',

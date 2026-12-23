@@ -34,6 +34,21 @@ class EmptyRequestSerializer(serializers.Serializer):
     """
 
 
+_dummy_hashes: dict[str, str] = {}
+
+
+def dummy_password_hash() -> str:
+    """A hash of a random secret under the current default hasher: checked
+    against when there is no real one, so a refusal costs the same either way."""
+    from django.contrib.auth.hashers import get_hasher, make_password
+    from django.utils.crypto import get_random_string
+
+    algorithm = get_hasher().algorithm
+    if algorithm not in _dummy_hashes:
+        _dummy_hashes[algorithm] = make_password(get_random_string(32))
+    return _dummy_hashes[algorithm]
+
+
 # ── Namespaced org logins (workspaces-org-program §C1) ───────────────────────
 #
 # Org-provisioned logins are namespaced ``org_slug/local``: the workspace

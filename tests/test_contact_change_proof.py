@@ -304,10 +304,10 @@ def test_the_operator_command_lists_both_groups_and_changes_nothing():
 
     out = StringIO()
     call_command("auth_contact_change_audit", stdout=out)
-    assert out.getvalue().split() == [
-        "pending_unproven:", "1", "completed_unproven:", "1",
-        "organizations_without_domain:", "0", "sso_members_unverified_outside_domain:", "0",
-    ]
+    counts = dict(line.split(": ") for line in out.getvalue().splitlines())
+    assert {name: n for name, n in counts.items() if n != "0"} == {
+        "pending_unproven": "1", "completed_unproven": "1",
+    }
 
     out = StringIO()
     call_command("auth_contact_change_audit", "--json", stdout=out)
@@ -523,7 +523,12 @@ def test_an_account_with_more_than_a_password_is_not_handed_over_by_email(means)
     earlier.refresh_from_db()
     assert earlier.email is None and earlier.phone == OLD["phone"]
     # The name and password that opened it still do.
-    assert earlier.username == NEW["email"] and earlier.check_password(PASSWORD)
+    assert earlier.username == "new"
+    login = APIClient().post(reverse("password_login"), {"login": NEW["email"], "password": PASSWORD})
+    if means == "totp":
+        assert login.data["status"] == "TOTP_REQUIRED"
+    else:
+        assert login.data["user"]["id"] == str(earlier.pk)
 
 
 @KINDS

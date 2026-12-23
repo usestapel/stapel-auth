@@ -349,7 +349,7 @@
       "origin": "seed:stapel-builtin"
     },
     "error.503.verification_unavailable": {
-      "hash": "d85679ea648d2ae1",
+      "hash": "fe5322f1493265c7",
       "origin": "imported"
     }
   },
@@ -707,7 +707,7 @@
       "origin": "seed:stapel-builtin"
     },
     "error.503.verification_unavailable": {
-      "hash": "d85679ea648d2ae1",
+      "hash": "fe5322f1493265c7",
       "origin": "imported"
     }
   }

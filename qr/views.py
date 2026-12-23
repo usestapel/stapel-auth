@@ -184,7 +184,7 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 **Statuses:**
 - `pending` — waiting for scan/confirm.
 - `fulfilled` — action completed; for `login_request`, tokens are included so the polling device can authenticate, AND the same session is set as httponly JWT cookies on this response (plus the non-httponly `stapel_auth_hint`), so a cookie-mode front end is signed in without touching the body.
-- `expired` — key was not found (TTL elapsed), or the session that approved it was signed out before the tokens were collected.
+- `expired` — key was not found (TTL elapsed), or no session could be created for the polling device: the session that approved it was signed out before the tokens were collected, or the write failed. Start again with a new key.
 - `rejected` — scanner or confirmer rejected the request; show error UI.
 """,
         responses={200: QRStatusResponseSerializer},
@@ -216,67 +216,17 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         if data["status"] == QRStatus.FULFILLED:
             access_token = data.get("access_token")
             refresh_token = data.get("refresh_token")
-            # The approving session was revoked since (sign out everywhere, a
-            # password reset, the account changing hands): so is this grant.
-            if access_token and not QRAuthService.redeemable(
-                data.get("fulfilled_user_id"), data.get("approver_session_id")
-            ):
+            # The polling device's session, once: the key is deleted after.
+            # The tokens leave only with a session row behind them.
+            if access_token:
+                released = self._create_polled_session(request, key, data)
                 QRAuthService.delete(key)
-                return StapelResponse(
-                    self.get_status_response_serializer_class()(
-                        QRStatusResponse(status=QRStatus.EXPIRED)
-                    )
-                )
-            # Create session for the polling device (once — key is deleted after)
-            if access_token and data.get("fulfilled_user_id"):
-                try:
-                    from datetime import datetime
-                    from datetime import timezone as _tz
-
-                    from django.contrib.auth import get_user_model as _gum
-                    from stapel_core.django.jwt.provider import jwt_provider as _jwt
-
-                    _rt = data.get("refresh_token", "")
-                    _rt_pl = _jwt.handler.decode_token(_rt, verify=False) or {}
-                    _jti = _rt_pl.get("jti", "")
-                    _exp = datetime.fromtimestamp(_rt_pl.get("exp", 0), tz=_tz.utc)
-                    _user = _gum().objects.filter(pk=data["fulfilled_user_id"]).first()
-                    if _user and _jti:
-                        from stapel_auth.sessions.services import session_claim
-
-                        _session = SessionService.create(
-                            _user,
-                            _jti,
-                            _exp,
-                            request=request,
-                            access_token=access_token,
-                            session_id=session_claim(_rt_pl),
-                            authenticated_at=Inherited.from_record(
-                                data.get("approver_authenticated_at")
-                            ),
+                if not released:
+                    return StapelResponse(
+                        self.get_status_response_serializer_class()(
+                            QRStatusResponse(status=QRStatus.EXPIRED)
                         )
-                        AuditService.log(
-                            "login_success",
-                            user=_user,
-                            request=request,
-                            session=_session,
-                        )
-                        if _session:
-                            LoginNotificationService.check_and_notify(
-                                _user, _session, request=request
-                            )
-                except Exception:
-                    # The caller still gets the tokens it waited for — the
-                    # grant is real and was minted by `confirm`. But the
-                    # session row / audit entry failing is a failure of THIS
-                    # request, and a bare `pass` made it invisible: no row, no
-                    # audit line, no log, nothing to find afterwards.
-                    logger.exception(
-                        "QR login_request fulfilment: could not record the "
-                        "session for the polling device (key=%s)",
-                        key,
                     )
-                QRAuthService.delete(key)
             dto = QRStatusResponse(
                 status=QRStatus.FULFILLED,
                 access_token=access_token,
@@ -306,6 +256,58 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
         dto = QRStatusResponse(status=QRStatus.PENDING)
         return StapelResponse(self.get_status_response_serializer_class()(dto))
+
+    @staticmethod
+    def _create_polled_session(request, key, data) -> bool:
+        """Create the session of the polling device for the pair ``confirm``
+        minted. False when there is none to back it: the approving session or
+        the account ended meanwhile, or the row could not be written."""
+        from datetime import datetime
+        from datetime import timezone as _tz
+
+        from django.contrib.auth import get_user_model
+        from django.db import router, transaction
+        from stapel_core.django.jwt.provider import jwt_provider
+
+        from stapel_auth.sessions.services import lock_user, session_claim
+
+        User = get_user_model()
+        user_id = data.get("fulfilled_user_id")
+        try:
+            claims = jwt_provider.handler.decode_token(data.get("refresh_token", ""), verify=False) or {}
+            jti = claims.get("jti", "")
+            # Under the user's lock from the check to the row (lock_user).
+            with transaction.atomic(using=router.db_for_write(User)):
+                stored = lock_user(user_id)
+                if (
+                    not jti or stored is None or not stored["is_active"]
+                    or not QRAuthService.redeemable(user_id, data.get("approver_session_id"))
+                ):
+                    return False
+                user = User.objects.get(pk=user_id)
+                access = jwt_provider.handler.decode_token(data["access_token"], verify=False) or {}
+                if any((access.get(f) or None) != (getattr(user, f) or None) for f in ("email", "phone")):
+                    # The pair names a contact the account has lost since.
+                    return False
+                session = SessionService.create(
+                    user,
+                    jti,
+                    datetime.fromtimestamp(claims.get("exp", 0), tz=_tz.utc),
+                    request=request,
+                    access_token=data["access_token"],
+                    session_id=session_claim(claims),
+                    authenticated_at=Inherited.from_record(data.get("approver_authenticated_at")),
+                )
+        except Exception:
+            logger.exception(
+                "QR login_request fulfilment: could not record the session for "
+                "the polling device, its tokens are not released (key=%s)",
+                key,
+            )
+            return False
+        AuditService.log("login_success", user=user, request=request, session=session)
+        LoginNotificationService.check_and_notify(user, session, request=request)
+        return True
 
     @extend_schema(
         description="""Browser endpoint embedded in QR code. Processes the scan and redirects.
@@ -370,8 +372,15 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         authenticated_at=Inherited.from_record(
                             data.get("owner_authenticated_at")
                         ),
+                        still_allowed=lambda: QRAuthService.redeemable(
+                            owner.id, data.get("owner_session_id")
+                        ),
                     )
                 except SessionIssuanceDenied as denied:
+                    if denied.stale:
+                        # The shared session ended while this scan ran.
+                        QRAuthService.delete(key)
+                        return StapelErrorResponse(404, ERR_404_QR_NOT_FOUND)
                     from stapel_auth.hosts import frontend_url_for
 
                     return HttpResponseRedirect(

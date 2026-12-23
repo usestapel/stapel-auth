@@ -3,6 +3,7 @@
 import logging
 
 from django.contrib.auth import authenticate, get_user_model
+from django.db import router, transaction
 from drf_spectacular.utils import (
     extend_schema,
     extend_schema_view,
@@ -33,6 +34,7 @@ from stapel_auth.sessions.guard import (
     SessionIssuanceDenied,
     SessionPath,
     session_precondition_error,
+    stale_credential_error,
 )
 from stapel_auth.sessions.serializers import (
     LegacyTokenResponseSerializer,
@@ -146,6 +148,12 @@ class CustomTokenObtainPairView(SerializerSeamsMixin, APIView):
                 )
                 if user is not None:
                     break
+
+        if user is None:
+            from stapel_auth.accounts import authenticate_released
+
+            released = authenticate_released(username, password)
+            user = released if released is not None and released.is_active else None
 
         if user is None:
             outcome = LockoutService.register_failure(username, request=request)
@@ -541,7 +549,7 @@ def _authenticated_at_for(path, given):
 
 def _issue_session_tokens(
     user, request, *, path=SessionPath.UNSPECIFIED, audit_event="login_success",
-    authenticated_at=_NOT_GIVEN,
+    authenticated_at=_NOT_GIVEN, still_allowed=None,
 ):
     """Create a token pair, register a UserSession, return (access_str, refresh_str).
 
@@ -565,6 +573,11 @@ def _issue_session_tokens(
     caller MUST pass ``authenticated_at=inherit(parent)``, else
     ``TypeError``; a guest or an undeclared path: None).
 
+    The row is created under the user's lock (``services.lock_user``), after
+    the password and ``is_active`` of *user* were compared with the stored
+    ones. *still_allowed*, a callable, is asked there too: a session derived
+    from another one passes the check that the other one is live.
+
     Raises :class:`~stapel_auth.sessions.guard.SessionIssuanceDenied` — the
     stapel-core DRF handler renders it identically on every JSON path; the
     three browser-redirect paths catch it and build a front-end URL from
@@ -580,12 +593,12 @@ def _issue_session_tokens(
         AuditService,
         LoginNotificationService,
         SessionService,
+        lock_user,
         new_session_id,
         stamp_last_login,
     )
 
-    denied = session_precondition_error(user, path=path)
-    if denied is not None:
+    def refuse(denied):
         AuditService.log(
             "login_denied",
             user=user,
@@ -595,23 +608,40 @@ def _issue_session_tokens(
         )
         raise denied
 
+    denied = session_precondition_error(user, path=path)
+    if denied is not None:
+        refuse(denied)
+
     authenticated_at = _authenticated_at_for(path, authenticated_at)
-    session_id = new_session_id()
-    access_token, refresh_token = create_tokens_for_user(user, session_id=session_id)
-    rt_payload = jwt_provider.handler.decode_token(refresh_token, verify=False) or {}
-    jti = rt_payload.get("jti", "")
-    exp = rt_payload.get("exp")
-    expires_at = (
-        datetime.datetime.fromtimestamp(exp, tz=datetime.timezone.utc)
-        if exp
-        else datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)
-    )
     session = None
-    if jti:
-        session = SessionService.create(
-            user, jti, expires_at, request=request, access_token=access_token,
-            session_id=session_id, authenticated_at=authenticated_at,
-        )
+    # Under the user's lock from the last check to the session row, so that
+    # whatever ends the sessions meanwhile either lists this one or refuses it.
+    with transaction.atomic(using=router.db_for_write(type(user))):
+        denied = stale_credential_error(user, lock_user(user.pk))
+        if denied is None and still_allowed is not None and not still_allowed():
+            denied = SessionIssuanceDenied(401, ERR_401_INVALID_CREDENTIALS, stale=True)
+        if denied is None:
+            # The claims name the contacts the row has now.
+            user.refresh_from_db(fields=[
+                "username", "email", "phone", "is_email_verified", "is_phone_verified",
+            ])
+            session_id = new_session_id()
+            access_token, refresh_token = create_tokens_for_user(user, session_id=session_id)
+            rt_payload = jwt_provider.handler.decode_token(refresh_token, verify=False) or {}
+            jti = rt_payload.get("jti", "")
+            exp = rt_payload.get("exp")
+            expires_at = (
+                datetime.datetime.fromtimestamp(exp, tz=datetime.timezone.utc)
+                if exp
+                else datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)
+            )
+            if jti:
+                session = SessionService.create(
+                    user, jti, expires_at, request=request, access_token=access_token,
+                    session_id=session_id, authenticated_at=authenticated_at,
+                )
+    if denied is not None:
+        refuse(denied)
     # Django's own last_login stamp rides on the user_logged_in signal, which
     # no JWT path sends — so it happens here, at the choke point, and a login
     # flow added later gets it without knowing it exists (see stamp_last_login).

@@ -259,6 +259,34 @@ def _parse_device_name(user_agent: str) -> str:
     return _parse_ua(user_agent)['name']
 
 
+def lock_user(user_id):
+    """Take the user's row lock inside the caller's transaction and return the
+    stored ``password`` and ``is_active`` as a dict, or ``None`` without a row.
+
+    Whoever ends the user's sessions or connections takes it before listing
+    them, and whoever creates one takes it before the check that allows it and
+    holds it to the commit: either the new row is listed, or the check sees
+    what ended the others, never neither. A contact's lock
+    (``accounts.contact_transaction``) is taken before this one, every other
+    row of the user after it (MODULE.md, "Lock order").
+
+    ``FOR NO KEY UPDATE`` where the database has it: the holders exclude each
+    other, while the ``FOR KEY SHARE`` a session, token or grant insert takes
+    on the user row (its foreign key) does not wait, so a refresh holding a
+    connection lock never deadlocks against a trigger holding this one.
+    """
+    from django.contrib.auth import get_user_model
+    from django.db import connections, router
+
+    User = get_user_model()
+    using = router.db_for_write(User)
+    no_key = connections[using].features.has_select_for_no_key_update
+    return (
+        User._base_manager.using(using).select_for_update(no_key=no_key)
+        .filter(pk=user_id).order_by().values("password", "is_active").first()
+    )
+
+
 def new_session_id() -> uuid.UUID:
     """The id of a session about to be created, generated before its tokens
     are minted so the pair can carry it (``sid``) from the first request."""
@@ -970,6 +998,7 @@ class SessionService:
         if except_jti:
             qs = qs.exclude(jti=except_jti)
         with transaction.atomic():
+            lock_user(user.pk)  # before the list: see lock_user
             sessions = list(qs.values('pk', 'jti', 'access_jti', 'expires_at'))
             qs.update(is_revoked=True)
             for s in sessions:

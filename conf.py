@@ -84,6 +84,10 @@ DEFAULTS = {
     # was wired late or stood still does not apply a backlog on its first tick.
     'DELAYED_CHANGE_MAX_OVERDUE_DAYS': 7,
 
+    # How long an account that lost an unproven contact to the person who
+    # proved it can still sign in with that contact and its own password.
+    'RELEASED_LOGIN_RETENTION_DAYS': 180,
+
     # Magic links
     'MAGIC_LINK_TTL': 900,          # seconds (15 min)
     'MAGIC_LINK_RATE_LIMIT_PER_HOUR': 3,
@@ -496,6 +500,7 @@ _NO_ENV = tuple(
     'LOCKOUT_THRESHOLDS',
     'LOCKOUT_WINDOW',
     'DELAYED_CHANGE_MAX_OVERDUE_DAYS',
+    'RELEASED_LOGIN_RETENTION_DAYS',
     # Same class: a stray env var must not be able to turn a closed
     # registration into an account-existence oracle.
     'AUTH_REGISTRATION_CLOSED_BEHAVIOR',

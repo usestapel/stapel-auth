@@ -4568,8 +4568,8 @@ class QRAuthStatusTests(APITestCase):
         self,
     ):
         """A session row that cannot be written is a real failure of this
-        request — the caller still gets its tokens, but the operator must be
-        able to find out. `except Exception: pass` made it unfindable.
+        request: the operator must be able to find out, and tokens without a
+        session row, which nobody could list or revoke, are not handed out.
         """
         user = User.objects.create_user(username="loudpoller", password="pass")
         access = _session_access(user)
@@ -4588,7 +4588,9 @@ class QRAuthStatusTests(APITestCase):
                     reverse("qr_status", kwargs={"key": key})
                 )
 
-        self.assertEqual(status_resp.data["status"], "fulfilled")
+        self.assertEqual(status_resp.data["status"], "expired")
+        self.assertFalse(status_resp.data.get("access_token"))
+        self.assertFalse(status_resp.cookies)
         self.assertTrue(any("boom" in line for line in logs.output))
 
 

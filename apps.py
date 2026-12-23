@@ -103,5 +103,21 @@ class StapelAuthConfig(AppConfig):
         from .contact_projection import register_contact_projection_observer
         register_contact_projection_observer()
 
+        # A released contact stays off the account, and a released sign-in
+        # name ends when the account gets a new one. In this order.
+        from django.db.models.signals import pre_save
+
+        from .accounts import forget_released_logins, keep_released_contact_off
+        pre_save.connect(
+            keep_released_contact_off,
+            sender=settings.AUTH_USER_MODEL,
+            dispatch_uid="stapel_auth.accounts.keep_released_contact_off",
+        )
+        pre_save.connect(
+            forget_released_logins,
+            sender=settings.AUTH_USER_MODEL,
+            dispatch_uid="stapel_auth.accounts.forget_released_logins",
+        )
+
         # System check: USE_MOCK_*_OTP left on with DEBUG=False (checks.py).
         from . import checks as _checks  # noqa: F401

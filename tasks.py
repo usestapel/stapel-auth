@@ -295,6 +295,7 @@ def execute_pending_changes():
     from .accounts import contact_transaction
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
     from .otp.services import AuthenticatorChangeService
+    from .sessions.services import lock_user
 
     now = timezone.now()
     _reject_inapplicable(now)
@@ -305,16 +306,17 @@ def execute_pending_changes():
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at__lte=now,
             scheduled_at__isnull=False,
-        ).values_list('id', 'change_type', 'new_value')
+        ).values_list('id', 'user_id', 'change_type', 'new_value')
     )
 
     executed = 0
-    for req_id, change_type, new_value in due:
+    for req_id, user_id, change_type, new_value in due:
         try:
-            # The value's lock first, then the row: the order every other
-            # writer of a contact takes them in.
+            # The value's lock, the user's, then the row: the order of every
+            # path (MODULE.md, "Lock order").
             contacts = [] if change_type == "totp" else [(change_type, new_value)]
             with transaction.atomic(), contact_transaction(*contacts):
+                lock_user(user_id)
                 req = AuthenticatorChangeRequest.objects.select_for_update().get(
                     id=req_id,
                     status=AuthenticatorChangeStatus.PENDING,
@@ -392,8 +394,12 @@ def execute_pending_changes():
 
 @_task
 def cleanup_expired_requests():
-    """Mark old pending requests (>30 days) as expired."""
-    from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
+    """Mark old pending requests (>30 days) as expired, and delete the released
+    sign-in names past ``RELEASED_LOGIN_RETENTION_DAYS``."""
+    from .accounts import released_logins_in_force
+    from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus, ReleasedLogin
+
+    ReleasedLogin.objects.exclude(pk__in=released_logins_in_force().values("pk")).delete()
 
     cutoff = timezone.now() - timedelta(days=30)
     expired = AuthenticatorChangeRequest.objects.filter(

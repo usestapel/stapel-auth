@@ -438,7 +438,7 @@ class OIDCService:
 # Shared: JIT provisioning + session issue
 # =============================================================================
 
-def _may_claim_existing_account(org, user, email: str) -> bool:
+def _may_claim_existing_account(org, user, email: str, *, denied: bool = False) -> bool:
     """May this org's IdP take over an account that already exists here?
 
     A matching email STRING is not proof that the IdP owns that mailbox. The
@@ -452,7 +452,8 @@ def _may_claim_existing_account(org, user, email: str) -> bool:
       is simply a repeat login;
     * the address lives in the org's configured ``domain`` — a staff-only
       field (``SSOAdminViewSet`` is ``IsAdminUser``) and unique across orgs,
-      so the org is authoritative for that namespace.
+      so the org is authoritative for that namespace. Not when its IdP says
+      in this very login that the address is not verified (*denied*).
 
     Otherwise the login is refused and the account is left alone; an
     administrator can create the membership (or set the org domain)
@@ -467,11 +468,14 @@ def _may_claim_existing_account(org, user, email: str) -> bool:
         return True
     if OrgMembership.objects.filter(user=user, org=org).exists():
         return True
-    return domain_vouches(org, email)
+    return domain_vouches(org, email) and not denied
 
 
 def _single_user_for(email: str):
     """The one account this address names, or None — never one OF several.
+
+    Several rows name one account when exactly one of them proved the address:
+    the others only typed it.
 
     ``User.email`` is not unique in this fleet, by design. A lookup that finds
     two rows has no answer to "which account does this login belong to", and
@@ -482,9 +486,12 @@ def _single_user_for(email: str):
     """
     from stapel_auth.accounts import users_by_email
 
-    matches = list(users_by_email(email)[:2])
+    matches = list(users_by_email(email))  # verified first
+    verified = [user for user in matches if user.is_email_verified]
+    if len(verified) == 1:
+        return verified[0]
     if len(matches) > 1:
-        total = users_by_email(email).count()
+        total = len(matches)
         logger.error(
             "SSO login refused: the asserted address matches %d accounts in "
             "this service, so there is no single account to link to. An "
@@ -574,11 +581,13 @@ class SSOUserService:
         try:
             with contact_transaction(('email', email)):
                 existing = _single_user_for(email)
-                if existing is not None and not _may_claim_existing_account(org, existing, email):
+                if existing is not None and not _may_claim_existing_account(
+                    org, existing, email, denied=attrs.get('email_verified') is False
+                ):
                     raise ValueError(
                         f'SSO org {org.slug!r} may not claim the existing account for '
                         f'this address: it holds no membership and the address is '
-                        f'outside the org domain'
+                        f'outside the org domain, or its IdP denies it'
                     )
                 if existing is None:
                     # JIT provisioning IS registration (#86) — an employee the IdP
@@ -635,13 +644,14 @@ class SSOUserService:
             accepts_proof,
             claim_by_proof,
             domain_vouches,
+            mark_released,
             release_contact,
-            sso_speaks_for,
         )
 
         # The org speaks for the mailboxes of its own domain and for no other:
-        # only there does its assertion prove the address.
-        proved = domain_vouches(org, attrs['email'])
+        # only there does its assertion prove the address, unless its IdP says
+        # outright that the address is not verified.
+        proved = domain_vouches(org, attrs['email']) and attrs.get('email_verified') is not False
         if existing is not None and proved and not accepts_proof(existing, 'email', vouched_by=org):
             # That row only claimed the address; this login gets its own.
             require_registration_open('sso')
@@ -657,11 +667,11 @@ class SSOUserService:
             if proved:
                 release_contact('email', attrs['email'], keep=request_user)
             request_user.email = attrs['email']
-            # An organisation without a domain keeps the earlier behaviour,
-            # unless its IdP says outright that the address is not verified.
+            # What an organisation without a domain still has: a guest it
+            # promotes carries a verified address, unless its IdP denies it.
+            org_has_domain = bool((org.domain or '').strip())
             request_user.is_email_verified = proved or (
-                sso_speaks_for(org, attrs['email'])
-                and attrs.get('email_verified') is not False
+                not org_has_domain and attrs.get('email_verified') is not False
             )
             request_user.is_active = True
             if attrs.get('first_name'):
@@ -674,15 +684,15 @@ class SSOUserService:
 
         from stapel_auth.accounts import create_account
 
-        if proved:
-            release_contact('email', attrs['email'])
-        return create_account(
+        released = release_contact('email', attrs['email']) if proved else 0
+        user = create_account(
             email=attrs['email'],
             is_email_verified=proved,
             is_active=True,
             first_name=attrs.get('first_name', ''),
             last_name=attrs.get('last_name', ''),
-        ), True
+        )
+        return mark_released(user, released), True
 
     @staticmethod
     def issue_session_and_redirect(user, org, request):
@@ -729,7 +739,11 @@ class SSOUserService:
                 denial_redirect_url(denied, frontend_url=frontend_url)
             )
 
+        from .accounts import was_released_elsewhere
+
         redirect_url = f'{frontend_url}/'
+        if was_released_elsewhere(user):
+            redirect_url += '?contact_released_from_another_account=true'
         response = HttpResponseRedirect(redirect_url)
         set_jwt_cookies(response, access_token, refresh_token)
         set_auth_hint_cookie(response)

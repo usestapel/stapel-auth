@@ -17,7 +17,7 @@ class AuthGDPRProvider(GDPRProvider):
     def export(self, user_id: int) -> dict:
         from .models import (
             AuthAuditLog, AuthenticatorChangeRequest, LoginAttempt,
-            OrgMembership, PasskeyCredential, TOTPDevice,
+            OrgMembership, PasskeyCredential, ReleasedLogin, TOTPDevice,
             UserSession,
         )
         sessions = list(UserSession.objects.filter(user_id=user_id).values(
@@ -41,6 +41,10 @@ class AuthGDPRProvider(GDPRProvider):
         memberships = list(OrgMembership.objects.filter(user_id=user_id).select_related('org').values(
             'org__name', 'org__slug', 'role', 'joined_at',
         ))
+        # When and what kind; the name itself is another person's contact now.
+        released_logins = list(ReleasedLogin.objects.filter(user_id=user_id).values(
+            'kind', 'created_at',
+        ))
         return {
             'sessions':       _serialize_dates(sessions),
             'passkeys':       _serialize_dates(passkeys),
@@ -49,6 +53,7 @@ class AuthGDPRProvider(GDPRProvider):
             'audit_log':      _serialize_dates(audit_logs),
             'authenticator_changes': _serialize_dates(change_requests),
             'sso_memberships': _serialize_dates(memberships),
+            'released_logins': _serialize_dates(released_logins),
         }
 
     def delete(self, user_id: int) -> None:

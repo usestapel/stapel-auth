@@ -179,6 +179,9 @@ def merge_anonymous_into(
         # inseparable.
         from django.contrib.auth import get_user_model
 
+        from stapel_auth.sessions.services import lock_user
+
+        lock_user(guest_id)  # before its sessions, which the delete removes first
         get_user_model().objects.filter(id=guest_id).delete()
     return survivor
 

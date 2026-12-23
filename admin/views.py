@@ -2,6 +2,7 @@
 
 import logging
 
+from django.contrib.auth import get_user_model
 from drf_spectacular.utils import extend_schema
 from rest_framework import permissions, viewsets
 from rest_framework.decorators import action
@@ -142,12 +143,16 @@ class AdminUserViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             if mark_verified:
                 for kind, value, _ in contacts:
                     release_contact(kind, value)
+            if not username:
+                username = email.split("@")[0] if email else phone
+                if get_user_model().objects.filter(username=username).exists():
+                    username = ""  # taken: the model generates a free one
             user = create_account(
                 request=request,
                 display_name=display_name,
                 email=email,
                 phone=phone,
-                username=username or (email.split("@")[0] if email else phone),
+                username=username,
                 is_email_verified=mark_verified and bool(email),
                 is_phone_verified=mark_verified and bool(phone),
             )

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import uuid
 from contextlib import contextmanager
 from functools import partial
 from typing import Any, Callable, Optional
@@ -80,13 +81,15 @@ def same_mailbox(one: str | None, other: str | None) -> bool:
     A letter outside ASCII never equals an ASCII one, although Unicode case
     mapping turns a few into each other (dotless i, long s, the Kelvin sign).
     """
-    def folded(value):
-        return "".join(
-            low if (low := char.lower()).isascii() == char.isascii() else char
-            for char in (value or "").strip()
-        )
+    return fold_address(one) == fold_address(other)
 
-    return folded(one) == folded(other)
+
+def fold_address(value: str | None) -> str:
+    """The form in which :func:`same_mailbox` compares two addresses."""
+    return "".join(
+        low if (low := char.lower()).isascii() == char.isascii() else char
+        for char in (value or "").strip()
+    )
 
 
 def only_mailbox(queryset, field: str, address: str | None):
@@ -132,6 +135,118 @@ def authenticate_by_email(email: str, password: str):
     return None
 
 
+def released_login_digest(value: str) -> str:
+    """The keyed digest under which :class:`~stapel_auth.models.ReleasedLogin`
+    remembers a sign-in name; the name itself is not stored."""
+    from django.utils.crypto import salted_hmac
+
+    return salted_hmac(
+        "stapel_auth.released_login", fold_address(str(value)), algorithm="sha256"
+    ).hexdigest()
+
+
+def released_logins_in_force():
+    """The rows still inside ``RELEASED_LOGIN_RETENTION_DAYS``."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from stapel_auth.conf import auth_settings
+    from stapel_auth.models import ReleasedLogin
+
+    days = int(auth_settings.RELEASED_LOGIN_RETENTION_DAYS)
+    return ReleasedLogin.objects.filter(created_at__gt=timezone.now() - timedelta(days=days))
+
+
+def authenticate_released(login: str, password: str):
+    """The account that signed in as *login* before that contact was taken
+    off it, when *password* is its password; else ``None``.
+
+    The last resort of a password sign-in, after everybody who holds *login*
+    now. One password hash is checked on every call, whether or not a row
+    exists, so the answer and its cost do not tell that *login* was once on
+    another account. For the same reason only the latest row is tried.
+    """
+    from django.contrib.auth.hashers import check_password
+
+    from stapel_auth.utils import dummy_password_hash
+
+    row = (
+        released_logins_in_force()
+        .filter(digest=released_login_digest(login))
+        .select_related("user")
+        .order_by("-created_at", "-pk")
+        .first()
+    )
+    user = row.user if row is not None else None
+    if user is not None and not (user.password and user.has_usable_password()):
+        user = None
+    matches = check_password(password, user.password if user is not None else dummy_password_hash())
+    return user if matches and user is not None else None
+
+
+def _released_key(user_pk, kind: str) -> str:
+    return f"stapel_auth:released_contact:{user_pk}:{kind}"
+
+
+def _remember_released(user, kind: str, value: str) -> None:
+    """Keep :func:`keep_released_contact_off` informed for as long as an access
+    token minted before the release can be presented (one handed out by a QR
+    approval starts later)."""
+    from django.core.cache import cache
+    from stapel_core.django.jwt.provider import jwt_provider
+
+    from stapel_auth.qr.services import QRAuthService
+
+    ttl = int(jwt_provider.config.access_token_lifetime.total_seconds()) + QRAuthService.TTL
+    cache.set(_released_key(user.pk, kind), released_login_digest(value), ttl)
+
+
+def keep_released_contact_off(sender, instance, raw=False, update_fields=None, **kwargs) -> None:
+    """``pre_save`` of the user: a released contact comes back only proved.
+
+    stapel-core writes the ``email`` and ``phone`` claims of a token back to
+    the row, with ``update_fields``; a token minted before the release still
+    names the contact, and the sessions of the account go on. A proof writes
+    the verified flag along with the contact, a token does not."""
+    from django.core.cache import cache
+
+    if raw or update_fields is None or instance._state.adding:
+        return
+    for kind, flag in VERIFIED_FLAGS.items():
+        value = getattr(instance, kind, None)
+        if kind not in update_fields or flag in update_fields or not value:
+            continue
+        if cache.get(_released_key(instance.pk, kind)) == released_login_digest(value):
+            stored = sender._base_manager.filter(pk=instance.pk).values_list(kind, flat=True).first()
+            setattr(instance, kind, stored)
+
+
+def forget_released_logins(sender, instance, raw=False, update_fields=None, **kwargs) -> None:
+    """``pre_save`` of the user: an account that gets a contact of the released
+    kind, or another username, has a sign-in name again."""
+    from stapel_auth.models import ReleasedLogin
+
+    if raw or instance.pk is None or instance._state.adding:
+        return
+    if update_fields is not None and not {"username", "email", "phone"} & set(update_fields):
+        return
+    rows = ReleasedLogin.objects.filter(user_id=instance.pk)
+    kinds = set(rows.values_list("kind", flat=True))
+    if not kinds or getattr(instance, _RELEASING, False):
+        return
+    stored = sender._default_manager.filter(pk=instance.pk).values_list("username", flat=True).first()
+    if stored != instance.username:
+        rows.delete()
+    else:
+        rows.filter(kind__in=[kind for kind in kinds if getattr(instance, kind, None)]).delete()
+
+
+#: Set on the instance while :func:`release_contact` saves it: the username it
+#: may replace then is not one the holder chose.
+_RELEASING = "_stapel_auth_releasing"
+
+
 #: What handing a row over does with everything bound to its user, by model:
 #:
 #: * ``"revoke"``: :func:`claim_by_proof` ends or deletes it;
@@ -149,6 +264,7 @@ HANDOVER = {
     "authentication.linkedoauthaccount": "revoke",
     "authentication.authenticatorchangerequest": "revoke",
     "authentication.verificationpreference": "revoke",
+    "authentication.releasedlogin": "revoke",
     # Written by no code path and read by none.
     "authentication.refreshtokentracker": "inert",
     "authentication.authauditlog": "inert",
@@ -225,8 +341,9 @@ def _ways_in(user, kind: str) -> set:
     for membership in OrgMembership.objects.filter(user=user).exclude(
         sso_subject_id=""
     ).select_related("org"):
-        # Its sign-in and the mailbox belong to the same person.
-        if not (kind == "email" and sso_speaks_for(membership.org, user.email)):
+        # Inside the organisation's domain its sign-in and the mailbox belong
+        # to one person. An organisation without a domain vouches for nobody.
+        if not (kind == "email" and domain_vouches(membership.org, user.email)):
             ways.add("sso")
     return ways
 
@@ -237,15 +354,6 @@ def domain_vouches(org, email: str | None) -> bool:
     # Exact match only: a sibling domain is a different namespace, and
     # suffix matching would let "evil-acme.com" pass for "acme.com".
     return bool(domain) and (email or "").rsplit("@", 1)[-1].strip().lower() == domain
-
-
-def sso_speaks_for(org, email: str | None) -> bool:
-    """Whether an SSO sign-in of *org* and the mailbox *email* are one person.
-
-    Inside the organisation's domain, yes. An organisation without a domain
-    keeps the earlier behaviour: yes for any address.
-    """
-    return not (getattr(org, "domain", "") or "").strip() or domain_vouches(org, email)
 
 
 def _is_privileged(user) -> bool:
@@ -379,12 +487,13 @@ def contact_reserved(kind: str, value: str, *, exclude=None) -> bool:
 def release_contact(kind: str, value: str, *, keep=None) -> int:
     """Take a just-proven contact off every row that only claimed it.
 
-    Those accounts keep everything else: data, credentials, sessions. One that
-    signs in with a password and loses its e-mail gets the e-mail as its
-    username when that is free, so the same name and password still open it
-    (never one issued under a username, and never a privileged one). Each
-    release writes ``user.contact_released`` in the same transaction, and the
-    account is told at its other contact. Returns how many rows were changed;
+    Those accounts keep everything else: data, credentials, sessions. When the
+    contact was the sign-in name of an account with a password, the same name
+    and password still open it (:class:`~stapel_auth.models.ReleasedLogin`,
+    :func:`authenticate_released`); the value stays in no other field, so a
+    username equal to it is replaced by a generated one. Each release writes
+    ``user.contact_released`` in the same transaction, and the account is told
+    at its other contact. Returns how many rows were changed;
     *keep*, the prover's row, remembers it for its sign-in answer
     (:func:`mark_released`).
     """
@@ -394,7 +503,7 @@ def release_contact(kind: str, value: str, *, keep=None) -> int:
     from stapel_core.comm import emit
 
     from stapel_auth.events import EVENT_USER_CONTACT_RELEASED
-    from stapel_auth.models import AuthEventType
+    from stapel_auth.models import AuthEventType, ReleasedLogin
     from stapel_auth.sessions.services import AuditService
 
     using = router.db_for_write(get_user_model())
@@ -406,17 +515,21 @@ def release_contact(kind: str, value: str, *, keep=None) -> int:
             continue
         held = getattr(user, kind)
         setattr(user, kind, None)
-        if (
-            kind == "email"
-            and user.password and user.has_usable_password()
-            and user.auth_type != "login" and not _is_privileged(user)
-        ):
-            longest = user._meta.get_field("username").max_length
-            taken = get_user_model().objects.filter(username__iexact=held).exists()
-            if len(held) <= longest and not taken:
-                user.username = held
+        named = is_username_of(user, held)
+        if named:
+            user.username = f"user_{uuid.uuid4().hex[:12]}"
         with transaction.atomic(using=using):
-            user.save()
+            _remember_released(user, kind, held)
+            setattr(user, _RELEASING, True)
+            try:
+                user.save()
+            finally:
+                delattr(user, _RELEASING)
+            # An e-mail always signs in; a phone only as the username.
+            if (kind == "email" or named) and user.password and user.has_usable_password():
+                ReleasedLogin.objects.create(
+                    user=user, kind=kind, digest=released_login_digest(held)
+                )
             AuditService.log(AuthEventType.CONTACT_RELEASED, user=user, contact=kind)
             emit(
                 EVENT_USER_CONTACT_RELEASED,
@@ -429,6 +542,12 @@ def release_contact(kind: str, value: str, *, keep=None) -> int:
     if keep is not None:
         mark_released(keep, released)
     return released
+
+
+def is_username_of(user, contact: str | None) -> bool:
+    """Whether *user*'s username is its *contact* (a phone-only registration
+    makes it so)."""
+    return bool(contact) and same_mailbox(user.username, contact)
 
 
 def _tell_released(user, kind: str) -> None:
@@ -511,7 +630,7 @@ def claim_by_proof(user, verified_flag: str, *, save: bool = True) -> bool:
     handed over. Returns True when such a takeover happened, with
     ``user.account_claimed`` and an audit row written in the same transaction.
     A proven anchor is left as it is, and an account whose only way in is an
-    organisation that speaks for this mailbox just gets the flag: it is the
+    organisation with this mailbox in its domain just gets the flag: it is the
     same person.
     """
     from django.contrib.auth import get_user_model
@@ -531,6 +650,9 @@ def claim_by_proof(user, verified_flag: str, *, save: bool = True) -> bool:
 
 
 def _entered_only_by_sso(user, kind: str) -> bool:
+    """Whether every way into *user* is an organisation that vouches for the
+    contact being proved: :func:`_ways_in` names every other one, one without
+    a domain included."""
     from stapel_auth.models import OrgMembership
 
     return (
@@ -557,6 +679,7 @@ def _hand_over(user, kind: str) -> None:
         AuthEventType,
         LinkedOAuthAccount,
         PasskeyCredential,
+        ReleasedLogin,
         TOTPDevice,
         VerificationPreference,
     )
@@ -575,6 +698,7 @@ def _hand_over(user, kind: str) -> None:
     TOTPService.force_disable(user)
     TOTPDevice.objects.filter(user=user).delete()  # a setup never confirmed
     LinkedOAuthAccount.objects.filter(user=user).delete()
+    ReleasedLogin.objects.filter(user=user).delete()
     user.oauth_provider = user.oauth_id = None
     AuthenticatorChangeRequest.objects.filter(
         user=user, status=AuthenticatorChangeStatus.PENDING
@@ -599,6 +723,7 @@ __all__ = [
     "accepts_proof",
     "account_for_proof",
     "authenticate_by_email",
+    "authenticate_released",
     "claim_by_proof",
     "contact_reserved",
     "contact_taken",
@@ -611,7 +736,6 @@ __all__ = [
     "only_mailbox",
     "release_contact",
     "same_mailbox",
-    "sso_speaks_for",
     "users_by_contact",
     "users_by_email",
     "users_by_phone",

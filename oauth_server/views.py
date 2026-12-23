@@ -56,12 +56,12 @@ import re
 from datetime import timedelta
 from urllib.parse import unquote_plus, urlsplit
 
-from django.contrib.auth.hashers import check_password, get_hasher, identify_hasher, make_password
+from django.contrib.auth.hashers import check_password, identify_hasher
 from django.core.exceptions import ImproperlyConfigured
 from django.core.signals import setting_changed
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.utils import timezone
-from django.utils.crypto import constant_time_compare, get_random_string
+from django.utils.crypto import constant_time_compare
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.cache import never_cache
@@ -78,6 +78,8 @@ from oauth2_provider.views import RevokeTokenView as DotRevokeTokenView
 from oauth2_provider.views import TokenView as DotTokenView
 from oauth2_provider.views.mixins import OAuthLibMixin
 from oauthlib.common import add_params_to_uri
+
+from stapel_auth.utils import dummy_password_hash
 
 from . import consent
 from .checks import login_url_problem, mount_refusal
@@ -900,19 +902,6 @@ def _check_secret(provided: str, stored: str) -> bool:
     return check_password(provided, stored)
 
 
-_dummy_hashes: dict[str, str] = {}
-
-
-def _dummy_secret_hash() -> str:
-    """A hash of a random secret under the current default hasher: checked
-    against when there is no real client secret to check, so a refusal costs
-    the same either way."""
-    algorithm = get_hasher().algorithm
-    if algorithm not in _dummy_hashes:
-        _dummy_hashes[algorithm] = make_password(get_random_string(32))
-    return _dummy_hashes[algorithm]
-
-
 @method_decorator(csrf_exempt, name="dispatch")
 @method_decorator(login_not_required, name="dispatch")
 @method_decorator(never_cache, name="dispatch")
@@ -974,7 +963,7 @@ class ResourceServerEndpoint(ServedByPosture, View):
         # Exactly one secret check on every path, against a dummy hash when
         # there is no real secret: the time to refuse does not tell whether a
         # client id exists or is listed.
-        matched = _check_secret(secret, application.client_secret if eligible else _dummy_secret_hash())
+        matched = _check_secret(secret, application.client_secret if eligible else dummy_password_hash())
         if not (eligible and matched):
             return None
         return client_id, servers[client_id]

@@ -13,8 +13,9 @@ that contact while signed out, may land in a new, empty account.** The first
 account is not lost: it still opens with its password, and it no longer has the
 contact. There is no merge of two full accounts. Clients should offer
 verification right after registration, while the person is signed in, and should
-show the two new markers below. Migration `0032` (one nullable column, two
-choice lists).
+show the two new markers below. Migration `0032` (one table, one nullable
+column, two choice lists). The numbered changes are summed up for an operator in
+"What an existing deployment will see" at the end of this entry.
 
 Added for clients
 - `AuthResponse.contact_released_from_another_account` (boolean, always present,
@@ -23,73 +24,103 @@ Added for clients
   address was entered on another account without confirmation; if that account is
   yours, sign in there the way you did before and confirm the address". It
   describes this one answer and identifies no account. An OAuth redirect carries
-  it as `contact_released_from_another_account=true` next to `auth_status`.
+  it as `contact_released_from_another_account=true` next to `auth_status`, and
+  so does the redirect at the end of an SSO sign-in; absent means `false`.
 - `user.contacts_to_confirm` (array of `"email"` / `"phone"`, always present,
   usually empty) in every body that carries the user: `GET me/`, `AuthResponse`,
   `POST verify/`. It lists what was taken off this account that way. A kind
   leaves the list once the account has a contact of that kind again.
 
 Changed
-- `GET capabilities/` has `contact_change.delayed`. A client that finds no such
-  key treats it as off. Off, `request-new/` and `initiate/` are not mounted and
-  pending phone/e-mail changes are not applied; `status/` and `cancel/` keep
-  working, so a request made earlier can be seen and cancelled. A host that
-  mounts the two routes itself answers 403 `error.403.delayed_change_disabled`
-  (new key). The delayed TOTP removal does not read
-  this axis and works as before.
-- When a phone/e-mail change is applied, delayed or instant, its new value is
-  looked up again under a lock. If another account holds it by then, the request
-  becomes `failed` (new status), nothing is written, and the current contact is
-  told.
-- `execute_pending_changes` and `send_change_notifications` first reject
-  phone/e-mail requests without a proved new value, then those more than
-  `DELAYED_CHANGE_MAX_OVERDUE_DAYS` (7) past their date, with a notice. TOTP
-  removals are not affected.
-- A phone/e-mail change is applied only after its last warning (day 13) was
-  sent, and at least 24 hours after the latest notice: a notice that goes out
-  late moves `scheduled_at`. Without `send_change_notifications` in the schedule
-  nothing is applied.
-- With `AUTH_DELAYED_CONTACT_CHANGE` off, a pending request with a proved value
-  waits: not applied, no notices, still visible and cancellable, and rejected as
-  overdue once it passes the limit above.
-- Only a request with a proved new value reserves it. Password registration and
-  the admin API respect that reservation.
-- An unverified phone or e-mail on an account no longer blocks the person who
-  proves it. Proving a **phone** that another account only typed in creates an
-  account of one's own; the other account loses the phone and keeps everything
-  else. Proving an **e-mail** still takes over an account whose only way in is a
-  password, now without its other unproven contact, pending changes, step-up
-  preferences and third-party tokens; any other account loses the e-mail and
-  keeps the rest. Table: MODULE.md, "Anchors and proof". Verifying a contact
-  while signed in keeps the account as it is.
-- An account is never handed over when it is privileged (staff, superuser, a
-  staff role, a group or a permission), belongs to an organisation without an
-  SSO identity, or has rows of a model `accounts.HANDOVER` does not know: the
-  person who proves its unverified contact gets an account of their own.
-- **An account issued by `auth.provision_user` is not opened by its unverified
-  e-mail.** A provisioned member whose first e-mail code is used while signed
-  out gets a separate account; the issued one loses the address and still opens
-  with its username and password. Verify the address while signed in to it.
-- A login grant with `verified_email` counts as proof of the e-mail. A magic
-  link proves the address it was sent to and is refused if the account's address
-  has changed since.
-- An SSO login of an organisation **with** a domain verifies the e-mail only
-  inside that domain. An organisation **without** a domain keeps the earlier,
-  weaker guarantees until a later minor: its sign-in and any mailbox it names are
-  taken for one person, except that a guest is no longer promoted with a verified
-  e-mail when the IdP answers `email_verified: false`.
-- A QR key works only while the session that created or confirmed it is live.
-  After a sign-out, "sign out everywhere", a password change or reset, or a
-  handover, a scan answers 404 and a poll `expired`.
-- A first-login challenge, and the enrolment token traded for it, end when the
-  account's password changes. Ones issued before the upgrade are refused; the
-  person signs in again.
-- `POST /password/register/` answers 409 `error.409.username_taken` instead of
-  500 when a phone-only registration finds its number in use as a username; with
-  an e-mail a free username is generated.
-- `POST /admin-users/` answers 409 `error.409.email_taken` / `phone_taken` for a
-  contact another account holds. `mark_verified` is documented as the operator's
-  assertion.
+1. **Delayed change, off by default.** `GET capabilities/` has
+   `contact_change.delayed`; a client that finds no such key treats it as off.
+   Off, `request-new/` and `initiate/` are not mounted and pending phone/e-mail
+   changes are not applied; `status/` and `cancel/` keep working, so a request
+   made earlier can be seen and cancelled. One with a proved value waits, without
+   notices, until it is rejected as overdue. A host that mounts the two routes
+   itself answers 403 `error.403.delayed_change_disabled` (new key). The delayed
+   TOTP removal does not read this axis and works as before.
+2. **It proves the new value.** `execute_pending_changes` and
+   `send_change_notifications` first reject phone/e-mail requests without a
+   proved new value, then those more than `DELAYED_CHANGE_MAX_OVERDUE_DAYS` (7)
+   past their date, with a notice. When a change is applied, delayed or instant,
+   its new value is looked up again under a lock: if another account holds it by
+   then, the request becomes `failed` (new status), nothing is written, and the
+   current contact is told.
+3. **It is applied only after its last warning** (day 13), and at least 24 hours
+   after the latest notice: a notice that goes out late moves `scheduled_at`.
+   Without `send_change_notifications` in the schedule nothing is applied.
+4. **Only a request with a proved new value reserves it.** Password registration
+   and the admin API respect that reservation.
+5. **Proving a phone** that another account only typed in creates an account of
+   one's own; the other account loses the phone and keeps everything else. Before,
+   an unverified contact blocked the person who proves it.
+6. **Proving an e-mail** still takes over an account whose only way in is a
+   password, now without its other unproven contact, pending changes, step-up
+   preferences and third-party tokens; any other account loses the e-mail and
+   keeps the rest. Table: MODULE.md, "Anchors and proof". Verifying a contact
+   while signed in keeps the account as it is.
+7. **A privileged account is never handed over** (staff, superuser, a staff role,
+   a group or a permission), nor one with rows of a model `accounts.HANDOVER` does
+   not know: the person who proves its unverified contact gets an account of
+   their own.
+8. **Nor is a member of an organisation without an SSO identity** (added by hand,
+   never signed in through SSO).
+9. **Nor is an account issued by `auth.provision_user`.** A provisioned member
+   whose first e-mail code is used while signed out gets a separate account; the
+   issued one loses the address and still opens with its username and password.
+   Verify the address while signed in to it.
+10. **An organisation with a domain vouches for addresses inside that domain
+    only**, and only when the IdP does not answer `email_verified: false`. With
+    that answer an account that already exists at the address is not linked, and
+    the first SSO login is refused.
+11. **An organisation without a domain vouches for no mailbox.** A member who
+    uses an e-mail code while signed out gets a separate account; the one opened
+    by SSO loses the address and still opens through SSO. Set the organisation's
+    domain to avoid it. One weaker rule remains (Known limits).
+12. **A sign-in ends with what allowed it.** A QR key works only while the session
+    that created or confirmed it is live: after a sign-out, "sign out everywhere",
+    a password change or reset, or a handover, a scan answers 404 and a poll
+    `expired`; a poll whose session cannot be recorded answers `expired` too and
+    hands out no tokens. A first-login challenge, and the enrolment token traded
+    for it, end when the account's password changes; ones issued before the
+    upgrade are refused. A sign-in that overlaps a password change, a handover or
+    a deactivation is refused (401). For this every sign-in locks its user row
+    (`FOR NO KEY UPDATE`) while the session is written, not while the password is
+    checked: simultaneous sign-ins of one user queue for that moment, different
+    users do not. 200 sequential password sign-ins on a local PostgreSQL: median
+    110 and 120 ms with the lock, 106 and 121 ms without it, which is noise.
+13. **A contact taken off an account leaves no trace in its username.** A username
+    equal to the contact is replaced by a generated one (`user_...`). The earlier
+    name and password go on opening the account: a keyed digest of the name is
+    kept in `auth_released_logins` for `RELEASED_LOGIN_RETENTION_DAYS` (180), or
+    until the account gets a new contact of that kind or a new username. Whoever
+    holds the contact now comes first, and a password reset reaches only them.
+    A token issued before cannot put the contact back.
+14. **`auth.provision_user` with an address another account has, or a pending
+    change reserves, creates the account without the address.** No error; an INFO
+    line without the address. And when one account proved an address and others
+    only carry it, SSO links the one that proved it instead of refusing.
+15. **Names and contacts in use.** `POST /password/register/` answers 409
+    `error.409.username_taken` instead of 500 when a phone-only registration finds
+    its number in use as a username; with an e-mail, and in `POST /admin-users/`
+    without a `username`, a free one is generated. `POST /admin-users/` answers 409
+    `error.409.email_taken` / `phone_taken` for a contact another account holds.
+    `mark_verified` is documented as the operator's assertion.
+16. **The mock code never answers for a contact a staff account carries**, verified
+    or not (`otp/views.py`, `email_request` and `phone_request`): a real code is
+    sent.
+
+A login grant with `verified_email` counts as proof of the e-mail. A magic link
+proves the address it was sent to and is refused if the account's address has
+changed since.
+
+Known limits
+- At an organisation without a domain, a guest who signs in through SSO is still
+  promoted with a verified e-mail when the IdP does not send `email_verified`, as
+  in earlier versions. A strict mode follows in a later release.
+- The new locks are PostgreSQL locks. On SQLite and MySQL the per-contact lock is
+  a plain transaction.
 
 Fixed
 - Password reset by phone no longer fails when two accounts carry one number.
@@ -106,10 +137,11 @@ Fixed
   every other door.
 
 Added
-- `manage.py auth_contact_change_audit [--json]` (read-only): how many pending
-  and how many completed delayed changes have no proved new value, how many
-  organisations have no domain, and how many SSO members have an unverified
-  e-mail outside their organisation's domain. No phone or e-mail in its output.
+- `manage.py auth_contact_change_audit [--json]` (read-only): one count per
+  behaviour change that touches existing rows. `would_lose_phone` and
+  `would_lose_email` are the accounts that lose the contact if their owner proves
+  it signed out. No phone or e-mail in its output; `--json` adds ids.
+- `RELEASED_LOGIN_RETENTION_DAYS` (180), purged by `cleanup_expired_requests`.
 - Events `user.account_claimed` `{user_id, kind, claimed_at}` (an account passed
   to the person who proved its contact) and `user.contact_released`
   `{user_id, kind}` (an account lost an unproven contact), written in the
@@ -150,9 +182,11 @@ Upgrading
   GROUP BY change_type;
   ```
 
-- Set the organisation's domain; the rule becomes strict for domain-less
-  organisations in a later version (a later minor). The audit command prints the
-  counts now.
+- Set the domain of every organisation (`organizations_without_domain`): without
+  one it vouches for no mailbox, now. Its members with an unverified e-mail are in
+  `sso_members_unverified_outside_domain`.
+- Ask the people behind `would_lose_phone` and `would_lose_email` to verify the
+  contact while signed in.
 - Subscribe to `user.account_claimed` where MODULE.md names a consumer. Until
   then, what the earlier party set up there outlives a handover.
 
@@ -167,7 +201,9 @@ release.
    anything (it also applies the TOTP removals that are due):
    `manage.py shell -c "from stapel_auth.tasks import execute_pending_changes; execute_pending_changes()"`.
 3. `manage.py auth_contact_change_audit` prints `pending_unproven: 0`.
-4. Restore the schedule entry.
+4. Restore the schedule entry, and make sure `send_change_notifications` is
+   scheduled too: a change is applied only after its warnings, so without that
+   task nothing is ever applied.
 5. Remove the edge block.
 
 Upgrading from 0.37.0. No setting was renamed or removed. In order, then the
@@ -216,11 +252,33 @@ Upgrading from 0.55.x. The entries below have the detail; in order:
    `SessionService.create` or `create_for_pair` must pass `authenticated_at=`
    ([0.56.0]).
 5. `migrate`: `authentication` `0031` (nullable `user_sessions.authenticated_at`)
-   and `0032` (above). Both only add columns and choices; no data is rewritten,
+   and `0032` (above). Both only add; no data is rewritten,
    and the previous release runs on the migrated schema.
 6. `AUTH_OAUTH_SERVER` stays off unless you turn it on; its apps and migrations
    are needed only then ([0.56.0]).
 7. `manage.py check`: `stapel_auth.W019` names the beat entries to add.
+
+What an existing deployment will see. "Audit" is the count of
+`auth_contact_change_audit` that sizes the change.
+
+| # | Change | What operators and users see | Audit |
+|---|---|---|---|
+| 1 | Delayed phone/e-mail change off by default | The option is gone until `AUTH_DELAYED_CONTACT_CHANGE` is on; an old client gets 404 on `initiate/`; requests made earlier can still be seen and cancelled | none |
+| 2 | It proves the new value | Requests made before the upgrade are rejected with a notice; those applied earlier are only listed | `pending_unproven`, `completed_unproven` |
+| 3 | Applied only after its last warning | A change may be applied a day or more later than announced; never, without `send_change_notifications` | none |
+| 4 | Only a proved request reserves its value | A registration that answered "taken" because of an unproved request succeeds | none |
+| 5 | Proving a phone another account typed in | The person gets an account of their own; the other account is told, loses the phone and still opens as before | `would_lose_phone`; shared now: `unverified_phone_held_by_verified`, `unverified_phone_held_by_unverified` |
+| 6 | Proving an e-mail another account typed in | A password-only account passes to the person: its password and sessions end. Any other account loses the e-mail | `would_lose_email`; shared now: `unverified_email_held_by_verified`, `unverified_email_held_by_unverified` |
+| 7 | Privileged accounts are never handed over | An administrator with an unverified contact who signs in by code lands in a new, ordinary account; verify the contact first | `privileged_with_unverified_contact` |
+| 8 | Nor are members without an SSO identity | A member added by hand who signs in by e-mail code gets a separate account outside the organisation | `memberships_without_sso_subject` |
+| 9 | Nor are issued accounts | An issued member who signs in by e-mail code gets a separate account; username and password still open the issued one | `issued_logins_with_unverified_email` |
+| 10 | A domain vouches inside itself only | A member whose address is outside the domain, or denied by the IdP, stays unverified; a first SSO login at an existing account may be refused | `sso_members_unverified_outside_domain` |
+| 11 | No domain vouches for nothing | Members of a domain-less organisation who use an e-mail code signed out get a separate account | `organizations_without_domain`, `sso_members_unverified_outside_domain` |
+| 12 | A sign-in ends with what allowed it | QR codes and first-login steps opened before the upgrade or a password change have to be started again | none |
+| 13 | No released contact in a username | Some usernames turn into `user_...`; the old name and password work for 180 more days | `sign_in_names_to_release`, `usernames_equal_to_unverified_contact` |
+| 14 | Provisioning with an address in use | The issued account has no e-mail; look for the INFO line. Some refused first SSO logins now succeed | none |
+| 15 | Names and contacts in use | 409 instead of 500; generated usernames | none |
+| 16 | No mock code for a contact of a staff account | On a stage with mock codes, such a contact needs a real one | none |
 
 ## [0.57.1] — 2026-12-16
 

@@ -185,6 +185,7 @@ class TestErasure:
             "totp_devices": 1,
             "passkeys": 1,
             "authenticator_changes": 0,
+            "released_logins": 0,
             "login_attempts": 1,
             "audit_log": 1,
             "sso_memberships": 0,

@@ -153,4 +153,4 @@
 | `error.500.send_failed` | 500 | — | `retry` | No se pudo enviar el código de verificación |
 | `error.503.gdpr.closure_unavailable` | 503 | — | `retry` | El cierre de la cuenta no está disponible temporalmente. Inténtalo de nuevo más tarde. |
 | `error.503.mandate_unavailable` | 503 | — | `retry` | No se puede verificar el mandato del espacio de trabajo |
-| `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | Ahora mismo no podemos comprobar tu inicio de sesión. Inténtalo de nuevo en un momento. |
+| `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | Ahora mismo no hemos podido completar la comprobación. Inténtalo de nuevo en un momento. |

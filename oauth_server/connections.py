@@ -65,6 +65,8 @@ from django.core.exceptions import ValidationError
 from django.db import router, transaction
 from django.utils import timezone
 
+from stapel_auth.sessions.services import lock_user
+
 from .models import Connection, DelegatedMint
 
 log = logging.getLogger(__name__)
@@ -818,25 +820,6 @@ def end_family(token_family, reason: str) -> None:
             end_connection(connection, reason)
         else:
             revoke_family(token_family)
-
-
-def lock_user(user_id) -> None:
-    """Take the user's row lock (inside the caller's transaction). The
-    consent answer holds it from the approving-session check to the commit
-    of its pending connection, and :func:`end_for_user` takes it before
-    listing: a trigger either sees the new connection or the answer sees
-    the revoked session, never neither.
-
-    ``FOR NO KEY UPDATE``: the two holders exclude each other, while the
-    ``FOR KEY SHARE`` a token or grant insert takes on the user row (its
-    foreign key) does not wait, so a refresh holding a connection lock never
-    deadlocks against a trigger holding this one."""
-    from django.contrib.auth import get_user_model
-
-    User = get_user_model()
-    list(
-        User.objects.using(_db()).select_for_update(no_key=True).filter(pk=user_id).values_list("pk", flat=True)
-    )
 
 
 def approving_session_alive(user_id, sid, now=None) -> bool:

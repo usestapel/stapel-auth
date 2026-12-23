@@ -338,6 +338,66 @@ def test_provisioning_waits_and_never_displaces_the_holder():
     assert accounts.account_for_proof("email", VALUE["email"]).username == "holder"
 
 
+# ── the order of the locks ───────────────────────────────────────────────────
+
+
+def _transactions(queries):
+    """The statements of each transaction, split at BEGIN."""
+    parts = [[]]
+    for captured in queries:
+        if captured["sql"].startswith("BEGIN"):
+            parts.append([])
+        parts[-1].append(captured["sql"])
+    return parts
+
+
+def _lock_order(statements):
+    """``contact`` / ``user`` / ``rows`` in the order a transaction first takes
+    them: the contact's advisory lock, the row of a user, and a session or
+    change-request row."""
+    users = f'"{User._meta.db_table}"'
+    rows = ('"user_sessions"', '"authenticator_change_requests"')
+    order = []
+    for sql in statements:
+        kind = None
+        if "pg_advisory_xact_lock" in sql:
+            kind = "contact"
+        elif sql.startswith(f"UPDATE {users}") or (f"FROM {users}" in sql and "FOR NO KEY UPDATE" in sql):
+            kind = "user"
+        elif any(sql.startswith(f"UPDATE {t}") or (f"FROM {t}" in sql and "FOR UPDATE" in sql) for t in rows):
+            kind = "rows"
+        if kind and kind not in order:
+            order.append(kind)
+    return order
+
+
+def handover(kind):
+    """The proof of an e-mail that takes over a password registration."""
+    APIClient().post(reverse("password_register"), {"email": VALUE["email"], "password": PASSWORD})
+
+    def check(resp):
+        assert resp.data["status"] == "LOGGED_IN"
+
+    return lambda: _verify("email"), check
+
+
+@pytest.mark.parametrize("writer,kind", [*WRITERS, (handover, "email")], ids=lambda v: getattr(v, "__name__", v))
+def test_every_path_takes_the_contact_then_the_user_then_the_users_rows(writer, kind):
+    """Two paths that take two of these locks in opposite orders can wait for
+    each other for ever; with one order they cannot."""
+    from django.test.utils import CaptureQueriesContext
+
+    call, _ = writer(kind)
+    with CaptureQueriesContext(connection) as captured:
+        call()
+    orders = [_lock_order(t) for t in _transactions(captured.captured_queries)]
+    assert any("contact" in order for order in orders)
+    for order in orders:
+        assert order == [k for k in ("contact", "user", "rows") if k in order], orders
+    if writer in (handover, delayed_apply):
+        assert ["contact", "user", "rows"] in orders
+
+
 # ── one mailbox ──────────────────────────────────────────────────────────────
 
 

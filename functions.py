@@ -145,7 +145,9 @@ PROVISION_USER_SCHEMA = {
             "description": "Normally null — org-provisioned accounts have no "
             "email anchor (spec C1). A non-null value is stored UNVERIFIED and "
             "does not lead to this account: the person who proves that mailbox "
-            "gets an account of their own, and this one loses the address.",
+            "gets an account of their own, and this one loses the address. An "
+            "address already in use here is not stored; the call succeeds and "
+            "the answer does not say so.",
         },
         "display_name": {
             "type": ["string", "null"],
@@ -325,7 +327,8 @@ def provision_user(payload: dict) -> dict:
       policy set is missing/malformed. The server-generated password path
       cannot fail this way.
 
-    The created account: ``auth_type="login"``, no email anchor by default,
+    The created account: ``auth_type="login"``, no email anchor by default
+    (and none when the given address is already in use),
     every demanded first-login flag raised (a session on ANY of the 19
     issuance paths then returns the forced-change / mfa-enrol intermediate
     instead — ``sessions/guard.py``, 0.15.0), and a ``user.registered``
@@ -343,7 +346,12 @@ def provision_user(payload: dict) -> dict:
         ERR_400_USERNAME_NAMESPACE_INVALID,
         ERR_409_USERNAME_TAKEN,
     )
-    from stapel_auth.accounts import contact_transaction, create_account
+    from stapel_auth.accounts import (
+        contact_reserved,
+        contact_transaction,
+        create_account,
+        users_by_contact,
+    )
     from stapel_auth.password.services import FirstLoginPolicyService
     from stapel_auth.utils import parse_namespaced_login, validate_local_username
 
@@ -384,12 +392,20 @@ def provision_user(payload: dict) -> dict:
             return {"error": ERR_400_BAD_REQUEST}
 
     display_name = payload.get("display_name") or None
+    email = payload.get("email") or None
     try:
-        with contact_transaction(("email", payload.get("email"))):
+        with contact_transaction(("email", email)):
+            if email and (
+                users_by_contact("email", email).exists() or contact_reserved("email", email)
+            ):
+                # Not an error: it would tell the caller that the address has
+                # an account here.
+                logger.info("provision_user: the e-mail is in use, the login is created without it")
+                email = None
             user = create_account(
                 display_name=display_name,
                 username=username,
-                email=payload.get("email") or None,
+                email=email,
                 auth_type="login",
                 first_name=(display_name or "")[:150],
                 # Every flag named, raised or not: listing only the True

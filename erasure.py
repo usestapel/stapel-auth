@@ -90,7 +90,7 @@ def erase_subject(subject_type: str, subject_key, workspace_id=None) -> dict | N
     from .models import (
         AuthAuditLog, AuthenticatorChangeRequest, LinkedOAuthAccount,
         LoginAttempt, OrgMembership, PasskeyCredential, RefreshTokenTracker,
-        SignupAttribution, StaffRoleAssignment, TOTPDevice, UserSession,
+        ReleasedLogin, SignupAttribution, StaffRoleAssignment, TOTPDevice, UserSession,
         VerificationPreference,
     )
 
@@ -134,6 +134,7 @@ def erase_subject(subject_type: str, subject_key, workspace_id=None) -> dict | N
         'oauth_links':             _deleted(LinkedOAuthAccount, user_id=key),
         'staff_roles':             _deleted(StaffRoleAssignment, user_id=key),
         'verification_preferences': _deleted(VerificationPreference, user_id=key),
+        'released_logins':         _deleted(ReleasedLogin, user_id=key),
         # The advertising click the account was born from. A CASCADE would
         # take it only if the user ROW went away, and the default
         # primary-identity strategy is `anonymize` — the row stays. An
