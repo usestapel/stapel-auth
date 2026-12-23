@@ -296,7 +296,7 @@ def test_the_operator_command_lists_both_groups_and_changes_nothing():
     pending = _pending(user, "phone", proved=False)
     done = _pending(user, "email", proved=False, status="completed", completed_at=timezone.now())
     User.objects.filter(pk=user.pk).update(email=NEW["email"])
-    proved_user = User.objects.create_user(username="proved", email="p@example.com")
+    proved_user = User.objects.create_user(username="proved", email="p@example.com", is_email_verified=True)
     AuthenticatorChangeRequest.objects.create(
         user=proved_user, change_type="email", old_value="a@example.com", new_value="p@example.com",
         scheduled_at=timezone.now(), new_value_proved_at=timezone.now(), status="completed",
