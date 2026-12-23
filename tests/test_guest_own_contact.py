@@ -72,11 +72,12 @@ def _guest(**fields):
     return client, user
 
 
-def _prove(kind, client=None):
+def _prove(kind, client=None, **extra):
     client = client or APIClient()
     value = CONTACT[kind]
-    assert client.post(reverse(f"{kind}_request"), {kind: value}, format="json").status_code == 200
-    return client, client.post(reverse(f"{kind}_verify"), {kind: value, "code": CODE}, format="json")
+    body = {kind: value, **extra}
+    assert client.post(reverse(f"{kind}_request"), body, format="json").status_code == 200
+    return client, client.post(reverse(f"{kind}_verify"), {**body, "code": CODE}, format="json")
 
 
 def _events(name):
@@ -157,7 +158,8 @@ def test_the_sign_up_is_announced_once_per_row():
     [event] = _events("user.signed_up")
     assert (event["user_id"], event["auth_type"], event["was_guest"]) == (str(guest.pk), "email", True)
     client, _ = _prove("email")
-    _prove("phone", client)
+    _, added = _prove("phone", client, for_current_account=True)
+    assert added.status_code == 200, added.content
     _prove("phone")
     assert len(_events("user.signed_up")) == 1
 
@@ -182,7 +184,7 @@ def test_the_account_stays_when_it_later_proves_a_phone_another_account_holds():
         username="holder", phone=CONTACT["phone"], is_phone_verified=True, auth_type="phone"
     )
     client, _ = _prove("email")
-    body = {"phone": CONTACT["phone"]}
+    body = {"phone": CONTACT["phone"], "for_current_account": True}
     assert client.post(reverse("phone_request"), body, format="json").status_code == 409
     # The number is free when the code is sent, and taken when it is entered.
     User.objects.filter(pk=holder.pk).update(phone=None)

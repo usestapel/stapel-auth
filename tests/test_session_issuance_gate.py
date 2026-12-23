@@ -562,7 +562,8 @@ class OtpPathEndToEndTests(APITestCase):
         user.refresh_from_db()
         self.assertFalse(user.password_change_required)
 
-        # And now the ordinary path works again.
+        # And now the ordinary path works again, in a signed-out browser.
+        self.client.cookies.clear()
         again = self._verify(user.email)
         self.assertEqual(again.status_code, 200)
         self.assertTrue(again.data["tokens"]["access"])
