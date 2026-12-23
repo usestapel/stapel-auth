@@ -317,3 +317,34 @@ def test_both_cookies_are_of_the_account_that_signed_in(me, other, before, sign_
     assert resp.status_code == 200, resp.content
     assert {_owner_of(resp.cookies[name].value) for name in (ACCESS, REFRESH)} == {str(other.pk)}
     assert me.get(reverse("me")).json()["id"] == str(other.pk)
+
+
+# ── what a client and an operator are told ───────────────────────────────────
+
+
+@pytest.mark.parametrize("doors", [{}, {k: False for k in AUTH if k.startswith("AUTH_")}])
+def test_capabilities_always_say_that_the_field_is_read(doors):
+    with override_settings(STAPEL_AUTH={**AUTH, **doors}):
+        body = APIClient().get(reverse("capabilities")).json()
+    assert body["contact_proof"] == {"current_account": True}
+
+
+ROUTE = "/auth/api/v1/"
+
+
+@pytest.mark.parametrize("path,missed", [
+    (None, 0), ("/", 0), ("/auth/", 0), ("/auth/api/v1", 0),
+    ("/auth/api/v1/token/refresh/", 4), ("/auth/api/v1/email/", 2), ("/auth/api/v1/ema", 4),
+])
+def test_w020_speaks_when_the_refresh_cookie_misses_the_routes(settings, path, missed):
+    from stapel_auth.checks import check_refresh_cookie_reaches_the_contact_proof_routes as check
+
+    assert reverse("email_verify").startswith(ROUTE)
+    if path is not None:
+        settings.JWT_REFRESH_COOKIE_PATH = path
+    found = check()
+    assert len(found) == bool(missed)
+    if missed:
+        assert found[0].id == "stapel_auth.W020"
+        assert "for_current_account=true" in found[0].msg
+        assert found[0].msg.split("outside it: ")[1].count(ROUTE) == missed

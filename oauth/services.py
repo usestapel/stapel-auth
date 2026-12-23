@@ -284,6 +284,7 @@ class AuthCapabilitiesService:
             OpenIDCapabilities,
             OtpMeta,
             ContactChangeCapabilities,
+            ContactProofCapabilities,
             PasswordCapabilities,
             PostureInfo,
             RegistrationCapabilities,
@@ -400,5 +401,6 @@ class AuthCapabilitiesService:
             contact_change=ContactChangeCapabilities(
                 delayed=flags_on(s, gates.DELAYED_CONTACT_CHANGE_FLAGS),
             ),
+            contact_proof=ContactProofCapabilities(current_account=True),
             oauth_server=OAuthServerCapabilities(connections=_oauth_connections_mounted(s, gates)),
         )

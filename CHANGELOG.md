@@ -39,7 +39,9 @@ Added for clients
   the answer is 401 `error.401.sign_in_required` (new key, "Sign in to
   continue."). A sign-in screen sends `false`. Do not fill in a default: absent
   has a meaning of its own (17). The change routes always required an account
-  and do not read it.
+  and do not read it. `GET capabilities/` has `contact_proof.current_account:
+  true`; an older server has no such key and ignores the field (what a client
+  does then: MODULE.md, "Anchors and proof").
 
 Changed
 1. **Delayed change, off by default.** `GET capabilities/` has
@@ -173,6 +175,8 @@ Added
   `user.account_claimed`**: list in MODULE.md, "Anchors and proof".
 - `stapel_auth.W019`: a sign-in door is open and `cleanup_expired_requests` or
   `sweep_expired_sessions` is not in the celery beat schedule.
+- `stapel_auth.W020`: `JWT_REFRESH_COOKIE_PATH` keeps the refresh cookie from the
+  contact request and verify routes, so an expired access looks signed out there.
 - Notification type `auth_change_rejected` (`reason`: `unproven`, `overdue`,
   `not_available`); a stapel-notifications that does not know it logs and drops
   it. Notification type `auth_contact_released` (`change_type`) to the contact an

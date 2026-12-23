@@ -275,6 +275,16 @@ class ContactChangeCapabilities:
 
 
 @dataclass
+class ContactProofCapabilities:
+    """How the contact request and verify routes tell whose account they serve.
+
+    Attributes:
+        current_account: The routes read for_current_account. Always true here; an older server has no such key and ignores the field. Example: true
+    """
+    current_account: bool = True
+
+
+@dataclass
 class StepUpCapabilities:
     """Which first factors are followed by a TOTP challenge for an account
     with an active device.
@@ -345,6 +355,7 @@ class AuthCapabilities:
         admin: Which staff surfaces are mounted (AdminCapabilities).
         openid: Which token-verification surfaces are mounted (OpenIDCapabilities).
         contact_change: Which ways of replacing a phone or e-mail are offered (ContactChangeCapabilities).
+        contact_proof: What the contact request and verify routes understand (ContactProofCapabilities).
         oauth_server: Whether this deployment serves third-party applications as an OAuth authorization server (OAuthServerCapabilities).
     """
     registration: RegistrationCapabilities
@@ -371,3 +382,4 @@ class AuthCapabilities:
     contact_change: "ContactChangeCapabilities" = field(
         default_factory=lambda: ContactChangeCapabilities(delayed=False)
     )
+    contact_proof: "ContactProofCapabilities" = field(default_factory=lambda: ContactProofCapabilities())

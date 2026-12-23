@@ -12,6 +12,7 @@ from stapel_auth.oauth.dto import (
     OtpMeta,
     AdminCapabilities,
     ContactChangeCapabilities,
+    ContactProofCapabilities,
     OAuthServerCapabilities,
     OpenIDCapabilities,
     PasswordCapabilities,
@@ -82,6 +83,11 @@ class ContactChangeCapabilitiesSerializer(StapelDataclassSerializer):
         dataclass = ContactChangeCapabilities
 
 
+class ContactProofCapabilitiesSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = ContactProofCapabilities
+
+
 class StepUpCapabilitiesSerializer(StapelDataclassSerializer):
     class Meta:
         dataclass = StepUpCapabilities
@@ -115,6 +121,7 @@ class AuthCapabilitiesSerializer(StapelDataclassSerializer):
     openid = OpenIDCapabilitiesSerializer()
     oauth_server = OAuthServerCapabilitiesSerializer()
     contact_change = ContactChangeCapabilitiesSerializer()
+    contact_proof = ContactProofCapabilitiesSerializer()
 
     class Meta:
         dataclass = AuthCapabilities

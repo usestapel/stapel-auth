@@ -8104,11 +8104,20 @@
               }
             ],
             "description": "Which ways of replacing a phone or e-mail are offered (ContactChangeCapabilities)"
+          },
+          "contact_proof": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContactProofCapabilities"
+              }
+            ],
+            "description": "What the contact request and verify routes understand (ContactProofCapabilities)"
           }
         },
         "required": [
           "admin",
           "contact_change",
+          "contact_proof",
           "login",
           "methods",
           "mfa",
@@ -8617,6 +8626,17 @@
         "required": [
           "delayed"
         ]
+      },
+      "ContactProofCapabilities": {
+        "type": "object",
+        "description": "How the contact request and verify routes tell whose account they serve.",
+        "properties": {
+          "current_account": {
+            "type": "boolean",
+            "description": "The routes read for_current_account. Always true here; an older server has no such key and ignores the field",
+            "example": true
+          }
+        }
       },
       "DataOwnerHealthDTO": {
         "type": "object",

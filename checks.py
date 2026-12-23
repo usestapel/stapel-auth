@@ -820,6 +820,59 @@ def check_required_tasks_are_scheduled(app_configs=None, **kwargs):
 __all__ += ["W019_REQUIRED_TASKS_NOT_SCHEDULED", "check_required_tasks_are_scheduled"]
 
 
+W020_REFRESH_COOKIE_MISSES_CONTACT_PROOF = "stapel_auth.W020"
+
+#: Route names of the contact request and verify routes.
+_CONTACT_PROOF_ROUTES = ("email_request", "email_verify", "phone_request", "phone_verify")
+
+
+def _cookie_path_covers(cookie_path: str, path: str) -> bool:
+    """RFC 6265 path-match: whether a browser sends the cookie to *path*."""
+    return path == cookie_path or path.startswith(cookie_path.rstrip("/") + "/")
+
+
+@checks.register("stapel_auth")
+def check_refresh_cookie_reaches_the_contact_proof_routes(app_configs=None, **kwargs):
+    """W020 — ``JWT_REFRESH_COOKIE_PATH`` leaves out a contact proof route.
+
+    Those routes read the refresh cookie to tell a lapsed session from a
+    signed-out caller. Routes whose door is closed are not mounted and not
+    looked at.
+    """
+    from django.urls import NoReverseMatch, reverse
+    from stapel_core.django.jwt.utils import jwt_refresh_cookie_path
+
+    cookie_path = jwt_refresh_cookie_path()
+    if cookie_path == "/":
+        return []
+    missed = []
+    for name in _CONTACT_PROOF_ROUTES:
+        try:
+            path = reverse(name)
+        except NoReverseMatch:
+            continue
+        if not _cookie_path_covers(cookie_path, path):
+            missed.append(path)
+    if not missed:
+        return []
+    return [checks.Warning(
+        "The refresh cookie is not sent to the contact proof routes; the "
+        "default protection for a lapsed session does not apply there, "
+        "clients must send for_current_account=true. "
+        f"JWT_REFRESH_COOKIE_PATH is {cookie_path!r}, outside it: {', '.join(missed)}.",
+        hint="Widen JWT_REFRESH_COOKIE_PATH to a common prefix of these "
+             "routes, or, once every settings screen sends "
+             "for_current_account=true, silence stapel_auth.W020.",
+        id=W020_REFRESH_COOKIE_MISSES_CONTACT_PROOF,
+    )]
+
+
+__all__ += [
+    "W020_REFRESH_COOKIE_MISSES_CONTACT_PROOF",
+    "check_refresh_cookie_reaches_the_contact_proof_routes",
+]
+
+
 # The authorization server's checks (E009-E015) live with it; this import
 # registers them. It does not import django-oauth-toolkit.
 from stapel_auth.oauth_server import checks as _oauth_server_checks  # noqa: E402,F401
