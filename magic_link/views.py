@@ -76,7 +76,7 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
         from stapel_core.django.jwt.utils import set_jwt_cookies
 
         from stapel_auth.hint_cookie import set_auth_hint_cookie
-        from stapel_auth.hosts import frontend_url_for
+        from stapel_auth.hosts import frontend_url_for, with_query
 
         # The person followed this link on one specific host; every branch
         # below sends them back to the SPA, and it has to be that host's SPA.
@@ -122,6 +122,7 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
             claim_by_proof,
             contact_transaction,
             holder_for_proof,
+            proof_params,
             release_contact,
             same_mailbox,
             yields_to_proof,
@@ -175,7 +176,7 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
                     denied, frontend_url=frontend_url, next_url=redirect_url
                 )
             )
-        response = redirect(redirect_url)
+        response = redirect(with_query(redirect_url, proof_params(user)))
         set_jwt_cookies(response, access_token, refresh_token)
         set_auth_hint_cookie(response)
         return _add_login_hints(response)

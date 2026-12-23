@@ -65,6 +65,12 @@ class AuthResponseSerializer(StapelDataclassSerializer):
     class Meta:
         dataclass = AuthResponse
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not data.get("credentials_removed"):
+            data.pop("credentials_removed", None)
+        return data
+
 
 class TokenVerifyResponseSerializer(StapelDataclassSerializer):
     """Serializer for token verify response."""

@@ -366,6 +366,10 @@ def contact_transaction(*contacts):
         yield
 
 
+#: Ways in that a handover removes, as :func:`credentials_removed` names them.
+CREDENTIALS = {"password": "password", "passkey": "passkeys", "totp": "totp", "oauth": "oauth"}
+
+
 def _ways_in(user, kind: str) -> set:
     """What signs in to *user* other than a proof of its *kind* contact."""
     from stapel_auth.models import LinkedOAuthAccount, OrgMembership, PasskeyCredential
@@ -791,6 +795,23 @@ def was_released_elsewhere(user) -> bool:
     return bool(getattr(user, "contact_released_from_another_account", False))
 
 
+def credentials_removed(user) -> list[str] | None:
+    """What a handover removed from this *user* instance in this request:
+    ``password``, ``passkeys``, ``totp``, ``oauth``. None when nothing was, so
+    that ``AuthResponse`` leaves the field out. Not stored."""
+    return getattr(user, "removed_credentials", None) or None
+
+
+def proof_params(user) -> dict:
+    """The same two facts as query parameters, for a door that redirects."""
+    params = {}
+    if was_released_elsewhere(user):
+        params["contact_released_from_another_account"] = "true"
+    if removed := credentials_removed(user):
+        params["credentials_removed"] = ",".join(removed)
+    return params
+
+
 def contacts_to_confirm(user) -> list[str]:
     """The kinds of contact taken off *user* by :func:`release_contact` and
     not added again since: an account that shows none of that kind."""
@@ -937,7 +958,8 @@ def _hand_over(user, kind: str) -> None:
 
     now = timezone.now()
     other = "email" if kind == "phone" else "phone"
-    if _ways_in(user, kind) and not getattr(user, VERIFIED_FLAGS[other], False):
+    ways = _ways_in(user, kind)
+    if ways and not getattr(user, VERIFIED_FLAGS[other], False):
         setattr(user, other, None)
     SessionService.revoke_all(user)
     _drop_third_party_tokens(user)
@@ -958,6 +980,7 @@ def _hand_over(user, kind: str) -> None:
             partial(invalidate_policy_cache, user.pk),
             using=router.db_for_write(get_user_model()),
         )
+    user.removed_credentials = [name for way, name in CREDENTIALS.items() if way in ways]
     AuditService.log(AuthEventType.ACCOUNT_CLAIMED, user=user, contact=kind)
     emit(  # emit-check: ok — called only from claim_by_proof, inside its atomic
         EVENT_USER_ACCOUNT_CLAIMED,
@@ -980,6 +1003,7 @@ __all__ = [
     "contact_transaction",
     "contacts_to_confirm",
     "create_account",
+    "credentials_removed",
     "domain_vouches",
     "find_user_by_email",
     "holder_for_proof",
@@ -988,6 +1012,7 @@ __all__ = [
     "lock_row",
     "save_account",
     "mark_released",
+    "proof_params",
     "password_matches",
     "only_mailbox",
     "release_contact",

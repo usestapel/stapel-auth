@@ -28,7 +28,7 @@ default face.
 """
 from __future__ import annotations
 
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 __all__ = [
     "allowed_return_origins",
@@ -36,7 +36,17 @@ __all__ = [
     "origin_of",
     "safe_relative_path",
     "safe_return_target",
+    "with_query",
 ]
+
+
+def with_query(url: str, params: dict) -> str:
+    """*url* with *params* added to the query it already has."""
+    if not params:
+        return url
+    parts = urlsplit(url)
+    query = "&".join(filter(None, [parts.query, urlencode(params)]))
+    return urlunsplit(parts._replace(query=query))
 
 #: What a browser silently deletes from anywhere inside a URL before parsing it
 #: (WHATWG URL, "remove all ASCII tab or newline"). A validator that does not

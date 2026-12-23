@@ -76,11 +76,13 @@ class AuthResponse:
         user: Authenticated user object.
         tokens: JWT token pair.
         contact_released_from_another_account: The e-mail or phone just proved had been entered on another account without confirmation, and was removed from it. If that account is the caller's, it still opens the way it did before; they sign in there and add the contact again. Example: false
+        credentials_removed: Present only when this sign-in removed credentials somebody had set on the account before its contact was proved (password, passkeys, totp, oauth). They no longer open it, and its earlier sessions ended. Tell the person and offer to set a new password.
     """
     status: AuthStatus
     user: Any = field(metadata={'example': USER_EXAMPLE})
     tokens: TokenPairResponse = field(metadata={'example': TOKENS_EXAMPLE})
     contact_released_from_another_account: bool = False
+    credentials_removed: Optional[list[str]] = None
 
 
 @dataclass

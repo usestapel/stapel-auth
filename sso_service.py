@@ -788,12 +788,10 @@ class SSOUserService:
                 denial_redirect_url(denied, frontend_url=frontend_url)
             )
 
-        from .accounts import was_released_elsewhere
+        from .accounts import proof_params
+        from .hosts import with_query
 
-        redirect_url = f'{frontend_url}/'
-        if was_released_elsewhere(user):
-            redirect_url += '?contact_released_from_another_account=true'
-        response = HttpResponseRedirect(redirect_url)
+        response = HttpResponseRedirect(with_query(f'{frontend_url}/', proof_params(user)))
         set_jwt_cookies(response, access_token, refresh_token)
         set_auth_hint_cookie(response)
         return _add_login_hints(response)

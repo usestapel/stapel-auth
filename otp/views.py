@@ -121,9 +121,11 @@ from stapel_auth.accounts import (
     contact_reserved,
     contact_taken,
     contact_transaction,
+    credentials_removed,
     create_account,
     lock_active,
     mark_released,
+    proof_params,
     release_contact,
     save_account,
     users_by_contact,
@@ -249,28 +251,21 @@ def _sanitize_redirect_after(value: str) -> str:
     return ""
 
 
-def _with_oauth_outcome(url: str, auth_status, provider: str, *, released: bool = False) -> str:
+def _with_oauth_outcome(url: str, auth_status, provider: str, user) -> str:
     """Append the outcome of an OAuth round-trip to a sanitized redirect target.
 
     `auth_status` is the only way the SPA can tell a registration from a login
     — same button, same redirect, and the answer exists only on the server.
     `provider` rides along because the landing page otherwise has no idea
-    which button started the flow. Neither is a credential. *released* adds
-    ``contact_released_from_another_account=true``, the flag ``AuthResponse``
-    carries; absent means false.
-
-    Merged into the existing query rather than concatenated: the callback
-    route is free to carry parameters of its own.
+    which button started the flow. Neither is a credential. What the proof
+    changed on *user* follows (``accounts.proof_params``), named as in
+    ``AuthResponse``; absent means nothing.
     """
-    from urllib.parse import urlencode, urlparse, urlunparse
+    from stapel_auth.hosts import with_query
 
-    parts = urlparse(url)
-    params = {"auth_status": auth_status.value, "provider": provider}
-    if released:
-        params["contact_released_from_another_account"] = "true"
-    extra = urlencode(params)
-    query = f"{parts.query}&{extra}" if parts.query else extra
-    return urlunparse(parts._replace(query=query))
+    return with_query(
+        url, {"auth_status": auth_status.value, "provider": provider, **proof_params(user)}
+    )
 
 
 User = get_user_model()
@@ -965,6 +960,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             auth_dto = AuthResponse(
                 status=auth_status, user=user, tokens=tokens_dto,
                 contact_released_from_another_account=was_released_elsewhere(user),
+                credentials_removed=credentials_removed(user),
             )
             response = Response(
                 self.get_auth_response_serializer_class()(auth_dto).data,
@@ -1381,6 +1377,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             auth_dto = AuthResponse(
                 status=auth_status, user=user, tokens=tokens_dto,
                 contact_released_from_another_account=was_released_elsewhere(user),
+                credentials_removed=credentials_removed(user),
             )
             response = Response(
                 self.get_auth_response_serializer_class()(auth_dto).data,
@@ -1596,6 +1593,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         auth_dto = AuthResponse(
             status=auth_status, user=user, tokens=tokens_dto,
             contact_released_from_another_account=was_released_elsewhere(user),
+            credentials_removed=credentials_removed(user),
         )
         response = Response(
             self.get_auth_response_serializer_class()(auth_dto).data,
@@ -1859,8 +1857,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
             response = redirect(
                 _with_oauth_outcome(
-                    redirect_after, auth_status, provider,
-                    released=was_released_elsewhere(user),
+                    redirect_after, auth_status, provider, user
                 )
             )
             set_jwt_cookies(response, access_token, refresh_token)
@@ -1871,6 +1868,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         auth_dto = AuthResponse(
             status=auth_status, user=user, tokens=tokens_dto,
             contact_released_from_another_account=was_released_elsewhere(user),
+            credentials_removed=credentials_removed(user),
         )
         response = Response(
             self.get_auth_response_serializer_class()(auth_dto).data,

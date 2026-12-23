@@ -46,6 +46,7 @@ _OPTIONAL_USER_ATTRS = {
     # Set by accounts.mark_released on the instance that has just proved a
     # contact, read into that request's AuthResponse. Absent means no release;
     # nothing is decided on it.
+    "removed_credentials": "transient request-scoped list, not a field (accounts.credentials_removed)",
     "contact_released_from_another_account": "transient request-scoped flag, not a field",
 }
 
