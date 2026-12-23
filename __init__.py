@@ -21,6 +21,7 @@ _LAZY_EXPORTS = {
     "deactivate_user": (".activation", "deactivate_user"),
     "reactivate_user": (".activation", "reactivate_user"),
     "is_deactivated": (".activation", "is_deactivated"),
+    "settle_deactivated": (".activation", "settle_deactivated"),
     "account_state": (".activation", "account_state"),
     # Staff roles (admin-suite AS-2) — single-writer assignment services.
     "assign_staff_role": (".staff_roles", "assign_staff_role"),

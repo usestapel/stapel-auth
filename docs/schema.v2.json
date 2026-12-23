@@ -7901,7 +7901,10 @@
                 }
               }
             },
-            "description": ""
+            "description": "",
+            "x-stapel-errors": [
+              "error.401.account_disabled"
+            ]
           },
           "404": {
             "content": {
@@ -10216,6 +10219,7 @@
             },
             "description": "",
             "x-stapel-errors": [
+              "error.401.account_disabled",
               "error.401.refresh_invalid",
               "error.401.refresh_not_provided",
               "error.401.refresh_revoked"
@@ -10283,6 +10287,7 @@
             },
             "description": "",
             "x-stapel-errors": [
+              "error.401.account_disabled",
               "error.401.refresh_invalid",
               "error.401.refresh_not_provided",
               "error.401.refresh_revoked"
@@ -12050,6 +12055,7 @@
             },
             "description": "",
             "x-stapel-errors": [
+              "error.401.account_disabled",
               "error.401.token_invalid",
               "error.401.token_revoked",
               "error.401.user_not_found"

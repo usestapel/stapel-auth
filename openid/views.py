@@ -226,6 +226,19 @@ class TokenIntrospectView(APIView):
     permission_classes = []
     authentication_classes = []
 
+    @staticmethod
+    def _account_active(user_id) -> bool:
+        """Whether the token's account exists and is active now. The token's
+        own claims describe it as it was when the token was minted."""
+        from django.contrib.auth import get_user_model
+        from django.core.exceptions import ValidationError
+
+        try:
+            user = get_user_model().objects.filter(pk=user_id).first()
+        except (TypeError, ValueError, ValidationError):
+            return False
+        return user is not None and user.is_active
+
     @extend_schema(
         summary="RFC 7662 token introspection (service-to-service)",
         description=(
@@ -254,7 +267,7 @@ class TokenIntrospectView(APIView):
         from stapel_core.django.jwt.provider import jwt_provider
 
         payload = jwt_provider.validate_token(token)
-        if not payload:
+        if not payload or not self._account_active(payload.get("user_id")):
             return StapelResponse({"active": False})  # noqa: R006
 
         # RFC 7662's `exp`, `iat` and `token_type` are JWT CLAIMS, and

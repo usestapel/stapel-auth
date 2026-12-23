@@ -164,6 +164,24 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         return response
 
     @staticmethod
+    def _discard_pair(request, data: dict) -> None:
+        """Blacklist the pair ``confirm`` minted and nobody received. When the
+        account was deactivated since, the refusal is audited."""
+        from django.contrib.auth import get_user_model
+
+        from stapel_auth.sessions.services import TokenService
+
+        for token in (data.get("access_token"), data.get("refresh_token")):
+            if token:
+                TokenService.blacklist_token(token)
+        user = get_user_model().objects.filter(pk=data.get("fulfilled_user_id")).first()
+        if user is not None and not user.is_active:
+            AuditService.log(
+                "login_denied", user=user, request=request,
+                reason="account_disabled", path="qr_login_request",
+            )
+
+    @staticmethod
     def _nonce_cookie_name(key: str) -> str:
         return f"stapel_qr_{key}"
 
@@ -223,6 +241,7 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 released = self._create_polled_session(request, key, data)
                 QRAuthService.delete(key)
                 if not released:
+                    self._discard_pair(request, data)
                     return StapelResponse(
                         self.get_status_response_serializer_class()(
                             QRStatusResponse(status=QRStatus.EXPIRED)

@@ -33,6 +33,7 @@ from stapel_auth.sessions.dto import (
 from stapel_auth.sessions.guard import (
     SessionIssuanceDenied,
     SessionPath,
+    account_disabled_error,
     session_precondition_error,
     stale_credential_error,
 )
@@ -258,6 +259,26 @@ class CustomTokenRefreshView(SerializerSeamsMixin, viewsets.GenericViewSet):
         """GET endpoint to refresh access token"""
         return self._refresh_token(request)
 
+    @staticmethod
+    def _refuse_inactive_account(request, payload, refresh_token):
+        """The 401 for a verified refresh token of an inactive account, or
+        ``None``. Every session of the account is revoked in the same step, so
+        the token stays refused after a reactivation too."""
+        from .services import AuditService, SessionService, TokenService
+
+        user = User.objects.filter(pk=payload.get("user_id")).first()
+        denied = account_disabled_error(user) if user is not None else None
+        if denied is None:
+            return None
+        SessionService.revoke_deactivated(user.pk)
+        # A token without a session row has only the blacklist.
+        TokenService.blacklist_token(refresh_token)
+        AuditService.log(
+            "login_denied", user=user, request=request,
+            reason=denied.error_key, path="token_refresh",
+        )
+        return StapelErrorResponse(denied.http_status, denied.error_key, denied.error_params)
+
     def _refresh_token(self, request):
         """Internal method to handle token refresh with rotation."""
         from stapel_core.django.jwt.provider import jwt_provider
@@ -292,6 +313,12 @@ class CustomTokenRefreshView(SerializerSeamsMixin, viewsets.GenericViewSet):
         # is a valid refresh credential.
         if _payload.get("token_type") != "refresh":
             return StapelErrorResponse(401, ERR_401_REFRESH_INVALID)
+
+        # The account before the session: an inactive account is refused with
+        # the answer every sign-in door gives, whatever state its session is in.
+        disabled = self._refuse_inactive_account(request, _payload, refresh_token)
+        if disabled is not None:
+            return disabled
 
         if jwt_provider.is_blacklisted(refresh_token):
             return StapelErrorResponse(401, ERR_401_REFRESH_REVOKED)
@@ -336,6 +363,10 @@ class CustomTokenRefreshView(SerializerSeamsMixin, viewsets.GenericViewSet):
         def load_user_data(user_id: str):
             try:
                 user = User.objects.get(pk=user_id)
+                # Read again next to the mint: the flag may have changed since
+                # the check at the top.
+                if account_disabled_error(user) is not None:
+                    return None
                 # AS-2: fresh staff_roles claim on every refresh — this is
                 # what bounds role-revocation latency by the access-token
                 # lifetime (admin-suite A3).
