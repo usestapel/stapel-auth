@@ -1020,27 +1020,32 @@ class AuthenticatorChangeService:
 
     @staticmethod
     def notify_not_applied(request_obj, reason, *, new_value=None) -> None:
-        """``auth_change_rejected`` to the contact the change would have replaced.
+        """``auth_change_rejected`` to the contact the change would have
+        replaced, or to the other one if the account has lost it since.
 
         *reason*: ``unproven``, ``overdue`` or ``not_available``.
         """
         from stapel_core.notifications import request_notification
 
+        from stapel_auth.accounts import contact_held_now
         from stapel_auth.utils import mask_value
 
         kind = request_obj.change_type
+        destination = contact_held_now(
+            request_obj.user_id, kind, 'email' if kind == 'phone' else 'phone'
+        )
+        if not destination:
+            return
         try:
             request_notification(
                 notification_type='auth_change_rejected',
-                user_id=str(request_obj.user_id),
                 variables={
                     'change_type': kind,
                     'masked_new_value': mask_value(new_value or request_obj.new_value, kind),
                     'reason': reason,
                 },
                 source_service='auth',
-                email=request_obj.old_value if kind == 'email' else None,
-                phone=request_obj.old_value if kind == 'phone' else None,
+                **destination,
             )
         except Exception:
             logger.exception(

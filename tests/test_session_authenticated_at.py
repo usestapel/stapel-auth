@@ -357,6 +357,23 @@ def _session_creation_sites():
     return sites
 
 
+def test_every_session_creator_takes_the_users_lock():
+    """The two service methods are called by the others, which hold it."""
+    unlocked = []
+    for site in SESSION_CREATORS:
+        path, name = site.split("::")
+        if path == "sessions/services.py":
+            continue
+        [fn] = [
+            node for node in ast.walk(ast.parse((_REPO_ROOT / path).read_text()))
+            if isinstance(node, ast.FunctionDef) and node.name == name
+        ]
+        calls = [ast.unparse(node.func) for node in ast.walk(fn) if isinstance(node, ast.Call)]
+        if "lock_user" not in calls:
+            unlocked.append(site)
+    assert unlocked == []
+
+
 def test_every_session_creator_is_on_the_roster():
     sites = _session_creation_sites()
     found = {key for key, *_ in sites}

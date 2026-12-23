@@ -4,6 +4,8 @@ Serializers for OTP authentication flows and authenticator change flows.
 
 import re
 
+from collections.abc import Mapping
+
 from rest_framework import serializers
 from stapel_core.django.api.errors import StapelValidationError
 from stapel_core.django.api.serializers import StapelDataclassSerializer
@@ -46,6 +48,18 @@ class ForCurrentAccountMixin(serializers.Serializer):
     for_current_account = serializers.BooleanField(
         required=False, help_text=FOR_CURRENT_ACCOUNT_HELP
     )
+
+    @staticmethod
+    def for_current_account_in(data):
+        """What the field of an unvalidated body says, read the way validation
+        reads it; ``None`` when it is absent or not a boolean (the validation
+        that follows answers 400)."""
+        if not isinstance(data, Mapping) or "for_current_account" not in data:
+            return None
+        try:
+            return serializers.BooleanField().run_validation(data["for_current_account"])
+        except serializers.ValidationError:
+            return None
 
 
 class EmailAuthRequestSerializer(CaptchaMixin, ForCurrentAccountMixin):

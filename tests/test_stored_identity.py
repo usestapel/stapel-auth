@@ -1,0 +1,186 @@
+"""The account store decides an account's own contacts and whether it is a
+guest: a token issued earlier does not write its claims over them. And every
+notice about a contact is a request of its own, to a destination the account
+holds."""
+import json
+from datetime import timedelta
+from unittest.mock import patch
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import override_settings
+from django.urls import reverse
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from stapel_auth import tasks
+from stapel_auth.models import AuthenticatorChangeRequest
+from stapel_auth.tests.test_account_handover import (
+    AUTH, CONTACT, EMAIL, OTHER, PHONE, _otp, _register,
+)
+
+User = get_user_model()
+pytestmark = pytest.mark.django_db
+
+KINDS = pytest.mark.parametrize("kind", ["email", "phone"])
+ACCESS = "stapel_jwt"
+
+
+@pytest.fixture(autouse=True)
+def _config():
+    cache.clear()
+    with override_settings(URL_PREFIX="", STAPEL_AUTH={**AUTH, "AUTH_ANONYMOUS_REGISTRATION": True}):
+        yield
+    cache.clear()
+
+
+def _with_the_token_of(client):
+    """Another client holding the access token *client* has now."""
+    earlier = APIClient()
+    earlier.credentials(HTTP_AUTHORIZATION=f"Bearer {client.cookies[ACCESS].value}")
+    return earlier
+
+
+def _guest():
+    client = APIClient()
+    resp = client.post(reverse("anonymous"), {})
+    assert resp.status_code == 201, resp.content
+    return client, User.objects.get(pk=resp.data["user"]["id"])
+
+
+# ── contacts ─────────────────────────────────────────────────────────────────
+
+
+@KINDS
+def test_an_earlier_token_does_not_bring_an_earlier_contact_back(kind):
+    client, user = _register(**{kind: CONTACT[kind]})
+    earlier = _with_the_token_of(client)
+    assert _otp(kind, OTHER[kind], client=client).data["status"] == "MODIFIED"
+
+    resp = earlier.get(reverse("me"))
+    assert resp.status_code == 200 and resp.json()[kind] == OTHER[kind]
+    user.refresh_from_db()
+    assert getattr(user, kind) == OTHER[kind] and getattr(user, f"is_{kind}_verified")
+
+
+@KINDS
+def test_an_earlier_token_does_not_bring_a_removed_contact_back(kind):
+    client, user = _register(username="earlier", **{kind: CONTACT[kind]})
+    User.objects.filter(pk=user.pk).update(**{kind: None})
+    assert client.get(reverse("me")).json()[kind] is None
+    user.refresh_from_db()
+    assert getattr(user, kind) is None
+
+
+@KINDS
+def test_a_contact_saved_without_its_flag_is_not_written(kind):
+    flag = f"is_{kind}_verified"
+    user = User.objects.create(username="held", **{kind: CONTACT[kind], flag: True})
+    setattr(user, kind, OTHER[kind])
+    user.save(update_fields=[kind])
+    assert getattr(user, kind) == CONTACT[kind]
+    user.refresh_from_db()
+    assert getattr(user, kind) == CONTACT[kind] and getattr(user, flag)
+
+
+@KINDS
+def test_a_full_save_and_a_save_with_the_flag_write_the_contact(kind):
+    """The admin, createsuperuser and this package save the whole row."""
+    flag = f"is_{kind}_verified"
+    user = User.objects.create(username="held", **{kind: CONTACT[kind], flag: True})
+    for value, how in ((OTHER[kind], {}), (CONTACT[kind], {"update_fields": [kind, flag]})):
+        setattr(user, kind, value)
+        setattr(user, flag, False)
+        user.save(**how)
+        stored = User.objects.get(pk=user.pk)
+        assert getattr(stored, kind) == value and not getattr(stored, flag)
+
+
+def test_a_service_that_mirrors_accounts_goes_on_syncing(settings):
+    from stapel_core.django.jwt.utils import get_or_create_user_from_jwt
+
+    settings.JWT_CREATE_USERS_FROM_TOKEN = True
+    row = User.objects.create(username="mirrored", email=EMAIL, phone=PHONE, auth_type="email")
+    claims = {"user_id": str(row.pk), "username": row.username, "is_anonymous": False, "auth_type": "phone", **OTHER}
+    assert get_or_create_user_from_jwt(claims).pk == row.pk
+    row.refresh_from_db()
+    assert (row.email, row.phone, row.auth_type) == (OTHER["email"], OTHER["phone"], "phone")
+
+
+# ── guests ───────────────────────────────────────────────────────────────────
+
+
+@KINDS
+def test_a_registered_account_is_not_turned_back_into_a_guest(kind):
+    client, user = _guest()
+    earlier = _with_the_token_of(client)
+    assert _otp(kind, CONTACT[kind], client=client).data["status"] == "REGISTERED"
+
+    resp = earlier.get(reverse("me"))
+    assert resp.status_code == 200 and resp.json()["is_anonymous"] is False
+    user.refresh_from_db()
+    assert not user.is_anonymous and user.auth_type == kind
+
+    other = {"email": "phone", "phone": "email"}[kind]
+    holder = User.objects.create(
+        username="elsewhere", **{other: CONTACT[other], f"is_{other}_verified": True}
+    )
+    APIClient().post(reverse(f"{other}_request"), {other: CONTACT[other]})
+    resp = earlier.post(reverse(f"{other}_verify"), {other: CONTACT[other], "code": "0000"})
+    assert resp.status_code == 409, resp.content
+    assert User.objects.filter(pk__in=[user.pk, holder.pk]).count() == 2
+
+
+def test_a_guest_still_becomes_a_registered_account():
+    _, user = _guest()
+    user.is_anonymous, user.auth_type = False, "email"
+    user.save(update_fields=["is_anonymous", "auth_type"])
+    user.refresh_from_db()
+    assert not user.is_anonymous and user.auth_type == "email"
+
+
+# ── notices ──────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def published():
+    events = []
+    with patch("stapel_core.notifications.publish.publish", lambda topic, event, **kw: events.append(event)):
+        yield events
+
+
+def _change(user, kind, age, **extra):
+    row = AuthenticatorChangeRequest.objects.create(
+        user=user, change_type=kind, old_value=getattr(user, kind), new_value=OTHER[kind],
+        new_value_proved_at=timezone.now(), scheduled_at=timezone.now() + timedelta(days=14) - age, **extra,
+    )
+    AuthenticatorChangeRequest.objects.filter(pk=row.pk).update(created_at=timezone.now() - age)
+    return row
+
+
+def _own_events(published, *types):
+    assert sorted(e.payload["notification_type"] for e in published) == sorted(types)
+    assert len({e.event_id for e in published}) == len(types)
+
+
+def _holder():
+    return User.objects.create(username="holder", **CONTACT, is_email_verified=True, is_phone_verified=True)
+
+
+def test_the_notices_of_one_late_run_are_events_of_their_own(published):
+    _change(_holder(), "email", timedelta(days=13, hours=1))
+    tasks.send_change_notifications()
+    _own_events(published, "auth_change_requested", "auth_change_reminder", "auth_change_urgent")
+
+
+def test_a_rejected_and_an_applied_change_of_one_account_are_events_of_their_own(published):
+    user = _holder()
+    sent = {f"notification_day_{n}_sent": True for n in (1, 7, 13)}
+    _change(user, "phone", timedelta(days=15), **sent)
+    late = _change(user, "email", timedelta(days=30), **sent)
+    tasks.execute_pending_changes()
+    late.refresh_from_db()
+    assert late.status != "pending"
+    _own_events(published, "auth_change_rejected", "auth_change_completed", "auth_change_completed")
+    assert json.dumps([e.payload for e in published]).count(OTHER["email"]) == 0

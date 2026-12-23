@@ -185,41 +185,54 @@ def authenticate_released(login: str, password: str):
     return user if matches and user is not None else None
 
 
-def _released_key(user_pk, kind: str) -> str:
-    return f"stapel_auth:released_contact:{user_pk}:{kind}"
+def keep_stored_identity(sender, instance, raw=False, using=None, update_fields=None, **kwargs) -> None:
+    """``pre_save`` of the user: the stored account decides its own contacts
+    and whether it is a guest.
 
+    stapel-core writes the ``email``, ``phone``, ``is_anonymous`` and
+    ``auth_type`` claims of a token to the row on every request, with
+    ``update_fields``, and a token issued before a change still carries what
+    was true then. So, for a save with ``update_fields``:
 
-def _remember_released(user, kind: str, value: str) -> None:
-    """Keep :func:`keep_released_contact_off` informed for as long as an access
-    token minted before the release can be presented (one handed out by a QR
-    approval starts later)."""
-    from django.core.cache import cache
-    from stapel_core.django.jwt.provider import jwt_provider
+    - a contact named without its verified flag keeps the stored value: only
+      whoever writes both says something about the contact;
+    - a registered account does not become a guest, and ``auth_type`` named
+      without ``is_anonymous`` keeps the stored value.
 
-    from stapel_auth.qr.services import QRAuthService
-
-    ttl = int(jwt_provider.config.access_token_lifetime.total_seconds()) + QRAuthService.TTL
-    cache.set(_released_key(user.pk, kind), released_login_digest(value), ttl)
-
-
-def keep_released_contact_off(sender, instance, raw=False, update_fields=None, **kwargs) -> None:
-    """``pre_save`` of the user: a released contact comes back only proved.
-
-    stapel-core writes the ``email`` and ``phone`` claims of a token back to
-    the row, with ``update_fields``; a token minted before the release still
-    names the contact, and the sessions of the account go on. A proof writes
-    the verified flag along with the contact, a token does not."""
-    from django.core.cache import cache
-
+    A save of the whole row is not touched. A service that mirrors accounts
+    (``JWT_CREATE_USERS_FROM_TOKEN``) does not own them: there the claims are
+    the news, and this does nothing."""
     if raw or update_fields is None or instance._state.adding:
         return
-    for kind, flag in VERIFIED_FLAGS.items():
-        value = getattr(instance, kind, None)
-        if kind not in update_fields or flag in update_fields or not value:
-            continue
-        if cache.get(_released_key(instance.pk, kind)) == released_login_digest(value):
-            stored = sender._base_manager.filter(pk=instance.pk).values_list(kind, flat=True).first()
-            setattr(instance, kind, stored)
+    named = set(update_fields)
+    keep = {kind for kind, flag in VERIFIED_FLAGS.items() if kind in named and flag not in named}
+    guest_fields = named & {"is_anonymous", "auth_type"}
+    if not keep and not guest_fields:
+        return
+    from stapel_core.gdpr.identity import mirrors_identities
+
+    if mirrors_identities():
+        return
+    from django.db import connections
+
+    db = connections[using]
+    rows = sender._base_manager.using(using).filter(pk=instance.pk).order_by()
+    if db.in_atomic_block:
+        # The lock the UPDATE is about to take: a change that commits between
+        # this read and that write is not undone by it.
+        rows = rows.select_for_update(no_key=db.features.has_select_for_no_key_update)
+    stored = rows.values("is_anonymous", "auth_type", *VERIFIED_FLAGS).first()
+    if stored is None:
+        return
+    if guest_fields and (
+        "is_anonymous" not in named or (instance.is_anonymous and not stored["is_anonymous"])
+    ):
+        keep |= guest_fields
+    kept = sorted(name for name in keep if getattr(instance, name) != stored[name])
+    for name in kept:
+        setattr(instance, name, stored[name])
+    if kept:
+        logger.info("Kept the stored %s of user %s", ", ".join(kept), instance.pk)
 
 
 def forget_released_logins(sender, instance, raw=False, update_fields=None, **kwargs) -> None:
@@ -519,7 +532,6 @@ def release_contact(kind: str, value: str, *, keep=None) -> int:
         if named:
             user.username = f"user_{uuid.uuid4().hex[:12]}"
         with transaction.atomic(using=using):
-            _remember_released(user, kind, held)
             setattr(user, _RELEASING, True)
             try:
                 user.save()
@@ -550,20 +562,35 @@ def is_username_of(user, contact: str | None) -> bool:
     return bool(contact) and same_mailbox(user.username, contact)
 
 
+def contact_held_now(user_pk, *kinds) -> dict:
+    """``{kind: value}`` of the first of *kinds* the stored account has, or
+    ``{}``: where a notice about its contacts may go.
+
+    Such a notice is sent to this address and without ``user_id``. With an id,
+    stapel-notifications fills every channel the caller left out from its own
+    copy of the contacts, which may still name one the account has lost."""
+    from django.contrib.auth import get_user_model
+    from django.db import router
+
+    User = get_user_model()
+    rows = User._base_manager.using(router.db_for_write(User)).filter(pk=user_pk)
+    row = rows.values(*VERIFIED_FLAGS).first() or {}
+    return next(({kind: row[kind]} for kind in kinds if row.get(kind)), {})
+
+
 def _tell_released(user, kind: str) -> None:
     """``auth_contact_released`` to the contact the account still has."""
     from stapel_core.notifications import request_notification
 
-    other = "email" if kind == "phone" else "phone"
-    if not getattr(user, other):
+    destination = contact_held_now(user.pk, "email" if kind == "phone" else "phone")
+    if not destination:
         return
     try:
         request_notification(
             notification_type="auth_contact_released",
-            user_id=str(user.pk),
             variables={"change_type": kind},
             source_service="auth",
-            **{other: getattr(user, other)},
+            **destination,
         )
     except Exception:
         logger.exception("Failed to send auth_contact_released for user %s", user.pk)

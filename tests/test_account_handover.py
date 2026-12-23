@@ -278,17 +278,45 @@ def test_a_handover_is_announced_and_audited():
     assert len(_events("user.account_claimed")) == 1
 
 
-def test_a_release_is_announced_and_the_account_told(django_capture_on_commit_callbacks):
-    _, user = _register(phone=PHONE, email=EMAIL)
+@pytest.mark.parametrize("kind,other", [("phone", "email"), ("email", "phone")])
+@pytest.mark.parametrize("has_other", [True, False])
+def test_a_release_is_announced_and_the_account_told(
+    django_capture_on_commit_callbacks, kind, other, has_other,
+):
+    held = {kind: CONTACT[kind], **({other: CONTACT[other]} if has_other else {})}
+    _, user = _register(username="earlier", **held)
+    PasskeyCredential.objects.create(user=user, credential_id=b"c", public_key=b"k")
     with patch("stapel_core.notifications.request_notification", return_value=True) as notify, \
          django_capture_on_commit_callbacks(execute=True):
-        _otp("phone", PHONE)
+        _otp(kind, CONTACT[kind])
     [event] = _events("user.contact_released")
     jsonschema.validate(event, _schema("user.contact_released"))
-    assert event == {"user_id": str(user.pk), "kind": "phone"}
-    [notice] = [c.kwargs for c in notify.call_args_list if c.kwargs["notification_type"] == "auth_contact_released"]
-    assert notice["email"] == EMAIL and notice["user_id"] == str(user.pk)
-    assert notice["variables"] == {"change_type": "phone"}
+    assert event == {"user_id": str(user.pk), "kind": kind}
+    notices = [c.kwargs for c in notify.call_args_list if c.kwargs["notification_type"] == "auth_contact_released"]
+    # The whole request: an account id would let the consumer add the
+    # destination that was left out.
+    assert notices == ([{
+        "notification_type": "auth_contact_released", "source_service": "auth",
+        "variables": {"change_type": kind}, other: CONTACT[other],
+    }] if has_other else [])
+
+
+@pytest.mark.parametrize("kind,other", [("phone", "email"), ("email", "phone")])
+@pytest.mark.parametrize("has_other", [True, False])
+def test_a_rejected_change_is_not_told_to_a_contact_the_account_lost(kind, other, has_other):
+    from stapel_auth.otp.services import AuthenticatorChangeService
+
+    user = User.objects.create(username="earlier", **({other: CONTACT[other]} if has_other else {}))
+    row = AuthenticatorChangeRequest.objects.create(
+        user=user, change_type=kind, old_value=CONTACT[kind], new_value=OTHER[kind],
+        scheduled_at=timezone.now(),
+    )
+    with patch("stapel_core.notifications.request_notification", return_value=True) as notify:
+        AuthenticatorChangeService.notify_not_applied(row, "overdue")
+    sent = [c.kwargs for c in notify.call_args_list]
+    assert [{k: n.get(k) for k in ("user_id", kind, other)} for n in sent] == (
+        [{"user_id": None, kind: None, other: CONTACT[other]}] if has_other else []
+    )
 
 
 @pytest.mark.parametrize("event", ["user.account_claimed", "user.contact_released"])

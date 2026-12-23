@@ -1,7 +1,6 @@
 """OTP authentication views: email/phone OTP, OAuth callbacks, authenticator change."""
 
 import logging
-from collections.abc import Mapping
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -67,6 +66,7 @@ from stapel_auth.otp.serializers import (
     DelayedStatusResponseSerializer,
     EmailAuthRequestSerializer,
     EmailAuthVerifySerializer,
+    ForCurrentAccountMixin,
     InstantChangeRequestNewSerializer,
     InstantChangeRequestOldSerializer,
     InstantChangeVerifyNewSerializer,
@@ -157,21 +157,23 @@ def _current_account_error(request):
     signed_in = bool(user and user.is_authenticated)
     if signed_in and not user.is_anonymous:
         return None
-    asked = request.data.get("for_current_account") if isinstance(request.data, Mapping) else None
-    if not isinstance(asked, (bool, int, str)):
-        asked = None
-    sign_in = asked in serializers.BooleanField.FALSE_VALUES
+    asked = ForCurrentAccountMixin.for_current_account_in(request.data)
+    live = SessionService.is_live_refresh(extract_jwt_from_request(request)[1])
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     key = None
-    if asked in serializers.BooleanField.TRUE_VALUES:
+    if asked is True:
         key = ERR_401_SIGN_IN_REQUIRED
     elif signed_in:
         return None
     elif scheme.lower() == "bearer" and token.strip():
         key = ERR_401_UNAUTHORIZED
-    elif not sign_in and SessionService.is_live_refresh(extract_jwt_from_request(request)[1]):
+    elif live and asked is not False:
         key = ERR_401_UNAUTHORIZED
-    if key or sign_in:
+    if key and live:
+        # Nor may it delete the refresh cookie the caller is told to use,
+        # because the access cookie beside it is dead.
+        request._request._jwt_clear_cookies = False
+    if key or asked is False:
         # stapel-core's middleware may have renewed the access cookie of the
         # lapsed session on the way in; it must not reach the browser, neither
         # with a 401 nor over the cookies of the account being opened.

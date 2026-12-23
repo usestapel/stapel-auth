@@ -263,7 +263,7 @@ class CustomTokenRefreshView(SerializerSeamsMixin, viewsets.GenericViewSet):
         from stapel_core.django.jwt.provider import jwt_provider
         from stapel_core.django.jwt.utils import extract_jwt_from_request, set_jwt_cookies
 
-        from stapel_auth.hint_cookie import set_auth_hint_cookie
+        from stapel_auth.hint_cookie import keep_new_session_cookies, set_auth_hint_cookie
 
         from .services import SessionService
 
@@ -330,6 +330,7 @@ class CustomTokenRefreshView(SerializerSeamsMixin, viewsets.GenericViewSet):
             )
             set_jwt_cookies(response, access_token, refresh_token)
             set_auth_hint_cookie(response)
+            keep_new_session_cookies(request)
             return response
 
         def load_user_data(user_id: str):

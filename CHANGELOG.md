@@ -108,7 +108,8 @@ Changed
     kept in `auth_released_logins` for `RELEASED_LOGIN_RETENTION_DAYS` (180), or
     until the account gets a new contact of that kind or a new username. Whoever
     holds the contact now comes first, and a password reset reaches only them.
-    A token issued before cannot put the contact back.
+    A token issued before does not put the contact back (Fixed, below).
+    Rotating `SECRET_KEY` ends these names: the digest is keyed with it.
 14. **`auth.provision_user` with an address another account has, or a pending
     change reserves, creates the account without the address.** No error; an INFO
     line without the address. And when one account proved an address and others
@@ -145,6 +146,18 @@ Known limits
   a plain transaction.
 
 Fixed
+- A token issued before a change of the account no longer writes its older
+  `email` or `phone` over the stored one, which kept its verified flag. On the
+  service that owns the accounts a save whose `update_fields` names a contact
+  without its verified flag keeps the stored value. **Host code that changes a
+  contact with `save(update_fields=["email"])` has to name `is_email_verified`
+  as well** (`phone`: `is_phone_verified`), or save the whole row. Services that
+  mirror accounts (`JWT_CREATE_USERS_FROM_TOKEN`) go on syncing.
+- A token issued to a guest no longer turns the account it became back into a
+  guest. As a guest, a registered account could be merged into another one and
+  removed.
+- `token/refresh/` keeps the cookies it has just set when the access cookie sent
+  with it is of a session that ended.
 - The cookies of a new sign-in are always of the account that signed in. In a
   browser that still had cookies of an earlier session, the access cookie could
   be of that session, or the new cookies were deleted.
@@ -172,16 +185,18 @@ Added
   `{user_id, kind}` (an account lost an unproven contact), written in the
   transaction of the change, without the contact. **A service that keeps
   something per user which delivers or grants has to subscribe to
-  `user.account_claimed`**: list in MODULE.md, "Anchors and proof".
+  `user.account_claimed`**: MODULE.md, "Anchors and proof".
 - `stapel_auth.W019`: a sign-in door is open and `cleanup_expired_requests` or
   `sweep_expired_sessions` is not in the celery beat schedule.
 - `stapel_auth.W020`: `JWT_REFRESH_COOKIE_PATH` keeps the refresh cookie from the
   contact request and verify routes, so an expired access looks signed out there.
-- Notification type `auth_change_rejected` (`reason`: `unproven`, `overdue`,
-  `not_available`); a stapel-notifications that does not know it logs and drops
-  it. Notification type `auth_contact_released` (`change_type`) to the contact an
-  account still has when it lost the other; same prerequisite. Audit events
-  `contact_released` and `account_claimed`.
+- Notification types `auth_change_rejected` (`reason`: `unproven`, `overdue`,
+  `not_available`) and `auth_contact_released` (`change_type`, to the contact an
+  account still has when it lost the other). stapel-notifications `>=0.36.0` is
+  recommended: an older one logs and drops them, and nothing else changes. Both
+  go to one contact the account holds at that moment and carry no `user_id`, so
+  they arrive by e-mail or SMS only, not as a push or in the inbox.
+- Audit events `contact_released` and `account_claimed`.
 - `stapel_auth.phones.normalize_phone`, the one phone normalisation behind the
   three serializers. Same results.
 
@@ -214,7 +229,7 @@ Upgrading
   `sso_members_unverified_outside_domain`.
 - Ask the people behind `would_lose_phone` and `would_lose_email` to verify the
   contact while signed in.
-- Subscribe to `user.account_claimed` where MODULE.md names a consumer. Until
+- Subscribe to `user.account_claimed` where MODULE.md asks for it. Until
   then, what the earlier party set up there outlives a handover.
 
 If the change had been switched off by hand (the
@@ -261,8 +276,13 @@ Upgrading from 0.37.0. No setting was renamed or removed. In order, then the
    first, or everybody shares one address.
 8. Celery is the `celery` extra ([0.53.0]). Merge `BEAT_SCHEDULE` again:
    `sweep_expired_sessions` is new ([0.54.0]).
-9. Re-registration hashes written by an earlier release no longer match, and
-   ones without a scheme fail `gdpr.E004` at boot ([0.41.0]).
+9. Re-registration hashes written by an earlier release no longer match
+   ([0.41.0]). Releases before 0.41.0 wrote them without a scheme when an account
+   was erased, up to two per person. stapel-gdpr's database check `gdpr.E004`
+   fails on such rows and `migrate` runs it, so a service can fail to start after
+   a completed account closure. Run stapel-gdpr's command
+   `manage.py gdpr_purge_unverified_hashes` before the upgrade, and once more
+   after it, when no process of the earlier release is left.
 
 Upgrading from 0.55.x. The entries below have the detail; in order:
 

@@ -422,3 +422,37 @@ def test_an_address_matches_itself_in_any_case():
     other = User.objects.create_user(username="ae", email="Äpfel@example.com")
     assert accounts.users_by_email("john.doe@example.com").get() == user
     assert accounts.users_by_email("äpfel@example.com").get() == other
+
+
+@pytest.mark.parametrize("kind", ["phone", "email"])
+def test_an_earlier_token_waits_for_a_change_and_does_not_undo_it(kind):
+    """The stored value is read under the row's lock, not before it."""
+    user = _owner()
+    stale = User.objects.get(pk=user.pk)
+    setattr(stale, kind, {"phone": "+13125550177", "email": "older@example.com"}[kind])
+    errors = []
+
+    def write():
+        try:
+            with transaction.atomic():
+                stale.save(update_fields=[kind])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            connection.close()
+
+    with transaction.atomic():
+        User.objects.filter(pk=user.pk).update(**{kind: VALUE[kind]})
+        thread = threading.Thread(target=write)
+        thread.start()
+        deadline = time.monotonic() + WAIT
+        waiting = 0
+        while not waiting and time.monotonic() < deadline:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT count(*) FROM pg_locks WHERE NOT granted")
+                waiting = cursor.fetchone()[0]
+        assert waiting
+    thread.join(WAIT)
+    assert not thread.is_alive() and errors == []
+    user.refresh_from_db()
+    assert getattr(user, kind) == VALUE[kind]

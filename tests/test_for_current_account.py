@@ -24,6 +24,7 @@ KINDS = pytest.mark.parametrize("kind", ["email", "phone"])
 SIGN_IN = "error.401.sign_in_required"
 UNAUTHORIZED = "error.401.unauthorized"
 FLAG = {"for_current_account": True}
+SIGN_IN_SCREEN = {"for_current_account": False}
 
 
 @pytest.fixture(autouse=True)
@@ -109,7 +110,7 @@ def _code_still_works(kind):
 
 
 @KINDS
-@pytest.mark.parametrize("extra", [{}, FLAG], ids=["plain", "flag"])
+@pytest.mark.parametrize("extra", [{}, FLAG, SIGN_IN_SCREEN], ids=["plain", "flag", "sign_in"])
 @pytest.mark.parametrize("by", ["cookie", "bearer"])
 def test_a_signed_in_caller_confirms_for_the_same_account(me, kind, extra, by):
     client = me if by == "cookie" else _bearer(me.cookies[ACCESS].value)
@@ -120,7 +121,7 @@ def test_a_signed_in_caller_confirms_for_the_same_account(me, kind, extra, by):
 
 
 @KINDS
-@pytest.mark.parametrize("extra", [{}, FLAG], ids=["plain", "flag"])
+@pytest.mark.parametrize("extra", [{}, FLAG, SIGN_IN_SCREEN], ids=["plain", "flag", "sign_in"])
 def test_a_contact_proved_elsewhere_is_409_and_the_session_stays(me, kind, extra):
     _elsewhere(kind)
     _send(kind)
@@ -132,6 +133,54 @@ def test_a_contact_proved_elsewhere_is_409_and_the_session_stays(me, kind, extra
         assert resp.status_code == 409 and not _tokens_set(resp)
     assert _rows() == before
     assert me.get(reverse("me")).json()["id"] == str(me.user.pk)
+
+
+@KINDS
+@pytest.mark.parametrize("extra", [{}, FLAG, SIGN_IN_SCREEN], ids=["plain", "flag", "sign_in"])
+def test_a_proved_contact_is_changed_by_the_change_flow_whatever_the_flag(me, kind, extra):
+    held = {"email": "held@example.com", "phone": "+13125550188"}[kind]
+    User.objects.filter(pk=me.user.pk).update(**{kind: held, f"is_{kind}_verified": True})
+    _send(kind)
+    resp = _verify(me, kind, **extra)
+    assert resp.status_code == 403 and not _tokens_set(resp)
+    me.user.refresh_from_db()
+    assert getattr(me.user, kind) == held
+
+
+# ── a guest ──────────────────────────────────────────────────────────────────
+
+
+def _guest():
+    client = APIClient()
+    resp = client.post(reverse("anonymous"), {})
+    assert resp.status_code == 201, resp.content
+    client.user = User.objects.get(pk=resp.data["user"]["id"])
+    return client
+
+
+@KINDS
+@pytest.mark.parametrize("lapsed", [False, True])
+def test_a_guest_client_sends_no_field_and_keeps_its_account(kind, lapsed):
+    guest = _guest()
+    _send(kind)
+    if lapsed:
+        resp = _verify(_lapsed(guest), kind)
+        assert resp.status_code == 401 and resp.json()["localizable_error"] == UNAUTHORIZED
+        assert guest.post(reverse("token_refresh")).status_code == 200
+    resp = _verify(guest, kind)
+    assert (resp.data["status"], resp.data["user"]["id"]) == ("REGISTERED", str(guest.user.pk))
+    guest.user.refresh_from_db()
+    assert not guest.user.is_anonymous and getattr(guest.user, kind) == VALUE[kind]
+
+
+@KINDS
+def test_false_from_a_lapsed_guest_opens_another_account(kind):
+    guest = _guest()
+    _send(kind)
+    resp = _verify(_lapsed(guest), kind, **SIGN_IN_SCREEN)
+    assert resp.data["status"] == "REGISTERED" and resp.data["user"]["id"] != str(guest.user.pk)
+    guest.user.refresh_from_db()
+    assert guest.user.is_anonymous and getattr(guest.user, kind) is None
 
 
 # ── the flag ─────────────────────────────────────────────────────────────────
@@ -152,6 +201,46 @@ def test_with_the_flag_anybody_else_is_asked_to_sign_in(me, kind, held, caller):
         _elsewhere(kind)
     _refused(client, kind, SIGN_IN, **FLAG)
     _code_still_works(kind)
+
+
+@KINDS
+@pytest.mark.parametrize("value,fmt", [
+    *((value, fmt) for value in [True, "true", "True", "TRUE", "tRuE", "yes", "On", "t", "1", 1]
+      for fmt in ("json", "multipart")),
+    (1.0, "json"),
+])
+def test_every_spelling_of_true_is_the_flag(kind, value, fmt):
+    _elsewhere(kind)
+    _send(kind)
+    before = _rows()
+    for route in ("request", "verify"):
+        body = {kind: VALUE[kind], "code": CODE, "for_current_account": value}
+        resp = APIClient().post(reverse(f"{kind}_{route}"), body, format=fmt)
+        assert resp.status_code == 401 and resp.json()["localizable_error"] == SIGN_IN
+        assert not _tokens_set(resp)
+    assert _rows() == before
+
+
+@KINDS
+@pytest.mark.parametrize("value,fmt", [
+    *((value, fmt) for value in [False, "False", "fAlSe", "no", "OFF", "0", 0]
+      for fmt in ("json", "multipart")),
+    (0.0, "json"),
+])
+def test_every_spelling_of_false_is_a_sign_in(me, kind, value, fmt):
+    client = _lapsed(me)
+    _send(kind)
+    body = {kind: VALUE[kind], "code": CODE, "for_current_account": value}
+    assert client.post(reverse(f"{kind}_verify"), body, format=fmt).data["status"] == "REGISTERED"
+
+
+@KINDS
+@pytest.mark.parametrize("value,fmt", [("", "multipart"), ("maybe", "multipart"), ("maybe", "json"), (None, "json")])
+def test_a_flag_that_says_nothing_does_not_switch_the_default_off(me, kind, value, fmt):
+    _send(kind)
+    body = {kind: VALUE[kind], "code": CODE, "for_current_account": value}
+    resp = _lapsed(me).post(reverse(f"{kind}_verify"), body, format=fmt)
+    assert resp.status_code == 401 and resp.json()["localizable_error"] == UNAUTHORIZED
 
 
 @KINDS
@@ -214,6 +303,31 @@ def test_a_lapsed_session_refreshes_and_goes_on_as_itself(me, kind, held, access
     else:
         assert (resp.data["status"], resp.data["user"]["id"]) == ("MODIFIED", str(me.user.pk))
     assert client.get(reverse("me")).json()["id"] == str(me.user.pk)
+
+
+@KINDS
+@pytest.mark.parametrize("extra,key", [({}, UNAUTHORIZED), (FLAG, SIGN_IN)], ids=["plain", "flag"])
+@pytest.mark.parametrize("live", [True, False])
+def test_a_401_deletes_no_live_refresh_cookie(me, kind, extra, key, live):
+    """The access cookie is of a session that ended, the refresh cookie of
+    another one."""
+    ended = APIClient()
+    ended.post(reverse("password_login"), {"login": "me", "password": PASSWORD})
+    me.cookies[ACCESS] = ended.cookies[ACCESS].value
+    assert ended.post(reverse("logout")).status_code == 200
+    if not live:
+        SessionService.revoke_all(me.user)
+    _send(kind)
+    resp = _verify(me, kind, **extra)
+    if live or extra:
+        assert resp.status_code == 401 and resp.json()["localizable_error"] == key
+    deleted = REFRESH in resp.cookies and not resp.cookies[REFRESH].value
+    if live:
+        assert not deleted
+        assert me.post(reverse("token_refresh")).status_code == 200
+        assert _verify(me, kind, **extra).data["user"]["id"] == str(me.user.pk)
+    elif extra:
+        assert deleted
 
 
 @KINDS
@@ -317,6 +431,35 @@ def test_both_cookies_are_of_the_account_that_signed_in(me, other, before, sign_
     assert resp.status_code == 200, resp.content
     assert {_owner_of(resp.cookies[name].value) for name in (ACCESS, REFRESH)} == {str(other.pk)}
     assert me.get(reverse("me")).json()["id"] == str(other.pk)
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_guest_promoted_by_a_password_gets_a_session_under_the_users_lock(ended):
+    from unittest.mock import patch
+
+    from stapel_auth.password.services import PasswordService
+
+    guest = APIClient()
+    user_id = guest.post(reverse("anonymous"), {}).data["user"]["id"]
+    User.objects.filter(pk=user_id).update(email=EMAIL, is_email_verified=True)
+    change = PasswordService.change_via_otp
+
+    def change_then_end(*args, **kwargs):
+        user = change(*args, **kwargs)
+        if ended:
+            User.objects.filter(pk=user.pk).update(password="!")
+        return user
+
+    body = {"method": "email", "code": CODE, "new_password": PASSWORD}
+    assert guest.post(reverse("password_change_otp_request"), {"method": "email"}).status_code == 200
+    with patch.object(PasswordService, "change_via_otp", side_effect=change_then_end):
+        resp = guest.post(reverse("password_change_otp_verify"), body)
+    live = UserSession.objects.filter(user_id=user_id, is_revoked=False).count()
+    if ended:
+        assert resp.status_code == 401 and not _tokens_set(resp) and live == 0
+    else:
+        assert resp.data["status"] == "REGISTERED" and live == 1
+        assert resp.wsgi_request._jwt_skip_cookie_update
 
 
 # ── what a client and an operator are told ───────────────────────────────────

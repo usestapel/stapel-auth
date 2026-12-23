@@ -403,24 +403,40 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         # and flips the local session to registered.
         from stapel_core.django.jwt.utils import set_jwt_cookies
 
-        from stapel_auth.hint_cookie import set_auth_hint_cookie
+        from django.db import router, transaction
+
+        from stapel_auth.hint_cookie import keep_new_session_cookies, set_auth_hint_cookie
+        from stapel_auth.sessions.guard import stale_credential_error
         from stapel_auth.sessions.services import stamp_last_login
         from stapel_auth.staff_roles import create_tokens_for_user
 
-        from stapel_auth.sessions.services import INTERACTIVE_NOW, SessionService, new_session_id
-
-        access_token, refresh_token = create_tokens_for_user(
-            user, session_id=new_session_id()
+        from stapel_auth.sessions.services import (
+            INTERACTIVE_NOW,
+            SessionService,
+            lock_user,
+            new_session_id,
         )
+
         # Mints around the choke point (see the bypass roster in
         # tests/test_session_issuance_gate.py), so it stamps for itself: the
         # promoted account is authenticating as a registered user right here.
         # The pair gets its session row like any login, so it is listed, can
         # be refreshed, and a per-device revoke reaches its access token.
         # The OTP code verified in this request is the credential.
-        SessionService.create_for_pair(
-            user, access_token, refresh_token, request=request, authenticated_at=INTERACTIVE_NOW
-        )
+        # Under the user's lock, against the stored password, like any other.
+        with transaction.atomic(using=router.db_for_write(type(user))):
+            denied = stale_credential_error(user, lock_user(user.pk))
+            if denied is None:
+                access_token, refresh_token = create_tokens_for_user(
+                    user, session_id=new_session_id()
+                )
+                SessionService.create_for_pair(
+                    user, access_token, refresh_token, request=request,
+                    authenticated_at=INTERACTIVE_NOW,
+                )
+        if denied is not None:
+            raise denied
+        keep_new_session_cookies(request)
         stamp_last_login(user)
         dto = AuthResponse(
             status=AuthStatus.REGISTERED,
