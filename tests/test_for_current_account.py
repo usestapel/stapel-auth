@@ -1,0 +1,319 @@
+"""Whose account a contact is confirmed for, on the four routes that prove one
+(``{email,phone}/{request,verify}/``): ``for_current_account``, a bearer that
+does not authenticate, and a refresh cookie whose access has expired."""
+from datetime import timedelta
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import override_settings
+from django.urls import reverse
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from stapel_auth.models import UserSession
+from stapel_auth.sessions.services import SessionService
+from stapel_auth.tests.test_account_handover import AUTH, CODE, EMAIL, PASSWORD, PHONE
+
+User = get_user_model()
+pytestmark = pytest.mark.django_db
+
+ACCESS, REFRESH = "stapel_jwt", "stapel_refresh_jwt"
+VALUE = {"email": EMAIL, "phone": PHONE}
+KINDS = pytest.mark.parametrize("kind", ["email", "phone"])
+SIGN_IN = "error.401.sign_in_required"
+UNAUTHORIZED = "error.401.unauthorized"
+FLAG = {"for_current_account": True}
+
+
+@pytest.fixture(autouse=True)
+def _config():
+    cache.clear()
+    with override_settings(STAPEL_AUTH={**AUTH, "AUTH_ANONYMOUS_REGISTRATION": True}):
+        yield
+    cache.clear()
+
+
+@pytest.fixture
+def me():
+    client = APIClient()
+    resp = client.post(reverse("password_register"), {"username": "me", "password": PASSWORD})
+    assert resp.status_code == 200, resp.content
+    client.user = User.objects.get(pk=resp.data["user"]["id"])
+    return client
+
+
+def _send(kind):
+    """A code for the contact is waiting."""
+    assert APIClient().post(reverse(f"{kind}_request"), {kind: VALUE[kind]}).status_code == 200
+
+
+def _verify(client, kind, **extra):
+    return client.post(
+        reverse(f"{kind}_verify"), {kind: VALUE[kind], "code": CODE, **extra}, format="json"
+    )
+
+
+def _elsewhere(kind):
+    return User.objects.create(
+        username="elsewhere", **{kind: VALUE[kind], f"is_{kind}_verified": True}
+    )
+
+
+def _rows():
+    fields = ("pk", "email", "phone", "is_email_verified", "is_phone_verified", "is_anonymous")
+    return sorted(User.objects.values_list(*fields), key=str), UserSession.objects.count()
+
+
+def _bearer(token):
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+    return client
+
+
+def _lapsed(client):
+    """The same browser once its access cookie has expired."""
+    del client.cookies[ACCESS]
+    assert client.cookies[REFRESH].value
+    return client
+
+
+def _owner_of(token):
+    from stapel_core.django.jwt.provider import jwt_provider
+
+    return str(jwt_provider.handler.decode_token(token, verify=False)["user_id"])
+
+
+def _tokens_set(resp):
+    """Token cookies the answer sets. stapel-core's middleware deletes dead
+    ones on any route, and its Django session is of the caller itself."""
+    return [n for n in (ACCESS, REFRESH, "stapel_auth_hint") if n in resp.cookies and resp.cookies[n].value]
+
+
+def _refused(client, kind, key, **extra):
+    """Both routes answer 401 *key* and do nothing; the code stays valid."""
+    _send(kind)
+    before = _rows()
+    for route, body in (("request", {}), ("verify", {"code": CODE})):
+        resp = client.post(reverse(f"{kind}_{route}"), {kind: VALUE[kind], **body, **extra}, format="json")
+        assert resp.status_code == 401 and resp.json()["localizable_error"] == key
+        assert not _tokens_set(resp)
+    assert _rows() == before
+
+
+def _code_still_works(kind):
+    assert _verify(APIClient(), kind).status_code == 200
+
+
+# ── a signed-in caller ───────────────────────────────────────────────────────
+
+
+@KINDS
+@pytest.mark.parametrize("extra", [{}, FLAG], ids=["plain", "flag"])
+@pytest.mark.parametrize("by", ["cookie", "bearer"])
+def test_a_signed_in_caller_confirms_for_the_same_account(me, kind, extra, by):
+    client = me if by == "cookie" else _bearer(me.cookies[ACCESS].value)
+    assert client.post(reverse(f"{kind}_request"), {kind: VALUE[kind], **extra}, format="json").status_code == 200
+    resp = _verify(client, kind, **extra)
+    assert resp.status_code == 200, resp.content
+    assert (resp.data["status"], resp.data["user"]["id"]) == ("MODIFIED", str(me.user.pk))
+
+
+@KINDS
+@pytest.mark.parametrize("extra", [{}, FLAG], ids=["plain", "flag"])
+def test_a_contact_proved_elsewhere_is_409_and_the_session_stays(me, kind, extra):
+    _elsewhere(kind)
+    _send(kind)
+    before = _rows()
+    for route in ("request", "verify"):
+        resp = me.post(
+            reverse(f"{kind}_{route}"), {kind: VALUE[kind], "code": CODE, **extra}, format="json"
+        )
+        assert resp.status_code == 409 and not _tokens_set(resp)
+    assert _rows() == before
+    assert me.get(reverse("me")).json()["id"] == str(me.user.pk)
+
+
+# ── the flag ─────────────────────────────────────────────────────────────────
+
+
+@KINDS
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("caller", ["signed_out", "guest", "lapsed", "bad_bearer"])
+def test_with_the_flag_anybody_else_is_asked_to_sign_in(me, kind, held, caller):
+    client = APIClient()
+    if caller == "guest":
+        assert client.post(reverse("anonymous"), {}).status_code == 201
+    elif caller == "lapsed":
+        client = _lapsed(me)
+    elif caller == "bad_bearer":
+        client = _bearer("not.a.token")
+    if held:
+        _elsewhere(kind)
+    _refused(client, kind, SIGN_IN, **FLAG)
+    _code_still_works(kind)
+
+
+@KINDS
+@pytest.mark.parametrize("value", ["maybe", [], None])
+def test_a_flag_that_is_not_a_boolean_is_400(kind, value):
+    _send(kind)
+    before = _rows()
+    assert _verify(APIClient(), kind, for_current_account=value).status_code == 400
+    assert _rows() == before
+
+
+@KINDS
+@pytest.mark.parametrize("route", [
+    "instant_request_old", "instant_verify_old", "instant_request_new", "instant_verify_new",
+])
+def test_the_change_flow_needs_no_flag_it_always_requires_an_account(kind, route):
+    assert APIClient().post(reverse(f"{kind}_{route}"), {}, format="json").status_code in (401, 403)
+
+
+# ── without the flag: a bearer ───────────────────────────────────────────────
+
+
+@KINDS
+@pytest.mark.parametrize("extra", [{}, {"for_current_account": False}], ids=["plain", "sign_in"])
+@pytest.mark.parametrize("token", ["malformed", "revoked"])
+def test_a_bearer_that_does_not_authenticate_is_401(me, kind, extra, token):
+    client = _bearer("not.a.token" if token == "malformed" else me.cookies[ACCESS].value)
+    if token == "revoked":
+        SessionService.revoke_all(me.user)
+    _refused(client, kind, UNAUTHORIZED, **extra)
+    _code_still_works(kind)
+
+
+@KINDS
+def test_another_authorization_scheme_is_not_a_credential_of_ours(kind):
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION="Basic c3RhZ2U6c3RhZ2U=")
+    _send(kind)
+    assert _verify(client, kind).data["status"] == "REGISTERED"
+
+
+# ── without the flag: a refresh cookie ───────────────────────────────────────
+
+
+@KINDS
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("access", ["absent", "expired"])
+def test_a_lapsed_session_refreshes_and_goes_on_as_itself(me, kind, held, access):
+    client = _lapsed(me)
+    if access == "expired":
+        client.cookies[ACCESS] = "not.a.token"
+    if held:
+        _elsewhere(kind)
+    _refused(client, kind, UNAUTHORIZED)
+
+    assert client.post(reverse("token_refresh")).status_code == 200
+    resp = _verify(client, kind)
+    if held:
+        assert resp.status_code == 409
+    else:
+        assert (resp.data["status"], resp.data["user"]["id"]) == ("MODIFIED", str(me.user.pk))
+    assert client.get(reverse("me")).json()["id"] == str(me.user.pk)
+
+
+@KINDS
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("cookie", [
+    "none", "malformed", "foreign", "access_token", "revoked", "expired", "superseded", "deactivated",
+])
+def test_a_dead_refresh_cookie_leaves_the_caller_signed_out(me, kind, held, cookie):
+    holder = _elsewhere(kind) if held else None
+    client = _lapsed(me)
+    sessions = UserSession.objects.filter(user=me.user)
+    if cookie == "none":
+        client = APIClient()
+    elif cookie == "malformed":
+        client.cookies[REFRESH] = "not.a.token"
+    elif cookie == "foreign":
+        import jwt
+
+        claims = jwt.decode(client.cookies[REFRESH].value, options={"verify_signature": False})
+        client.cookies[REFRESH] = jwt.encode(claims, "k" * 32, algorithm="HS256")
+    elif cookie == "access_token":
+        fresh = APIClient()
+        login = fresh.post(reverse("password_login"), {"login": "me", "password": PASSWORD})
+        client.cookies[REFRESH] = login.cookies[ACCESS].value
+    elif cookie == "revoked":
+        sessions.update(is_revoked=True)
+    elif cookie == "expired":
+        sessions.update(expires_at=timezone.now() - timedelta(seconds=1))
+    elif cookie == "superseded":
+        sessions.update(jti="rotated", previous_jti="", rotated_at=None)
+    elif cookie == "deactivated":
+        User.objects.filter(pk=me.user.pk).update(is_active=False)
+    _send(kind)
+    resp = _verify(client, kind)
+    assert resp.status_code == 200, resp.content
+    assert resp.data["status"] == ("LOGGED_IN" if held else "REGISTERED")
+    assert not held or resp.data["user"]["id"] == str(holder.pk)
+    assert not UserSession.objects.filter(user=me.user, is_revoked=False).exclude(
+        pk__in=sessions.values("pk")
+    ).exists()
+
+
+@KINDS
+@pytest.mark.parametrize("held", [False, True])
+def test_a_sign_in_screen_can_say_so_and_opens_the_other_account(me, kind, held):
+    if held:
+        _elsewhere(kind)
+    client = _lapsed(me)
+    body = {"for_current_account": False}
+    assert client.post(reverse(f"{kind}_request"), {kind: VALUE[kind], **body}, format="json").status_code == 200
+    resp = _verify(client, kind, **body)
+    assert resp.data["status"] == ("LOGGED_IN" if held else "REGISTERED")
+    opened = resp.data["user"]["id"]
+    assert opened != str(me.user.pk)
+    # Both cookies are of the account that was opened.
+    assert {_owner_of(resp.cookies[name].value) for name in (ACCESS, REFRESH)} == {opened}
+
+
+# ── the cookies of a sign-in ─────────────────────────────────────────────────
+
+
+@pytest.fixture
+def other():
+    user = User.objects.create(username="other", email=EMAIL, is_email_verified=True)
+    user.set_password(PASSWORD)
+    user.save()
+    return user
+
+
+def _reset(client):
+    return client.post(
+        reverse("password_reset_email_verify"),
+        {"email": EMAIL, "code": CODE, "new_password": "Fresh-pass-123!"},
+    )
+
+
+def _poll(client):
+    approver = APIClient()
+    assert approver.post(reverse("password_login"), {"login": "other", "password": PASSWORD}).status_code == 200
+    held = {name: client.cookies[name].value for name in (ACCESS, REFRESH) if name in client.cookies}
+    key = client.post(reverse("qr_generate"), {"type": "login_request"}, format="json").data["key"]
+    for name in (ACCESS, REFRESH):
+        client.cookies[name] = held.get(name, "")
+    assert approver.post(reverse("qr_confirm", kwargs={"key": key})).status_code == 200
+    return client.get(reverse("qr_status", kwargs={"key": key}))
+
+
+def _code(client):
+    return _verify(client, "email", for_current_account=False)
+
+
+@pytest.mark.parametrize("sign_in", [_code, _reset, _poll])
+@pytest.mark.parametrize("before", ["lapsed", "revoked"])
+def test_both_cookies_are_of_the_account_that_signed_in(me, other, before, sign_in):
+    if before == "lapsed":
+        _lapsed(me)
+    else:
+        SessionService.revoke_all(me.user)
+    _send("email")
+    resp = sign_in(me)
+    assert resp.status_code == 200, resp.content
+    assert {_owner_of(resp.cookies[name].value) for name in (ACCESS, REFRESH)} == {str(other.pk)}
+    assert me.get(reverse("me")).json()["id"] == str(other.pk)

@@ -23,7 +23,8 @@ class UserSerializer(serializers.ModelSerializer):
         help_text=(
             "Contacts removed from this account because somebody else confirmed "
             "them and this account never had. A kind leaves the list once the "
-            "account has a contact of that kind again."
+            "account has a contact of that kind again. Offer to add it, not to "
+            "confirm it: one proved elsewhere answers 409."
         ),
     )
 

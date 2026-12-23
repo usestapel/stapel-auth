@@ -305,6 +305,9 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 key,
             )
             return False
+        from stapel_auth.hint_cookie import keep_new_session_cookies
+
+        keep_new_session_cookies(request)
         AuditService.log("login_success", user=user, request=request, session=session)
         LoginNotificationService.check_and_notify(user, session, request=request)
         return True

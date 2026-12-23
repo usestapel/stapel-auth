@@ -22,14 +22,24 @@ Added for clients
   usually `false`): `true` when the contact just proved had been entered on
   another account without confirmation and was taken off it. Say so: "this
   address was entered on another account without confirmation; if that account is
-  yours, sign in there the way you did before and confirm the address". It
+  yours, sign in there the way you used to and add the contact again". It
   describes this one answer and identifies no account. An OAuth redirect carries
   it as `contact_released_from_another_account=true` next to `auth_status`, and
   so does the redirect at the end of an SSO sign-in; absent means `false`.
 - `user.contacts_to_confirm` (array of `"email"` / `"phone"`, always present,
   usually empty) in every body that carries the user: `GET me/`, `AuthResponse`,
   `POST verify/`. It lists what was taken off this account that way. A kind
-  leaves the list once the account has a contact of that kind again.
+  leaves the list once the account has a contact of that kind again. Say: "Your
+  {channel} was removed from this account. Add it again to confirm it." The right
+  action is to add, not to confirm: a contact proved elsewhere answers 409.
+- `for_current_account` (optional boolean) in the body of `POST email/request/`,
+  `email/verify/`, `phone/request/` and `phone/verify/`: a settings screen sets it
+  to `true` so that a confirmation never signs the browser into another account
+  when its session has lapsed. Without a signed-in account (a guest is not one)
+  the answer is 401 `error.401.sign_in_required` (new key, "Sign in to
+  continue."). A sign-in screen sends `false`. Do not fill in a default: absent
+  has a meaning of its own (17). The change routes always required an account
+  and do not read it.
 
 Changed
 1. **Delayed change, off by default.** `GET capabilities/` has
@@ -111,6 +121,16 @@ Changed
     or not (`otp/views.py`, `email_request` and `phone_request`): a real code is
     sent.
 
+17. **An expired access is not "signed out"** on the four routes above. Without
+    `for_current_account`, a caller whose access has expired and whose refresh
+    cookie is of a live session gets 401 `error.401.unauthorized`: refresh and
+    retry, then the call is that of the signed-in account. So does a caller whose
+    `Authorization: Bearer` does not authenticate, whatever the flag says; send no
+    header to sign in. A dead refresh cookie changes nothing. These 401 send and
+    use no code. A sign-in screen shown over a live session has to send
+    `for_current_account: false`, or sign out first, to open another account by
+    code.
+
 A login grant with `verified_email` counts as proof of the e-mail. A magic link
 proves the address it was sent to and is refused if the account's address has
 changed since.
@@ -123,6 +143,9 @@ Known limits
   a plain transaction.
 
 Fixed
+- The cookies of a new sign-in are always of the account that signed in. In a
+  browser that still had cookies of an earlier session, the access cookie could
+  be of that session, or the new cookies were deleted.
 - Password reset by phone no longer fails when two accounts carry one number.
   Every contact lookup takes the verified account first, then the oldest.
 - One code is accepted once when two requests present it at the same time.
@@ -279,6 +302,7 @@ What an existing deployment will see. "Audit" is the count of
 | 14 | Provisioning with an address in use | The issued account has no e-mail; look for the INFO line. Some refused first SSO logins now succeed | none |
 | 15 | Names and contacts in use | 409 instead of 500; generated usernames | none |
 | 16 | No mock code for a contact of a staff account | On a stage with mock codes, such a contact needs a real one | none |
+| 17 | An expired access is not "signed out" when a contact is proved | A client that sends no `for_current_account` and refreshes on 401 confirms for its own account; one that does not refresh shows an error until it signs out. A call with no credential, a live access or a dead cookie: unchanged | none |
 
 ## [0.57.1] — 2026-12-16
 

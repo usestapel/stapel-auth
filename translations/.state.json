@@ -208,6 +208,10 @@
       "hash": "5b1da153a039fba0",
       "origin": "seed:stapel-builtin"
     },
+    "error.401.sign_in_required": {
+      "hash": "73c27c81d39848a0",
+      "origin": "imported"
+    },
     "error.401.token_invalid": {
       "hash": "086efea7640e6806",
       "origin": "seed:stapel-builtin"
@@ -561,6 +565,10 @@
     "error.401.refresh_revoked": {
       "hash": "5b1da153a039fba0",
       "origin": "seed:stapel-builtin"
+    },
+    "error.401.sign_in_required": {
+      "hash": "73c27c81d39848a0",
+      "origin": "imported"
     },
     "error.401.token_invalid": {
       "hash": "086efea7640e6806",

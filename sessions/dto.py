@@ -75,7 +75,7 @@ class AuthResponse:
         status: Authentication outcome. Example: LOGGED_IN
         user: Authenticated user object.
         tokens: JWT token pair.
-        contact_released_from_another_account: The e-mail or phone just proved had been entered on another account without confirmation, and was removed from it. If that account is the caller's, it still opens the way it did before; they sign in there and confirm the contact again. Example: false
+        contact_released_from_another_account: The e-mail or phone just proved had been entered on another account without confirmation, and was removed from it. If that account is the caller's, it still opens the way it did before; they sign in there and add the contact again. Example: false
     """
     status: AuthStatus
     user: Any = field(metadata={'example': USER_EXAMPLE})

@@ -1,6 +1,7 @@
 """OTP authentication views: email/phone OTP, OAuth callbacks, authenticator change."""
 
 import logging
+from collections.abc import Mapping
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -28,6 +29,7 @@ from stapel_core.django.errors import (
 from stapel_core.django.openapi import (
     StapelErrorSerializer,
 )
+from stapel_core.django.openapi.contract import accepts_credentials
 
 from stapel_auth.attribution import (
     attribution_from_query,
@@ -129,6 +131,52 @@ logger = logging.getLogger(__name__)
 #: The flow_binding name of the OAuth redirect flow, and how long it may take.
 _OAUTH_FLOW = "oauth"
 _OAUTH_STATE_TTL = 600
+
+
+def _current_account_error(request):
+    """The 401 of a contact request or proof that must not go on signed out,
+    or ``None``. Called before the body is validated, so that neither a code
+    nor a captcha answer is spent.
+
+    An account that is signed in goes on. For anybody else:
+
+    - ``for_current_account: true`` is refused. So is a guest's: its proof can
+      end in another account.
+    - an ``Authorization: Bearer`` that authenticated nobody is refused. The
+      other public routes ignore such a token; here the answer would open or
+      create an account beside the caller's own.
+    - a refresh cookie of a live session means "signed in, access expired" and
+      is refused, unless the body says ``for_current_account: false``: that is
+      a sign-in screen. With a dead cookie the caller is signed out.
+    """
+    from stapel_core.django.jwt.utils import extract_jwt_from_request
+
+    from stapel_auth.sessions.services import SessionService
+
+    user = request.user
+    signed_in = bool(user and user.is_authenticated)
+    if signed_in and not user.is_anonymous:
+        return None
+    asked = request.data.get("for_current_account") if isinstance(request.data, Mapping) else None
+    if not isinstance(asked, (bool, int, str)):
+        asked = None
+    sign_in = asked in serializers.BooleanField.FALSE_VALUES
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    key = None
+    if asked in serializers.BooleanField.TRUE_VALUES:
+        key = ERR_401_SIGN_IN_REQUIRED
+    elif signed_in:
+        return None
+    elif scheme.lower() == "bearer" and token.strip():
+        key = ERR_401_UNAUTHORIZED
+    elif not sign_in and SessionService.is_live_refresh(extract_jwt_from_request(request)[1]):
+        key = ERR_401_UNAUTHORIZED
+    if key or sign_in:
+        # stapel-core's middleware may have renewed the access cookie of the
+        # lapsed session on the way in; it must not reach the browser, neither
+        # with a 401 nor over the cookies of the account being opened.
+        request._request._jwt_skip_cookie_update = True
+    return StapelErrorResponse(401, key) if key else None
 
 
 class OAuthEmailNotVerified(Exception):
@@ -495,6 +543,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         responses={
             200: OtpSentResponseSerializer,
             400: StapelErrorSerializer,
+            401: StapelErrorSerializer,
             403: StapelErrorSerializer,
             409: StapelErrorSerializer,
             422: StapelErrorSerializer,
@@ -532,6 +581,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             ),
         ],
     )
+    @accepts_credentials(anonymous=True)  # a declared 401 alone reads as "session only"
     @action(detail=False, methods=["post"], url_path="email/request")
     def email_request(self, request):  # noqa: R007
         """Request email verification code"""
@@ -544,6 +594,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             and not auth_settings.AUTH_EMAIL_REGISTRATION
         ):
             return error_403_forbidden()
+        denied = _current_account_error(request)
+        if denied is not None:
+            return denied
         serializer = self.get_email_request_serializer_class()(data=request.data)
         if serializer.is_valid(raise_exception=True):
             email = serializer.validated_data["email"]
@@ -653,6 +706,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         responses={
             200: LoginResponseSerializer,
             400: StapelErrorSerializer,
+            401: StapelErrorSerializer,
             403: StapelErrorSerializer,
             409: StapelErrorSerializer,
             422: StapelErrorSerializer,
@@ -697,6 +751,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             ),
         ],
     )
+    @accepts_credentials(anonymous=True)  # a declared 401 alone reads as "session only"
     @action(detail=False, methods=["post"], url_path="email/verify")
     def email_verify(self, request):  # noqa: R007
         """
@@ -712,6 +767,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         """
         from stapel_auth.security.services import LockoutService
 
+        denied = _current_account_error(request)
+        if denied is not None:
+            return denied
         serializer = self.get_email_verify_request_serializer_class()(data=request.data)
         if serializer.is_valid(raise_exception=True):
             email = serializer.validated_data["email"]
@@ -931,6 +989,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         responses={
             200: OtpSentResponseSerializer,
             400: StapelErrorSerializer,
+            401: StapelErrorSerializer,
             403: StapelErrorSerializer,
             409: StapelErrorSerializer,
             422: StapelErrorSerializer,
@@ -954,6 +1013,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             ),
         ],
     )
+    @accepts_credentials(anonymous=True)  # a declared 401 alone reads as "session only"
     @action(detail=False, methods=["post"], url_path="phone/request")
     def phone_request(self, request):  # noqa: R007
         """Request phone verification code (OTP)"""
@@ -966,6 +1026,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             and not auth_settings.AUTH_PHONE_REGISTRATION
         ):
             return error_403_forbidden()
+        denied = _current_account_error(request)
+        if denied is not None:
+            return denied
         serializer = self.get_phone_request_serializer_class()(data=request.data)
         if serializer.is_valid(raise_exception=True):
             phone = serializer.validated_data["phone"]
@@ -1075,6 +1138,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         responses={
             200: LoginResponseSerializer,
             400: StapelErrorSerializer,
+            401: StapelErrorSerializer,
             403: StapelErrorSerializer,
             409: StapelErrorSerializer,
             422: StapelErrorSerializer,
@@ -1089,6 +1153,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             ),
         ],
     )
+    @accepts_credentials(anonymous=True)  # a declared 401 alone reads as "session only"
     @action(detail=False, methods=["post"], url_path="phone/verify")
     def phone_verify(self, request):  # noqa: R007
         """
@@ -1104,6 +1169,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         """
         from stapel_auth.security.services import LockoutService
 
+        denied = _current_account_error(request)
+        if denied is not None:
+            return denied
         serializer = self.get_phone_verify_request_serializer_class()(data=request.data)
         if serializer.is_valid(raise_exception=True):
             phone = serializer.validated_data["phone"]

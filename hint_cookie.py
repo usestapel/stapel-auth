@@ -29,6 +29,17 @@ everywhere the session cookies are cleared (logout).
 HINT_COOKIE_NAME = "stapel_auth_hint"
 
 
+def keep_new_session_cookies(request) -> None:
+    """The cookies this answer sets are of a session just created. Without
+    this, stapel-core's middleware writes over them on the way out what it
+    decided about the cookies the request came with: a renewed access token of
+    the earlier session, or a deletion of its dead ones."""
+    request = getattr(request, "_request", request)
+    if request is not None:
+        request._jwt_clear_cookies = False
+        request._jwt_skip_cookie_update = True
+
+
 def set_auth_hint_cookie(response) -> None:
     """Set the hint cookie with the same lifetime/Secure/SameSite/domain/path
     as the refresh cookie it is minted next to. Call this immediately after

@@ -1,6 +1,6 @@
 # Errors — Español
 
-`150` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
+`151` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
 
 | Código | Estado | Parámetros | Acción | Texto |
 |---|---|---|---|---|
@@ -80,6 +80,7 @@
 | `error.401.refresh_invalid` | 401 | — | `reauthenticate` | Token de actualización no válido o caducado |
 | `error.401.refresh_not_provided` | 401 | — | `reauthenticate` | No se proporcionó el token de actualización |
 | `error.401.refresh_revoked` | 401 | — | `reauthenticate` | El token ha sido revocado |
+| `error.401.sign_in_required` | 401 | — | `reauthenticate` | Inicia sesión para continuar. |
 | `error.401.token_invalid` | 401 | — | `reauthenticate` | Token no válido |
 | `error.401.token_revoked` | 401 | — | `reauthenticate` | El token ha sido revocado |
 | `error.401.unauthorized` | 401 | — | `reauthenticate` | Se requiere autenticación |

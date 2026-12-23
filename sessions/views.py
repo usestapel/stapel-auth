@@ -642,6 +642,10 @@ def _issue_session_tokens(
                 )
     if denied is not None:
         refuse(denied)
+
+    from stapel_auth.hint_cookie import keep_new_session_cookies
+
+    keep_new_session_cookies(request)
     # Django's own last_login stamp rides on the user_logged_in signal, which
     # no JWT path sends — so it happens here, at the choke point, and a login
     # flow added later gets it without knowing it exists (see stamp_last_login).

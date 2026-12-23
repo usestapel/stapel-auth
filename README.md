@@ -30,7 +30,7 @@ pip install stapel-auth
 | Config axes | 39 |
 | Usage surface | 24 |
 | Extension points | 8 |
-| Error codes | 150 |
+| Error codes | 151 |
 | Documented flows | 4 |
 | Fleet dependencies | [`stapel-core`](https://github.com/usestapel/stapel-core) · [`stapel-gdpr`](https://github.com/usestapel/stapel-gdpr) (optional) · [`stapel-notifications`](https://github.com/usestapel/stapel-notifications) (optional) |
 

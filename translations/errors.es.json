@@ -51,6 +51,7 @@
   "error.401.refresh_invalid": "Token de actualización no válido o caducado",
   "error.401.refresh_not_provided": "No se proporcionó el token de actualización",
   "error.401.refresh_revoked": "El token ha sido revocado",
+  "error.401.sign_in_required": "Inicia sesión para continuar.",
   "error.401.token_invalid": "Token no válido",
   "error.401.token_revoked": "El token ha sido revocado",
   "error.401.user_not_found": "Usuario no encontrado",

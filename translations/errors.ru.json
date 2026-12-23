@@ -51,6 +51,7 @@
   "error.401.refresh_invalid": "Недействительный или просроченный refresh-токен",
   "error.401.refresh_not_provided": "Refresh-токен не предоставлен",
   "error.401.refresh_revoked": "Токен был отозван",
+  "error.401.sign_in_required": "Войдите, чтобы продолжить.",
   "error.401.token_invalid": "Недействительный токен",
   "error.401.token_revoked": "Токен был отозван",
   "error.401.user_not_found": "Пользователь не найден",

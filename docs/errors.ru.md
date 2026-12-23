@@ -1,6 +1,6 @@
 # Errors — Русский
 
-`150` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
+`151` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
 
 | Код | Статус | Параметры | Действие | Текст |
 |---|---|---|---|---|
@@ -80,6 +80,7 @@
 | `error.401.refresh_invalid` | 401 | — | `reauthenticate` | Недействительный или просроченный refresh-токен |
 | `error.401.refresh_not_provided` | 401 | — | `reauthenticate` | Refresh-токен не предоставлен |
 | `error.401.refresh_revoked` | 401 | — | `reauthenticate` | Токен был отозван |
+| `error.401.sign_in_required` | 401 | — | `reauthenticate` | Войдите, чтобы продолжить. |
 | `error.401.token_invalid` | 401 | — | `reauthenticate` | Недействительный токен |
 | `error.401.token_revoked` | 401 | — | `reauthenticate` | Токен был отозван |
 | `error.401.unauthorized` | 401 | — | `reauthenticate` | Требуется аутентификация |

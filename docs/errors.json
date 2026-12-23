@@ -645,6 +645,14 @@
     "owner": "stapel_auth"
   },
   {
+    "code": "error.401.sign_in_required",
+    "status": 401,
+    "params": [],
+    "remediation": "reauthenticate",
+    "en": "Sign in to continue.",
+    "owner": "stapel_auth"
+  },
+  {
     "code": "error.401.token_invalid",
     "status": 401,
     "params": [],

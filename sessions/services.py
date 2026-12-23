@@ -855,6 +855,35 @@ class SessionService:
         return session
 
     @classmethod
+    def is_live_refresh(cls, refresh_token) -> bool:
+        """Whether ``token/refresh/`` would accept *refresh_token* now. Reads
+        only: nothing is rotated, and a superseded token revokes nothing."""
+        from django.contrib.auth import get_user_model
+        from stapel_core.django.jwt.authentication import is_user_blacklisted
+        from stapel_core.django.jwt.provider import jwt_provider
+
+        from stapel_auth.conf import auth_settings
+        from stapel_auth.models import UserSession
+
+        claims = (jwt_provider.handler.decode_token(refresh_token) or {}) if refresh_token else {}
+        user_id, jti = claims.get("user_id"), claims.get("jti")
+        if (
+            claims.get("token_type") != "refresh" or not user_id or not jti
+            or jwt_provider.is_blacklisted(refresh_token) or is_user_blacklisted(user_id)
+            or not get_user_model().objects.filter(pk=user_id, is_active=True).exists()
+        ):
+            return False
+        session = UserSession.objects.filter(jti=jti).first()
+        if session is None:
+            return bool(auth_settings.ALLOW_UNTRACKED_REFRESH) or (
+                cls.graced_session(jti, user_id=user_id) is not None
+            )
+        return (
+            not session.is_revoked and str(session.user_id) == str(user_id)
+            and session.expires_at > timezone.now()
+        )
+
+    @classmethod
     def revoke_on_reuse(cls, presented_jti: str, user_id=None) -> bool:
         """Revoke the session whose superseded refresh jti was presented again.
 

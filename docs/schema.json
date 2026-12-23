@@ -1398,7 +1398,8 @@
         "security": [
           {
             "JWTCookieAuth": []
-          }
+          },
+          {}
         ],
         "responses": {
           "200": {
@@ -1421,6 +1422,16 @@
             "description": ""
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1536,7 +1547,8 @@
         "security": [
           {
             "JWTCookieAuth": []
-          }
+          },
+          {}
         ],
         "responses": {
           "200": {
@@ -1628,6 +1640,16 @@
                     },
                     "summary": "Invalid code error"
                   }
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
                 }
               }
             },
@@ -4651,7 +4673,8 @@
         "security": [
           {
             "JWTCookieAuth": []
-          }
+          },
+          {}
         ],
         "responses": {
           "200": {
@@ -4674,6 +4697,16 @@
             "description": ""
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4775,7 +4808,8 @@
         "security": [
           {
             "JWTCookieAuth": []
-          }
+          },
+          {}
         ],
         "responses": {
           "200": {
@@ -4789,6 +4823,16 @@
             "description": ""
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8183,7 +8227,7 @@
           },
           "contact_released_from_another_account": {
             "type": "boolean",
-            "description": "The e-mail or phone just proved had been entered on another account without confirmation, and was removed from it. If that account is the caller's, it still opens the way it did before; they sign in there and confirm the contact again",
+            "description": "The e-mail or phone just proved had been entered on another account without confirmation, and was removed from it. If that account is the caller's, it still opens the way it did before; they sign in there and add the contact again",
             "example": false
           }
         },
@@ -8882,6 +8926,10 @@
         "type": "object",
         "description": "Serializer for email authentication request (OTP)",
         "properties": {
+          "for_current_account": {
+            "type": "boolean",
+            "description": "`true`: confirm the contact for the account that is signed in, never sign in to another one. Without a signed-in account (a guest is not one) the answer is 401 `error.401.sign_in_required`. Set it on every confirmation started from a settings screen. `false`: this is a sign-in, whatever session the browser still holds. Absent: a caller whose access has expired and whose refresh cookie is of a live session gets 401 `error.401.unauthorized`: refresh and retry. A 401 sends and uses no code."
+          },
           "email": {
             "type": "string",
             "format": "email"
@@ -8902,6 +8950,10 @@
         "type": "object",
         "description": "Serializer for email verification (OTP)",
         "properties": {
+          "for_current_account": {
+            "type": "boolean",
+            "description": "`true`: confirm the contact for the account that is signed in, never sign in to another one. Without a signed-in account (a guest is not one) the answer is 401 `error.401.sign_in_required`. Set it on every confirmation started from a settings screen. `false`: this is a sign-in, whatever session the browser still holds. Absent: a caller whose access has expired and whose refresh cookie is of a live session gets 401 `error.401.unauthorized`: refresh and retry. A 401 sends and uses no code."
+          },
           "email": {
             "type": "string",
             "format": "email"
@@ -10625,6 +10677,10 @@
         "type": "object",
         "description": "Serializer for phone authentication request",
         "properties": {
+          "for_current_account": {
+            "type": "boolean",
+            "description": "`true`: confirm the contact for the account that is signed in, never sign in to another one. Without a signed-in account (a guest is not one) the answer is 401 `error.401.sign_in_required`. Set it on every confirmation started from a settings screen. `false`: this is a sign-in, whatever session the browser still holds. Absent: a caller whose access has expired and whose refresh cookie is of a live session gets 401 `error.401.unauthorized`: refresh and retry. A 401 sends and uses no code."
+          },
           "phone": {
             "type": "string"
           },
@@ -10644,6 +10700,10 @@
         "type": "object",
         "description": "Serializer for phone verification",
         "properties": {
+          "for_current_account": {
+            "type": "boolean",
+            "description": "`true`: confirm the contact for the account that is signed in, never sign in to another one. Without a signed-in account (a guest is not one) the answer is 401 `error.401.sign_in_required`. Set it on every confirmation started from a settings screen. `false`: this is a sign-in, whatever session the browser still holds. Absent: a caller whose access has expired and whose refresh cookie is of a live session gets 401 `error.401.unauthorized`: refresh and retry. A 401 sends and uses no code."
+          },
           "phone": {
             "type": "string"
           },
@@ -12000,7 +12060,7 @@
               "$ref": "#/components/schemas/PasswordOtpMethodEnum"
             },
             "readOnly": true,
-            "description": "Contacts removed from this account because somebody else confirmed them and this account never had. A kind leaves the list once the account has a contact of that kind again."
+            "description": "Contacts removed from this account because somebody else confirmed them and this account never had. A kind leaves the list once the account has a contact of that kind again. Offer to add it, not to confirm it: one proved elsewhere answers 409."
           }
         },
         "required": [

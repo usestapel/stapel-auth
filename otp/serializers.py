@@ -29,7 +29,26 @@ from stapel_auth.otp.dto import (
 )
 
 
-class EmailAuthRequestSerializer(CaptchaMixin, serializers.Serializer):
+FOR_CURRENT_ACCOUNT_HELP = (
+    "`true`: confirm the contact for the account that is signed in, never sign "
+    "in to another one. Without a signed-in account (a guest is not one) the "
+    "answer is 401 `error.401.sign_in_required`. Set it on every confirmation "
+    "started from a settings screen. `false`: this is a sign-in, whatever "
+    "session the browser still holds. Absent: a caller whose access has "
+    "expired and whose refresh cookie is of a live session gets 401 "
+    "`error.401.unauthorized`: refresh and retry. A 401 sends and uses no code."
+)
+
+
+class ForCurrentAccountMixin(serializers.Serializer):
+    """``for_current_account``, read by ``otp.views._current_account_error``."""
+
+    for_current_account = serializers.BooleanField(
+        required=False, help_text=FOR_CURRENT_ACCOUNT_HELP
+    )
+
+
+class EmailAuthRequestSerializer(CaptchaMixin, ForCurrentAccountMixin):
     """Serializer for email authentication request (OTP)"""
 
     email = serializers.EmailField()
@@ -41,7 +60,7 @@ class EmailAuthRequestSerializer(CaptchaMixin, serializers.Serializer):
         return attrs
 
 
-class EmailAuthVerifySerializer(serializers.Serializer):
+class EmailAuthVerifySerializer(ForCurrentAccountMixin):
     """Serializer for email verification (OTP)"""
 
     email = serializers.EmailField()
@@ -52,7 +71,7 @@ class EmailAuthVerifySerializer(serializers.Serializer):
     signup_context = SignupContextField()
 
 
-class PhoneAuthRequestSerializer(CaptchaMixin, serializers.Serializer):
+class PhoneAuthRequestSerializer(CaptchaMixin, ForCurrentAccountMixin):
     """Serializer for phone authentication request"""
 
     phone = serializers.CharField()
@@ -67,7 +86,7 @@ class PhoneAuthRequestSerializer(CaptchaMixin, serializers.Serializer):
         return attrs
 
 
-class PhoneAuthVerifySerializer(serializers.Serializer):
+class PhoneAuthVerifySerializer(ForCurrentAccountMixin):
     """Serializer for phone verification"""
 
     phone = serializers.CharField()
