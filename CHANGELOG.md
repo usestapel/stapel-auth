@@ -177,9 +177,12 @@ Fixed
   or SSO); it now comes before anything is written, and the `login_denied` audit row and
   the login attempt are added after it, at the doors that wrote them. A password reset is refused the same
   way before the password changes.
-- A proof takes the account's row lock and reads again whether it is active, and saves
-  only the fields it decides: an account deactivated meanwhile is refused and stays
-  inactive.
+- A deactivation or erasure committed while a request is being served is no longer
+  written back. Every door that changes the caller's own account (adding or changing a
+  contact, a guest that registers by code, password, OAuth or SSO) and every proof
+  takes the account's row lock and reads again whether it is active: an account
+  deactivated meanwhile is refused and stays inactive. A released contact changes only
+  its own fields of the row that loses it.
 - `execute_pending_changes` does not apply a due phone or e-mail change to an account
   that is inactive by then: the request becomes `failed`, with an audit row
   `contact_change_rejected` (`reason: account_inactive`).

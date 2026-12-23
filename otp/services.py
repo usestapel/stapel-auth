@@ -1014,10 +1014,12 @@ class AuthenticatorChangeService:
         """Move a proved *new_value* to *user*, or answer False and write nothing.
 
         Call inside ``accounts.contact_transaction`` for the value: the check
-        and the write are one decision.
+        and the write are one decision. Raises the ``account_disabled`` denial
+        for an account deactivated since *user* was read.
         """
-        from stapel_auth.accounts import release_contact
+        from stapel_auth.accounts import lock_active, release_contact
 
+        lock_active(user)
         if not cls.is_value_available(new_value, change_type, exclude_user=user):
             return False
         release_contact(change_type, new_value, keep=user)

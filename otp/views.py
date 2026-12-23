@@ -121,6 +121,7 @@ from stapel_auth.accounts import (
     contact_taken,
     contact_transaction,
     create_account,
+    lock_active,
     mark_released,
     release_contact,
     users_by_contact,
@@ -872,6 +873,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         return StapelErrorResponse(403, ERR_403_CHANGE_REQUIRES_CURRENT)
 
                     # Update current user's email
+                    lock_active(request_user)
                     release_contact("email", email, keep=request_user)
                     request_user.email = email
                     request_user.is_email_verified = True
@@ -900,6 +902,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         # to its own row, signed out or not: no gate.
                         if not existing_user and not registration_open("email"):
                             return _registration_closed_verify_response()
+                        lock_active(request_user)
                         released = release_contact("email", email, keep=request_user)
                         if existing_user:  # its own row, read a second time
                             mark_released(request_user, released or was_released_elsewhere(existing_user))
@@ -1289,6 +1292,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         return StapelErrorResponse(403, ERR_403_CHANGE_REQUIRES_CURRENT)
 
                     # Update current user's phone
+                    lock_active(request_user)
                     release_contact("phone", phone, keep=request_user)
                     request_user.phone = phone
                     request_user.is_phone_verified = True
@@ -1316,6 +1320,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         # to its own row, signed out or not: no gate.
                         if not existing_user and not registration_open("phone"):
                             return _registration_closed_verify_response()
+                        lock_active(request_user)
                         released = release_contact("phone", phone, keep=request_user)
                         if existing_user:  # its own row, read a second time
                             mark_released(request_user, released or was_released_elsewhere(existing_user))
@@ -1993,6 +1998,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             # Promoting the guest row creates a real account just as surely
             # as case 4 does — same gate (#86).
             require_registration_open("oauth")
+            lock_active(guest)
             if email:
                 release_contact("email", email, keep=guest)
             guest.email = email

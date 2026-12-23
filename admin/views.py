@@ -156,11 +156,15 @@ class AdminUserViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 is_email_verified=mark_verified and bool(email),
                 is_phone_verified=mark_verified and bool(phone),
             )
+        written = []
         if display_name:
             user.first_name = display_name
+            written.append("first_name")
         if password:
             user.set_password(password)
-        user.save()
+            written.append("password")
+        if written:
+            user.save(update_fields=written)
 
         if send_welcome:
             try:

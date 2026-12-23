@@ -571,6 +571,7 @@ class SSOUserService:
         from .models import OrgMembership
         from .otp.services import promote_anonymous_session
         from .registration import require_registration_open
+        from .sessions.guard import SessionIssuanceDenied
 
         email = attrs['email']
         if not email:
@@ -632,6 +633,11 @@ class SSOUserService:
                     if membership.sso_subject_id != subject_id:
                         membership.sso_subject_id = subject_id
                         membership.save(update_fields=['sso_subject_id'])
+        except SessionIssuanceDenied as denied:
+            # Deactivated since it was read. Everything above is rolled back.
+            if denied.user is None:
+                raise
+            return denied.user, False  # the view refuses it
         except IntegrityError as conflict:
             if not subject_id:
                 raise
@@ -663,6 +669,7 @@ class SSOUserService:
         from stapel_auth.accounts import (
             accepts_proof,
             claim_by_proof,
+            lock_active,
             mark_released,
             release_contact,
             yields_to_proof,
@@ -684,6 +691,7 @@ class SSOUserService:
         if request_user is not None and getattr(
             request_user, 'is_authenticated', False
         ) and request_user.is_anonymous:
+            lock_active(request_user)
             if proved:
                 release_contact('email', attrs['email'], keep=request_user)
             request_user.email = attrs['email']
@@ -693,7 +701,6 @@ class SSOUserService:
             request_user.is_email_verified = proved or (
                 not org_has_domain and attrs.get('email_verified') is not False
             )
-            request_user.is_active = True
             if attrs.get('first_name'):
                 request_user.first_name = attrs['first_name']
             if attrs.get('last_name'):

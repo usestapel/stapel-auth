@@ -602,9 +602,11 @@ def release_contact(kind: str, value: str, *, keep=None, only=None) -> int:
 
     from stapel_auth.events import EVENT_USER_CONTACT_RELEASED
     from stapel_auth.models import AuthEventType, ReleasedLogin
-    from stapel_auth.sessions.services import AuditService
+    from stapel_auth.sessions.services import AuditService, lock_user
 
     using = router.db_for_write(get_user_model())
+    rows = get_user_model()._base_manager.using(using)
+    columns = {field.name for field in get_user_model()._meta.concrete_fields}
     released = 0
     for user in users_by_contact(kind, value):
         if keep is not None and user.pk == keep.pk:
@@ -612,14 +614,21 @@ def release_contact(kind: str, value: str, *, keep=None, only=None) -> int:
         if _keeps_against_proof(user, kind) or (only is not None and not only(user, kind)):
             continue
         held = getattr(user, kind)
-        setattr(user, kind, None)
-        named = is_username_of(user, held)
-        if named:
-            user.username = f"user_{uuid.uuid4().hex[:12]}"
         with transaction.atomic(using=using):
+            # The row as it is now: it may have been erased since it was read.
+            lock_user(user.pk)
+            user = rows.filter(pk=user.pk, **{kind: held}).first()
+            if user is None:
+                continue
+            setattr(user, kind, None)
+            fields = {kind, VERIFIED_FLAGS[kind], "updated_at"}
+            named = is_username_of(user, held)
+            if named:
+                user.username = f"user_{uuid.uuid4().hex[:12]}"
+                fields.add("username")
             setattr(user, _RELEASING, True)
             try:
-                user.save()
+                user.save(update_fields=sorted(fields & columns))
             finally:
                 delattr(user, _RELEASING)
             # An e-mail always signs in; a phone only as the username.

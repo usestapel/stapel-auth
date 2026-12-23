@@ -644,6 +644,7 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             contact_reserved,
             contact_transaction,
             create_account,
+            lock_active,
             users_by_contact,
         )
 
@@ -676,6 +677,7 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             if request.user.is_authenticated and request.user.is_anonymous:
                 was_guest = True
                 user = request.user
+                lock_active(user)
                 # Unverified for the same reason as the fresh-account branch below.
                 if email:
                     user.email = email

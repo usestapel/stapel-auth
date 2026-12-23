@@ -18,6 +18,7 @@ from django.core.cache import cache
 from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
+from rest_framework.views import APIView
 from stapel_core.django.outbox.models import OutboxEvent
 from stapel_core.gdpr.identity import anonymize_identity
 
@@ -28,6 +29,7 @@ from stapel_auth.models import (
     ReleasedLogin,
     SSOConfig,
     UserMerge,
+    UserSession,
     UserSignup,
 )
 from stapel_auth.otp.services import merge_anonymous_into
@@ -663,6 +665,190 @@ def test_a_proof_writes_only_what_it_decides():
     assert accounts.claim_by_proof(user, "is_email_verified")
     user = User.objects.get(pk=user.pk)
     assert user.first_name == "Later" and user.is_email_verified and not user.has_usable_password()
+
+
+# ── ... and while the caller's own account is written ────────────────────────
+
+
+def _post(client, url, body, before, form=False):
+    """Answer *url*, with *before* run once the caller is authenticated."""
+    initial = APIView.initial
+
+    def authenticated(view, request, *args, **kwargs):
+        initial(view, request, *args, **kwargs)
+        before()
+
+    how = {} if form else {"format": "json"}
+    with patch.object(APIView, "initial", authenticated):
+        return client.post(url, body, **how)
+
+
+def _member(kind):
+    """A signed-in account that proved a contact of the other kind."""
+    other = "phone" if kind == "email" else "email"
+    client = APIClient()
+    assert _code(other)(client, None)().status_code == 200
+    return client, User.objects.get(**{other: CONTACT[other]})
+
+
+def _guest():
+    client = _caller("guest")
+    return client, User.objects.get(is_anonymous=True)
+
+
+def _by_code(kind, caller):
+    def door():
+        client, row = _member(kind) if caller == "member" else _guest()
+        if caller == "holder":
+            User.objects.filter(pk=row.pk).update(**{kind: CONTACT[kind]})
+        body = {kind: CONTACT[kind]}
+        assert client.post(reverse(f"{kind}_request"), body, format="json").status_code == 200
+        url, body = reverse(f"{kind}_verify"), {**body, "code": CODE}
+        return row, lambda before: _post(client, url, body, before)
+    return door
+
+
+def _instant_change(kind):
+    def door():
+        client = APIClient()
+        assert _code(kind)(client, None)().status_code == 200
+        row = User.objects.get(**{kind: CONTACT[kind]})
+        client.post(reverse(f"{kind}_instant_request_old"), {}, format="json")
+        token = client.post(
+            reverse(f"{kind}_instant_verify_old"), {"code": CODE}, format="json"
+        ).data["change_token"]
+        new = "+13125550188" if kind == "phone" else "new@example.com"
+        body = {kind: new, "change_token": token}
+        assert client.post(
+            reverse(f"{kind}_instant_request_new"), body, format="json"
+        ).status_code == 200
+        url = reverse(f"{kind}_instant_verify_new")
+        return row, lambda before: _post(client, url, {**body, "code": CODE}, before)
+    return door
+
+
+def _guest_register(fields):
+    def door():
+        client, row = _guest()
+        body = {**fields, "password": PASSWORD}
+        return row, lambda before: _post(client, reverse("password_register"), body, before)
+    return door
+
+
+def _guest_oauth():
+    from stapel_auth.oauth_providers import OAuthUserData
+
+    client, row = _guest()
+    data = OAuthUserData(id="fresh-1", email=EMAIL, username="p", avatar=None, email_verified=True)
+
+    def present(before):
+        with patch("stapel_auth.oauth.services.OAuthService.get_user_data", return_value=data):
+            return _post(client, reverse("oauth_login"), {"provider": "test", "access_token": "t"}, before)
+    return row, present
+
+
+def _guest_sso():
+    from stapel_auth.sso_service import SAMLService
+
+    client, row = _guest()
+    _sso(client, None)
+    attrs = {"email": EMAIL, "first_name": "New", "last_name": "Name", "subject_id": "s-1"}
+
+    def present(before):
+        with patch.object(SAMLService, "parse_response", return_value=attrs):
+            return _post(
+                client, reverse("sso_saml_acs", kwargs={"slug": "org"}), {"SAMLResponse": "x"},
+                before, form=True,
+            )
+    return row, present
+
+
+OWN_ROW = {
+    "account adds a phone": (_by_code("phone", "member"), JSON),
+    "account adds an e-mail": (_by_code("email", "member"), JSON),
+    "instant phone change": (_instant_change("phone"), JSON),
+    "instant e-mail change": (_instant_change("email"), JSON),
+    "guest proves a phone": (_by_code("phone", "guest"), JSON),
+    "guest proves an e-mail": (_by_code("email", "guest"), JSON),
+    "guest proves its own phone": (_by_code("phone", "holder"), JSON),
+    "guest proves its own e-mail": (_by_code("email", "holder"), JSON),
+    "guest registers with an e-mail": (_guest_register({"email": EMAIL}), JSON),
+    "guest registers with a username": (_guest_register({"username": "chosen"}), JSON),
+    "guest oauth login": (_guest_oauth, JSON),
+    "guest sso": (_guest_sso, REDIRECT),
+}
+
+
+def _deactivate(pk):
+    from stapel_auth.activation import deactivate_user
+
+    assert deactivate_user(User.objects.get(pk=pk))
+
+
+def _erase(pk):
+    anonymize_identity(User.objects.get(pk=pk))
+
+
+@pytest.mark.parametrize("change", [_deactivate, _erase])
+@pytest.mark.parametrize("name", OWN_ROW)
+def test_a_change_to_the_callers_account_meanwhile_is_not_written_back(name, change):
+    door, expected = OWN_ROW[name]
+    row, present = door()
+    seen = []
+
+    def meanwhile():
+        change(row.pk)
+        seen.append((
+            User.objects.filter(pk=row.pk).values().get(),
+            set(UserSession.objects.values_list("pk", flat=True)),
+        ))
+
+    resp = present(meanwhile)
+    [(stored, sessions)] = seen
+    _assert_refused(resp, expected)
+    assert User.objects.filter(pk=row.pk).values().get() == stored
+    assert stored["is_active"] is False
+    assert set(UserSession.objects.values_list("pk", flat=True)) == sessions
+    assert not _events("user.reactivated")
+
+
+@pytest.mark.parametrize("name", OWN_ROW)
+def test_the_same_door_serves_an_active_account(name):
+    row, present = OWN_ROW[name][0]()
+    resp = present(lambda: None)
+    assert resp.status_code in (200, 201, 302), resp.content
+    assert "error=" not in resp.headers.get("Location", "")
+    row.refresh_from_db()
+    assert row.is_active and User.objects.count() == 1
+
+
+@KINDS
+@pytest.mark.parametrize("change", [_deactivate, _erase])
+def test_a_release_does_not_write_back_the_row_that_loses_the_contact(kind, change):
+    row = _row("claims", active=True, password=PASSWORD, **{kind: CONTACT[kind]})
+    if kind == "email":  # a second way in, or the proof would take the account over
+        User.objects.filter(pk=row.pk).update(oauth_provider="test", oauth_id="other")
+    present = _code(kind)(APIClient(), None)
+    real, seen = accounts._keeps_against_proof, []
+
+    def judged(user, of_kind):
+        answer = real(user, of_kind)
+        if user.pk == row.pk and not answer and not seen:
+            change(row.pk)
+            seen.append(User.objects.filter(pk=row.pk).values().get())
+        return answer
+
+    with patch.object(accounts, "_keeps_against_proof", judged):
+        resp = present()
+    assert resp.status_code == 200, resp.content
+    [stored] = seen
+    after = User.objects.filter(pk=row.pk).values().get()
+    changed = {name for name in after if after[name] != stored[name]}
+    assert after["is_active"] is False and not _events("user.reactivated")
+    if change is _erase:
+        assert not changed and not ReleasedLogin.objects.exists()
+    else:
+        assert after[kind] is None and changed == {kind, "updated_at"}
 
 
 # ── the operator's way out ───────────────────────────────────────────────────
