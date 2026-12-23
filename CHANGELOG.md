@@ -210,13 +210,13 @@ Upgrading
   `stapel_auth.E034`.
 - A generated project's bootstrap script that sets the admin's e-mail with
   `save(update_fields=["email"])` no longer stores it: name `is_email_verified` in
-  the same save. The guard applies to saves of an existing row that name a contact
-  in `update_fields` without its verified flag; creating a row and full saves are
-  unaffected.
-- The guard drops a contact coming from a token and a contact written to an
-  existing row without its verified flag; creating a row by an operator (manager,
-  constructor, `createsuperuser`) stores the contact it is given, unverified unless
-  the flag is set. As before, `createsuperuser` does not read
+  the same save.
+- Creating a row (manager, constructor, `createsuperuser`) and full saves store
+  contacts as given; only a save of an existing row that names a contact in
+  `update_fields` without its verified flag, and a contact coming from a token, are
+  dropped. A new row is unverified unless the flag is set, and a full save leaves
+  the flag as it is: host code that changes a verified contact resets it. As
+  before, `createsuperuser` does not read
   `DJANGO_SUPERUSER_EMAIL` while the user model's `REQUIRED_FIELDS` is empty, which
   is stapel-core's default.
 - Pending phone/e-mail changes from earlier releases have no proof. The first

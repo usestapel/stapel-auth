@@ -107,6 +107,24 @@ def test_a_new_row_is_stored_as_given(kind, verified):
     assert getattr(stored, kind) == CONTACT[kind] and getattr(stored, flag) is bool(verified)
 
 
+@KINDS
+@pytest.mark.parametrize("verified", [False, True])
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_full_save_by_the_host_stores_the_row_as_it_is(kind, verified, changed):
+    """A profile view loads the user and saves it; the flag is the host's too."""
+    flag = f"is_{kind}_verified"
+    pk = User.objects.create(username="held", **{kind: CONTACT[kind], flag: verified}).pk
+    user = User.objects.get(pk=pk)
+    user.first_name = "New"
+    if changed:
+        setattr(user, kind, OTHER[kind])
+    user.save()
+    stored = User.objects.get(pk=pk)
+    assert stored.first_name == "New"
+    assert getattr(stored, kind) == (OTHER if changed else CONTACT)[kind]
+    assert getattr(stored, flag) is verified
+
+
 @pytest.mark.parametrize("make", ["create_user", "create_superuser"])
 @pytest.mark.parametrize("flags", [{}, {"is_email_verified": True, "is_phone_verified": True}])
 def test_the_managers_store_a_contact_as_given(make, flags):
