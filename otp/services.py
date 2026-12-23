@@ -182,8 +182,10 @@ def merge_anonymous_into(
         from stapel_auth.accounts import VERIFIED_FLAGS, claim_by_proof, lock_active
 
         holds = next((k for k, flag in VERIFIED_FLAGS.items() if flag == verified_flag), None)
-        lock_active(survivor, holds=holds)
+        # The guest first, as where a guest is promoted: that takes its own row
+        # and then the row that loses the contact, which may be this survivor.
         _refuse_changed_guest(guest_id)
+        lock_active(survivor, holds=holds)
         if verified_flag:
             # Saved BEFORE the emit: any projection event the observer raises
             # for the survivor lands in the outbox first, so a consumer learns

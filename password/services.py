@@ -337,10 +337,14 @@ class PasswordService:
         """
         from django.contrib.auth import get_user_model
 
-        from stapel_auth.accounts import authenticate_by_email, authenticate_released
+        from stapel_auth.accounts import (
+            authenticate_by_email,
+            authenticate_released,
+            password_matches,
+        )
 
         user = get_user_model().objects.filter(username=login).first()
-        if user is not None and user.check_password(password):
+        if user is not None and password_matches(user, password):
             return user
         return authenticate_by_email(login, password) or authenticate_released(login, password)
 
@@ -363,9 +367,9 @@ class PasswordService:
         from django.contrib.auth import get_user_model
         from django.db import router, transaction
 
-        from stapel_auth.accounts import lock_active, save_account
+        from stapel_auth.accounts import lock_active, password_matches, save_account
 
-        if not user.check_password(old_password):
+        if not password_matches(user, old_password):
             return False
         with transaction.atomic(using=router.db_for_write(get_user_model())):
             lock_active(user)

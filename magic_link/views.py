@@ -128,15 +128,19 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
         )
 
         sent_to = data.get("email") or user.email
-        with contact_transaction(("email", sent_to)):
-            user.refresh_from_db()
-            if not same_mailbox(user.email, sent_to) or not accepts_proof(user, "email"):
-                return redirect(f"{frontend_url}/login?error=invalid_link")
-            holder = holder_for_proof("email", sent_to)
-            if holder is not None and not holder.is_active:
-                return redirect(f"{frontend_url}/login?error=invalid_link")
-            release_contact("email", sent_to, keep=user, only=yields_to_proof)
-            claim_by_proof(user, "is_email_verified", request=request)
+        try:
+            with contact_transaction(("email", sent_to)):
+                user.refresh_from_db()
+                if not same_mailbox(user.email, sent_to) or not accepts_proof(user, "email"):
+                    return redirect(f"{frontend_url}/login?error=invalid_link")
+                holder = holder_for_proof("email", sent_to)
+                if holder is not None and not holder.is_active:
+                    return redirect(f"{frontend_url}/login?error=invalid_link")
+                release_contact("email", sent_to, keep=user, only=yields_to_proof)
+                claim_by_proof(user, "is_email_verified", request=request)
+        except SessionIssuanceDenied:
+            # The account changed since it was read: everything is rolled back.
+            return redirect(f"{frontend_url}/login?error=invalid_link")
         AuditService.log("magic_link_used", user=user, request=request)
         redirect_url = data.get("redirect_url") or "/"
 

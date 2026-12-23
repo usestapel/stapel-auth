@@ -134,14 +134,18 @@ def deactivate_user(user, *, reason: str | None = None, actor=None) -> bool:
     ride on the ``user.deactivated`` payload; both are optional because the
     admin checkbox path has neither.
     """
-    if is_deactivated(user):
-        return False
-    setattr(user, _PENDING_REASON, reason)
-    setattr(user, _PENDING_ACTOR, actor)
+    from stapel_auth.accounts import lock_row, save_account
+
     try:
         with transaction.atomic():
+            # The user row, then (in the observer) its sessions: the order of
+            # every sign-in. The stored row decides, not the caller's copy.
+            if not lock_row(user) or is_deactivated(user):
+                return False
+            setattr(user, _PENDING_REASON, reason)
+            setattr(user, _PENDING_ACTOR, actor)
             user.is_active = False
-            user.save(update_fields=["is_active"])
+            save_account(user, "is_active")
     finally:
         for attr in (_PENDING_REASON, _PENDING_ACTOR):
             if hasattr(user, attr):
@@ -155,15 +159,17 @@ def reactivate_user(user, *, actor=None) -> bool:
     The mirror of :func:`deactivate_user`, and not optional: a consumer that
     suspends memberships on ``user.deactivated`` lifts them on
     ``user.reactivated``. Without this event a restored account logs in to
-    an empty product.
+    an empty product. An erased account is not restored: False, no event.
     """
-    if not is_deactivated(user):
-        return False
-    setattr(user, _PENDING_ACTOR, actor)
+    from stapel_auth.accounts import is_erased, lock_row, save_account
+
     try:
         with transaction.atomic():
+            if not lock_row(user) or not is_deactivated(user) or is_erased(user):
+                return False
+            setattr(user, _PENDING_ACTOR, actor)
             user.is_active = True
-            user.save(update_fields=["is_active"])
+            save_account(user, "is_active")
     finally:
         if hasattr(user, _PENDING_ACTOR):
             delattr(user, _PENDING_ACTOR)
@@ -189,35 +195,28 @@ def settle_deactivated(user_ids=None, *, dry_run: bool = False) -> dict:
     from stapel_core.django.jwt.deactivation import deactivate_user as publish
 
     from .models import UserSession
-    from .sessions.services import SessionService, notify_account_event
+    from .sessions.services import SessionService, lock_user, notify_account_event
 
-    User = get_user_model()
     live = UserSession.objects.filter(
         user__is_active=False, is_revoked=False, expires_at__gt=timezone.now()
     )
     if user_ids is None:
         ids = list(live.order_by("user_id").values_list("user_id", flat=True).distinct())
     else:
-        ids = list(user_ids)
+        ids = [get_user_model()._meta.pk.to_python(user_id) for user_id in user_ids]
     done = {"accounts": 0, "sessions": 0}
     for user_id in ids:
         with transaction.atomic():
-            row = (
-                # NO KEY: an insert that refers to the user (a session, an
-                # audit row) does not wait for this lock, so neither side can
-                # deadlock on it.
-                User._default_manager.select_for_update(no_key=True)
-                .filter(pk=user_id, is_active=False).values("pk").first()
-            )
-            if row is None:
+            stored = lock_user(user_id)
+            if stored is None or stored["is_active"]:
                 continue
             done["accounts"] += 1
             done["sessions"] += live.filter(user_id=user_id).count()
             if dry_run:
                 continue
-            SessionService.revoke_deactivated(row["pk"])
-            publish(row["pk"])
-        notify_account_event("deactivated", row["pk"])
+            SessionService.revoke_deactivated(user_id)
+            publish(user_id)
+        notify_account_event("deactivated", user_id)
     return done
 
 

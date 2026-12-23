@@ -88,9 +88,11 @@ class ClaimByProofTests(TestCase):
         self.assertFalse(accepts_proof(user, "email"))
         self.assertFalse(contact_taken("email", "i1@example.com"))
 
-    def test_a_squatted_account_loses_the_other_partys_passkeys(self):
+    def test_an_account_with_a_passkey_is_not_handed_over(self):
+        """A caller that did not ask ``accepts_proof`` is refused as well."""
         from stapel_auth.accounts import claim_by_proof
         from stapel_auth.models import PasskeyCredential
+        from stapel_auth.sessions.guard import SessionIssuanceDenied
 
         user = User.objects.create_user(
             username="squat2", email="s2@example.com", password="pw-1234567!",
@@ -98,5 +100,9 @@ class ClaimByProofTests(TestCase):
         PasskeyCredential.objects.create(
             user=user, credential_id=b"cred-1", public_key=b"pk", sign_count=0,
         )
-        self.assertTrue(claim_by_proof(user, "is_email_verified"))
-        self.assertFalse(PasskeyCredential.objects.filter(user=user).exists())
+        with self.assertRaises(SessionIssuanceDenied):
+            claim_by_proof(user, "is_email_verified")
+        self.assertTrue(PasskeyCredential.objects.filter(user=user).exists())
+        user.refresh_from_db()
+        self.assertTrue(user.has_usable_password())
+        self.assertFalse(user.is_email_verified)

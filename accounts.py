@@ -18,6 +18,7 @@ import hashlib
 import logging
 import uuid
 from contextlib import contextmanager
+from copy import copy
 from functools import partial
 from typing import Any, Callable, Optional
 
@@ -121,6 +122,36 @@ def find_user_by_email(email: str, queryset=None):
     return users_by_email(email, queryset).first()
 
 
+def password_matches(user, raw: str) -> bool:
+    """Whether *raw* is the password of *user*, a stored account.
+
+    Instead of ``user.check_password``: that one, when the hash was made by an
+    outdated hasher, saves a new hash without a lock, over a password changed
+    or an account erased meanwhile. Here the new hash replaces only the one
+    that was checked. *user* carries the hash the row has afterwards, so a
+    second sign-in that upgraded the same hash first is not a changed password.
+    """
+    from django.contrib.auth.hashers import check_password
+    from django.db import router, transaction
+
+    checked = user.password
+
+    def upgrade(raw):
+        row = copy(user)  # *user* stays as the caller read it
+        with transaction.atomic(using=router.db_for_write(type(user))):
+            if not lock_row(row) or not row.is_active:
+                return
+            if row.password == checked:
+                row.set_password(raw)
+                save_account(row, "password")
+                user.password = row.password
+                return
+        if check_password(raw, row.password):
+            user.password = row.password
+
+    return check_password(raw, checked, upgrade)
+
+
 def authenticate_by_email(email: str, password: str):
     """The account at *email* whose password is *password*, or ``None``.
 
@@ -130,7 +161,7 @@ def authenticate_by_email(email: str, password: str):
     if not email or not password:
         return None
     for candidate in users_by_email(email):
-        if candidate.check_password(password):
+        if password_matches(candidate, password):
             return candidate
     return None
 
@@ -574,7 +605,13 @@ def lock_active(user, *, holds: str | None = None) -> None:
 
 
 def save_account(user, *fields: str) -> None:
-    """Save *fields* of a stored account, and ``updated_at``, and no others."""
+    """Save *fields* of a stored account, and ``updated_at``, and no others.
+
+    An empty stored password is the exception. stapel-core's ``save()``
+    replaces it on the instance by an unusable one, so it is saved as well:
+    else the instance would no longer match the row (:func:`lock_active`)."""
+    if not user.password:
+        fields = (*fields, "password")
     names = {field.name for field in user._meta.concrete_fields}
     user.save(update_fields=sorted((set(fields) | {"updated_at"}) & names))
 
@@ -661,6 +698,13 @@ def release_contact(kind: str, value: str, *, keep=None, only=None) -> int:
         with transaction.atomic(using=using):
             # The row as it is now: it may have been erased since it was read.
             if not lock_row(user) or getattr(user, kind) != held:
+                continue
+            # Nor from one that was erased, or proved it, or is no longer what
+            # *only* asked for, since it was judged.
+            if (
+                is_erased(user) or getattr(user, VERIFIED_FLAGS[kind], False)
+                or (only is not None and not only(user, kind))
+            ):
                 continue
             setattr(user, kind, None)
             fields = {kind, VERIFIED_FLAGS[kind]}
@@ -781,7 +825,7 @@ def _drop_third_party_tokens(user) -> None:
 
 
 def claim_by_proof(
-    user, verified_flag: str, *, request=None, signup_context=None
+    user, verified_flag: str, *, request=None, signup_context=None, vouched_by=None
 ) -> bool:
     """An anchor (``is_email_verified`` / ``is_phone_verified``) of an
     EXISTING account was just proven by a code, a link or a provider.
@@ -796,7 +840,10 @@ def claim_by_proof(
 
     Callers ask :func:`accepts_proof` first (:func:`account_for_proof` does):
     a row with a proven owner, its own strong credential or a blocker is never
-    handed over. Returns True when such a takeover happened, with
+    handed over. It is asked again here, once the row is locked; when the
+    answer became no, the ``invalid_credentials`` denial is raised with nothing
+    written, and a second try reaches the right account. *vouched_by* is the
+    organisation the caller asked with. Returns True when such a takeover happened, with
     ``user.account_claimed`` and an audit row written in the same transaction.
     A proven anchor is left as it is, and an account whose only way in is an
     organisation with this mailbox in its domain just gets the flag: it is the
@@ -822,6 +869,10 @@ def claim_by_proof(
     kind = "phone" if verified_flag == VERIFIED_FLAGS["phone"] else "email"
     with transaction.atomic(using=router.db_for_write(get_user_model())):
         lock_active(user, holds=kind)
+        if not accepts_proof(user, kind, vouched_by=vouched_by):
+            from stapel_auth.sessions.guard import stale_credential_error
+
+            raise stale_credential_error(user, None)
         proved = getattr(user, verified_flag, False)
         changed = {verified_flag}
         other = "email" if kind == "phone" else "phone"
@@ -937,6 +988,7 @@ __all__ = [
     "lock_row",
     "save_account",
     "mark_released",
+    "password_matches",
     "only_mailbox",
     "release_contact",
     "same_mailbox",

@@ -73,6 +73,8 @@ def apply_user_projection(payload: dict):
     from django.core.exceptions import ValidationError
     from django.db import router, transaction
 
+    from stapel_auth.sessions.services import lock_user
+
     from . import copies
 
     user_id = payload.get("user_id")
@@ -91,7 +93,9 @@ def apply_user_projection(payload: dict):
     # of the same copy runs before or after, never in between.
     with transaction.atomic(using=using):
         try:
-            copy = User._default_manager.using(using).select_for_update().filter(pk=user_id).first()
+            # The package's one form of the user lock (sessions.services).
+            lock_user(user_id)
+            copy = User._default_manager.using(using).filter(pk=user_id).first()
         except (ValueError, ValidationError):
             if active is False:
                 logger.warning("user projection: unusable user_id in an inactive payload, ignored")

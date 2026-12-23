@@ -704,7 +704,7 @@ class SSOUserService:
                 release_contact(
                     'email', attrs['email'], keep=existing, only=yields_to_proof
                 )
-                claim_by_proof(existing, 'is_email_verified')
+                claim_by_proof(existing, 'is_email_verified', vouched_by=org)
             return existing, False
 
         if request_user is not None and getattr(

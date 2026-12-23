@@ -100,8 +100,11 @@ def _materialize_field(user) -> None:
         return
     from stapel_auth.accounts import lock_row, save_account
 
+    # The lock first: two changes at once each see what the other assigned.
+    if not lock_row(user):
+        return
     roles = staff_roles_for(user)
-    if lock_row(user) and list(user.staff_roles or []) != roles:
+    if list(user.staff_roles or []) != roles:
         user.staff_roles = roles
         save_account(user, "staff_roles")
 
@@ -128,18 +131,19 @@ def assign_staff_role(user, role_name: str, assigned_by=None):
             f"unknown staff role {role_name!r} — define it in "
             f"STAPEL_ACCESS['ROLES'] (deploy config) before assigning"
         )
-    if not (user.is_staff or user.is_superuser):
-        raise StaffRoleTargetNotStaffError(
-            f"user {user.pk} is not staff — staff roles are assigned to "
-            f"staff accounts only (make the user staff first)"
-        )
-
     from stapel_core.comm import emit
 
+    from stapel_auth.accounts import lock_row
     from stapel_auth.events import EVENT_STAFF_ROLE_ASSIGNED
     from stapel_auth.models import StaffRoleAssignment
 
     with transaction.atomic():
+        # Decided on the stored row: *user* may have been read before a demotion.
+        if not lock_row(user) or not (user.is_staff or user.is_superuser):
+            raise StaffRoleTargetNotStaffError(
+                f"user {user.pk} is not staff — staff roles are assigned to "
+                f"staff accounts only (make the user staff first)"
+            )
         assignment, created = StaffRoleAssignment.objects.get_or_create(
             user=user,
             role_name=role_name,
@@ -170,10 +174,12 @@ def revoke_staff_role(user, role_name: str, revoked_by=None) -> bool:
     """
     from stapel_core.comm import emit
 
+    from stapel_auth.accounts import lock_row
     from stapel_auth.events import EVENT_STAFF_ROLE_REVOKED
     from stapel_auth.models import StaffRoleAssignment
 
     with transaction.atomic():
+        lock_row(user)
         deleted, _ = StaffRoleAssignment.objects.filter(
             user=user, role_name=role_name
         ).delete()

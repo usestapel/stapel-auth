@@ -13,15 +13,21 @@ from pathlib import Path
 import stapel_auth
 
 #: Names an account goes by in this package.
-ACCOUNT = re.compile(r"(^|[._])(user|guest|survivor|owner|holder|account|member|winner|known)$")
+ACCOUNT = re.compile(r"(^|[._])(user|guest|survivor|owner|holder|account|member|winner|known|copy)$")
 ACCOUNT_MODEL = re.compile(r"\b(User|U|UserModel|user_model|get_user_model\(\)|users_by_\w+\(.*\))(?=\.|\b$)")
 LOCKS = {"lock_row", "lock_active"}
 
 #: Functions that write one column whose value does not come from the row.
 ONE_COLUMN = {
     "sessions/services.py::stamp_last_login",
-    "activation.py::deactivate_user",
-    "activation.py::reactivate_user",
+}
+#: Writers of a user copy at a service that does not own the accounts. Their
+#: callers hold the row's lock from the decision to the write: named here,
+#: with the lock each takes.
+COPIES = {"projection/copies.py::set_active", "projection/copies.py::drop_privileges"}
+COPY_WRITERS = {
+    "projection/handlers.py::apply_user_projection": "lock_user",
+    "projection/reconcile.py::reconcile": "select_for_update",
 }
 #: The one save of an account.
 SAVES = {"accounts.py::save_account"}
@@ -124,13 +130,17 @@ def violations(root):
             named = any(word.arg == "update_fields" for word in call.keywords)
             if not named and target not in whole:
                 found.append(f"{name}:{call.lineno} {target}.save() without update_fields")
-            if ACCOUNT.search(target) and name not in SAVES | ONE_COLUMN:
+            if ACCOUNT.search(target) and name not in SAVES | ONE_COLUMN | COPIES:
                 found.append(f"{name}:{call.lineno} {target}.save() outside save_account")
+        for call in _calls(function, {"check_password"}):
+            # hashers.check_password(raw, hash) is a bare name and writes nothing.
+            if isinstance(call.func, ast.Attribute) and ast.unparse(call.func.value) != "hashers":
+                found.append(f"{name}:{call.lineno} {ast.unparse(call.func)}() may save a new hash without the lock")
         for call in _calls(function, {"update", "bulk_update", "bulk_create", "update_or_create", "get_or_create"}):
             chain = ast.unparse(call.func)
             if ACCOUNT_MODEL.search(chain) or chain.split(".")[0] in aliases:
                 found.append(f"{name}:{call.lineno} {chain}() on the account model")
-        if name in SAVES | ONE_COLUMN:
+        if name in SAVES | ONE_COLUMN | COPIES:
             continue
         for call in [*_calls(function, {"save_account"}), *(
             c for c in _calls(function, {"save"})
@@ -168,7 +178,23 @@ def test_an_account_is_written_under_its_lock_by_named_fields():
 
 def test_the_lists_name_functions_that_exist():
     names = {name for name, _ in _functions(Path(stapel_auth.__file__).parent)}
-    assert SAVES | ONE_COLUMN | set(OTHER_ROWS) <= names
+    assert SAVES | ONE_COLUMN | COPIES | set(COPY_WRITERS) | set(OTHER_ROWS) <= names
+
+
+def test_the_writers_of_a_copy_hold_its_lock():
+    root = Path(stapel_auth.__file__).parent
+    functions = dict(_functions(root))
+    writing = {
+        name for name, function in functions.items()
+        if name not in COPIES and _calls(function, {n.split("::")[1] for n in COPIES})
+    }
+    # The handler's decision helper runs inside apply_user_projection only.
+    assert writing == {"projection/handlers.py::_settled_here", "projection/reconcile.py::reconcile"}
+    assert {
+        name for name, function in functions.items() if _calls(function, {"_settled_here"})
+    } == {"projection/handlers.py::apply_user_projection"}
+    for name, lock in COPY_WRITERS.items():
+        assert _calls(functions[name], {lock}), name
 
 
 def test_what_the_rule_finds(tmp_path):
@@ -181,9 +207,11 @@ def test_what_the_rule_finds(tmp_path):
         "def new_row(thing):\n    thing.save()\n"
         "def right(user):\n    with atomic():\n        lock_active(user)\n        user.email = 1\n"
         "        save_account(user, 'email')\n"
+        "def hashes(user):\n    return user.check_password('x')\n"
+        "def copied(copy):\n    copy.save(update_fields=['is_active'])\n"
         "def asked(user):\n    if lock_row(user) and user.email:\n        user.email = 1\n        save_account(user, 'email')\n"
     )
     found = violations(tmp_path)
     assert {line.split("::")[1].split(":")[0] for line in found} == {
-        "whole", "unlocked", "early", "one_side", "queryset", "new_row",
+        "whole", "unlocked", "early", "one_side", "queryset", "new_row", "hashes", "copied",
     }

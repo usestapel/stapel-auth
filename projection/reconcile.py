@@ -16,7 +16,7 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import router, transaction
+from django.db import connections, router, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -155,7 +155,9 @@ def reconcile(statuses: dict, *, apply: bool = False) -> dict:
         with transaction.atomic(using=using):
             rows = User._default_manager.using(using).filter(pk__in=batch).order_by("pk")
             if apply:
-                rows = rows.select_for_update()
+                rows = rows.select_for_update(
+                    no_key=connections[using].features.has_select_for_no_key_update
+                )
             found = 0
             for copy in rows:
                 found += 1
