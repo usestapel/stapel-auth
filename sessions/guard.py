@@ -35,12 +35,15 @@ Which paths the *flags* gate is a deployment choice, see
 :func:`first_login_gate_applies`. ``is_active`` is not configurable.
 """
 
+from contextlib import contextmanager
+
 from stapel_core.django.api.errors import StapelServiceError
 
 __all__ = [
     "SessionPath",
     "SessionIssuanceDenied",
     "account_disabled_error",
+    "audited_refusal",
     "denial_redirect_url",
     "first_login_error",
     "first_login_gate_applies",
@@ -213,6 +216,8 @@ class SessionIssuanceDenied(StapelServiceError):
         self.expires_in = expires_in
         #: The credential was good when it was checked and is not any more.
         self.stale = stale
+        #: The disabled account, for :func:`audited_refusal`.
+        self.user = None
 
 
 def account_disabled_error(user) -> SessionIssuanceDenied | None:
@@ -226,7 +231,29 @@ def account_disabled_error(user) -> SessionIssuanceDenied | None:
 
     if getattr(user, "is_active", True):
         return None
-    return SessionIssuanceDenied(401, ERR_401_ACCOUNT_DISABLED)
+    denied = SessionIssuanceDenied(401, ERR_401_ACCOUNT_DISABLED)
+    denied.user = user
+    return denied
+
+
+@contextmanager
+def audited_refusal(request, path: str):
+    """Audit a proof that an inactive account refused (``login_denied``, as the
+    session minter does). Goes AROUND the transaction that decides who holds
+    the contact: the refusal rolls that back, and the row is written after.
+    It is the only thing written; no event, notification or lockout count.
+    """
+    try:
+        yield
+    except SessionIssuanceDenied as denied:
+        if denied.user is not None:
+            from stapel_auth.sessions.services import AuditService
+
+            AuditService.log(
+                "login_denied", user=denied.user, request=request,
+                reason=denied.error_key, path=path,
+            )
+        raise
 
 
 def first_login_gate_applies(path: str) -> bool:

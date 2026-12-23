@@ -367,6 +367,10 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 if disabled is not None:
                     from stapel_auth.hosts import frontend_url_for
 
+                    AuditService.log(
+                        "login_denied", user=owner, request=request,
+                        reason=disabled.error_key, path=SessionPath.QR_SESSION_SHARE,
+                    )
                     return HttpResponseRedirect(
                         denial_redirect_url(
                             disabled,

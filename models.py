@@ -187,7 +187,8 @@ class AuthenticatorChangeStatus(models.TextChoices):
     COMPLETED = 'completed', 'Completed'
     CANCELLED = 'cancelled', 'Cancelled'
     EXPIRED = 'expired', 'Expired'
-    # Due, but the new value belonged to another account by then.
+    # Due, but the new value belonged to another account by then, or the
+    # account was inactive.
     FAILED = 'failed', 'Failed'
 
 

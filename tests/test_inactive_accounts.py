@@ -246,6 +246,39 @@ REFUSING = {
 }
 
 
+#: Doors that end in a session record the refusal: one ``login_denied`` audit
+#: row on the inactive account. The others answered before one was asked for.
+AUDITED = {
+    "email code": "otp_email",
+    "phone code": "otp_phone",
+    "password reset by email": "password_reset",
+    "password reset by phone": "password_reset",
+    "oauth login": "oauth_login",
+    "oauth callback": "oauth_callback",
+    "qr": "qr_session_share",
+}
+
+
+def _refuse_without_a_trace(name, holder, present, expected):
+    """The answer, and that nothing but the named audit row came of it."""
+    before = _everything()
+    with patch("stapel_core.notifications.request_notification") as notify:
+        resp = present()
+    after = _everything()
+    _assert_refused(resp, expected)
+    denied = {
+        key: row for key, row in after.items()
+        if key not in before and key[0] == "authentication.AuthAuditLog"
+        and row["event_type"] == "login_denied"
+    }
+    assert [(row["user_id"], row["metadata"]) for row in denied.values()] == [
+        (holder.pk, {"reason": "error.401.account_disabled", "path": path})
+        for path in [AUDITED.get(name)] if path
+    ]
+    assert _changes(before, {key: row for key, row in after.items() if key not in denied}) == set()
+    assert not notify.called
+
+
 def _assert_refused(resp, expected):
     form, status, text = expected
     assert resp.status_code == status, getattr(resp, "content", resp)
@@ -268,13 +301,9 @@ def test_a_refusal_writes_nothing(name, shape, caller):
     )
     client = _caller(caller)
     present = prepare(client, holder)
-    before = _everything()
-    resp = present()
-    after = _everything()
     if name == "magic link" and caller == "guest":
         expected = ("redirect", 302, "error=account_conflict")  # the link is another account's
-    _assert_refused(resp, expected)
-    assert _changes(before, after) == set()
+    _refuse_without_a_trace(name, holder, present, expected)
 
 
 @pytest.mark.parametrize("name", ["oauth login", "oauth callback", "sso"])
@@ -288,9 +317,7 @@ def test_a_provider_identity_of_an_inactive_account_is_refused_without_a_write(n
         from stapel_auth.models import OrgMembership
 
         OrgMembership.objects.create(user=holder, org=Organization.objects.get(), sso_subject_id="s-1")
-    before = _everything()
-    _assert_refused(present(), expected)
-    assert _changes(before, _everything()) == set()
+    _refuse_without_a_trace(name, holder, present, expected)
 
 
 @KINDS
@@ -345,6 +372,66 @@ def test_the_two_writers_refuse_an_inactive_row():
     with pytest.raises(SessionIssuanceDenied):
         merge_anonymous_into(guest.pk, holder, "is_email_verified")
     assert _changes(before, _everything()) == set()
+
+
+@pytest.mark.parametrize("shape", REFUSING)
+def test_a_magic_link_request_answers_alike_whoever_holds_the_address(shape):
+    """An address of a refusing account, with an active one behind it that a
+    link would otherwise reach, an address that gets a link, and an unknown
+    one; and the same again once the hourly cap is spent."""
+    fields = REFUSING[shape]
+    _row(email=EMAIL, is_email_verified=fields["verified"], is_anonymous=fields["is_anonymous"])
+    _row("behind", active=True, email=EMAIL)
+    _row("reached", active=True, email="reached@example.com")
+    sent, answers = {}, {}
+    with override_settings(STAPEL_AUTH={**AUTH, "MAGIC_LINK_RATE_LIMIT_PER_HOUR": 1}):
+        for address in (EMAIL, "reached@example.com", "nobody@example.com"):
+            with patch("stapel_core.notifications.request_notification") as notify:
+                answers[address] = [
+                    (resp.status_code, resp.content, dict(resp.headers), resp.cookies.output())
+                    for resp in (
+                        APIClient().post(reverse("magic_request"), {"email": address}, format="json")
+                        for _ in range(2)
+                    )
+                ]
+            sent[address] = notify.call_count
+    assert sent == {EMAIL: 0, "reached@example.com": 1, "nobody@example.com": 0}
+    assert [status for status, *_ in answers[EMAIL]] == [200, 429]
+    assert answers[EMAIL] == answers["reached@example.com"] == answers["nobody@example.com"]
+
+
+@KINDS
+def test_a_due_change_is_not_applied_to_an_account_that_became_inactive(kind):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from stapel_auth.models import AuthenticatorChangeRequest
+    from stapel_auth.tasks import execute_pending_changes
+
+    now = timezone.now()
+    row = _row(**{kind: CONTACT[kind], accounts.VERIFIED_FLAGS[kind]: True})
+    new = "+13125550199" if kind == "phone" else "new@example.com"
+    other = _row("beside", active=True, **{kind: new})
+    request = AuthenticatorChangeRequest.objects.create(
+        user=row, change_type=kind, old_value=CONTACT[kind], new_value=new,
+        scheduled_at=now - timedelta(minutes=1), new_value_proved_at=now, notification_day_13_sent=True,
+    )
+    before = User.objects.filter(pk=row.pk).values().get()
+    with override_settings(STAPEL_AUTH={**AUTH, "AUTH_DELAYED_CONTACT_CHANGE": True}), \
+         patch("stapel_core.notifications.request_notification") as notify:
+        assert execute_pending_changes() == 0
+        assert accounts.contact_reserved(kind, new) is False
+        assert execute_pending_changes() == 0
+    request.refresh_from_db()
+    assert (request.status, request.completed_at) == ("failed", None)
+    assert User.objects.filter(pk=row.pk).values().get() == before
+    other.refresh_from_db()
+    assert getattr(other, kind) == new
+    [record] = AuthAuditLog.objects.all()
+    assert (record.event_type, record.user_id) == ("contact_change_rejected", row.pk)
+    assert record.metadata == {"contact": kind, "reason": "account_inactive"}
+    assert not notify.called and not _events("user.contact_released")
 
 
 # ── an inactive guest row that never proved the contact ──────────────────────

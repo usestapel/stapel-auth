@@ -288,14 +288,16 @@ def execute_pending_changes():
     overdue ones are rejected first (``_reject_inapplicable``). A phone/e-mail
     change is applied only when its last warning (day 13) was sent: when
     ``send_change_notifications`` was not running, the change waits for it and
-    then for ``NOTICE_LEAD`` more.
+    then for ``NOTICE_LEAD`` more. One of an account that is inactive by then
+    is not applied: the request becomes ``failed``, with an audit row
+    (``contact_change_rejected``) and no notification.
     """
     from django.db.models import Q
 
     from .accounts import contact_transaction
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
     from .otp.services import AuthenticatorChangeService
-    from .sessions.services import lock_user
+    from .sessions.services import AuditService, lock_user
 
     now = timezone.now()
     _reject_inapplicable(now)
@@ -323,6 +325,7 @@ def execute_pending_changes():
                     scheduled_at__lte=now,  # a late notice may have moved it
                 )
                 user = req.user
+                inactive = False
 
                 if req.change_type == "totp":
                     # No "new value" to apply — TOTP delayed mode is a
@@ -336,6 +339,15 @@ def execute_pending_changes():
 
                     TOTPService.force_disable(user)
                     applied = True
+                elif not user.is_active:
+                    # A proof does not change an inactive account; the request
+                    # ends here instead of waiting for it to come back.
+                    AuditService.log(
+                        "contact_change_rejected", user=user,
+                        contact=req.change_type, reason="account_inactive",
+                    )
+                    inactive = True
+                    applied = False
                 else:
                     applied = AuthenticatorChangeService.apply_if_available(
                         user, req.change_type, req.new_value
@@ -350,7 +362,8 @@ def execute_pending_changes():
                 req.save(update_fields=['status', 'completed_at'])
 
             if not applied:
-                AuthenticatorChangeService.notify_not_applied(req, "not_available")
+                if not inactive:
+                    AuthenticatorChangeService.notify_not_applied(req, "not_available")
                 continue
 
             # Notify. Phone/email changes notify BOTH the old and new

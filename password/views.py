@@ -57,6 +57,7 @@ from stapel_auth.sessions.serializers import (
 from stapel_auth.sessions.guard import (
     SessionPath,
     account_disabled_error,
+    audited_refusal,
     first_login_error,
 )
 from stapel_auth.sessions.services import current_session_jti
@@ -498,11 +499,12 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             data=request.data
         )
         serializer.is_valid(raise_exception=True)
-        user = PasswordService.reset_verify(
-            email=serializer.validated_data["email"],
-            code=serializer.validated_data["code"],
-            new_password=serializer.validated_data["new_password"],
-        )
+        with audited_refusal(request, SessionPath.PASSWORD_RESET):
+            user = PasswordService.reset_verify(
+                email=serializer.validated_data["email"],
+                code=serializer.validated_data["code"],
+                new_password=serializer.validated_data["new_password"],
+            )
         # Recovery, not admission. Through the one issuer, so the account
         # gate, the first-login policy, the tracked session, the audit event
         # and the login notification all happen exactly as on any other
@@ -574,11 +576,12 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             data=request.data
         )
         serializer.is_valid(raise_exception=True)
-        user = PasswordService.reset_verify(
-            phone=serializer.validated_data["phone"],
-            code=serializer.validated_data["code"],
-            new_password=serializer.validated_data["new_password"],
-        )
+        with audited_refusal(request, SessionPath.PASSWORD_RESET):
+            user = PasswordService.reset_verify(
+                phone=serializer.validated_data["phone"],
+                code=serializer.validated_data["code"],
+                new_password=serializer.validated_data["new_password"],
+            )
         # Same as the email path: recovery goes through the one issuer.
         access_token, refresh_token = _issue_session_tokens(
             user, request, path=SessionPath.PASSWORD_RESET

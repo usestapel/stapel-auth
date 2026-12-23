@@ -174,8 +174,12 @@ Fixed
   and then answer 401, and a signed-in guest that presented the proof was merged into
   the inactive account and removed. The answer is still 401
   `error.401.account_disabled` (a redirect with `error=account_disabled` after OAuth
-  or SSO); it now comes before anything is written, no `login_denied` audit row
-  included. A password reset is refused the same way before the password changes.
+  or SSO); it now comes before anything is written, and the `login_denied` audit row is
+  added after it, at the doors that wrote one. A password reset is refused the same
+  way before the password changes.
+- `execute_pending_changes` does not apply a due phone or e-mail change to an account
+  that is inactive by then: the request becomes `failed`, with an audit row
+  `contact_change_rejected` (`reason: account_inactive`).
 - An inactive guest row with an unverified contact no longer stands in the way of the
   person who proves it: it loses the contact and stays inactive, and the person signs
   in to the active account that has the contact or registers.
@@ -321,6 +325,9 @@ Upgrading
 - An account in the grace period of a closure cannot sign in to cancel it:
   stapel-gdpr deactivates it when the closure starts. This is unchanged; a
   stapel-gdpr release will follow.
+- A guest account in that grace period with an unproved contact loses the contact to
+  whoever proves it, who gets a new account; the closing account goes on to its
+  erasure as requested.
 - `self_merged_ledger_rows` above 0: each row is an account an earlier release
   removed when a guest confirmed the contact it already held. The record has its id,
   the time and the door. Its e-mail, phone and username can still be in the
