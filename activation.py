@@ -42,11 +42,18 @@ Two things the observer deliberately cannot see, both by construction:
 
 * ``QuerySet.update()`` (and ``bulk_update``) bypass model signals — a mass
   ``User.objects.filter(...).update(is_active=False)`` deactivates silently.
-  Use :func:`deactivate_user` for that; documented, not papered over.
+  Use :func:`deactivate_user` per account, or call :func:`settle_deactivated`
+  with the ids after the update: it revokes the sessions and tells the other
+  services' token checks, but announces no event.
 * ``reason`` / ``actor`` are not fields, so a bare ``user.is_active = False;
   user.save()`` carries neither. :func:`deactivate_user` stashes them on the
   instance for the observer to pick up; the flag-flip path emits the event
   without them, which is exactly what the schema's optional fields mean.
+
+**The sessions end with the flag.** The same observer revokes every session of
+the account on ``True -> False``, in the transaction that writes the flag, so
+the admin checkbox and a host's own ``save()`` do it too. A reactivated
+account signs in again.
 
 Atomicity: ``post_save`` fires *outside* the transaction ``Model.save()``
 opens for itself, so the emit is atomic with the write only when the caller
@@ -72,6 +79,7 @@ __all__ = [
     "is_deactivated",
     "reactivate_user",
     "register_activation_observer",
+    "settle_deactivated",
 ]
 
 #: The account is admitted (``is_active=True``).
@@ -118,7 +126,8 @@ def deactivate_user(user, *, reason: str | None = None, actor=None) -> bool:
     """Administratively deactivate *user*. Returns True on a real transition.
 
     Reversible by :func:`reactivate_user`; nothing is deleted, here or
-    downstream. An already-deactivated user is a no-op returning False with
+    downstream. The account's sessions are revoked and stay revoked: after a
+    reactivation the person signs in again. An already-deactivated user is a no-op returning False with
     no event — the caller may retry freely.
 
     ``reason`` (open vocabulary) and ``actor`` (the staff user who did it)
@@ -161,6 +170,54 @@ def reactivate_user(user, *, actor=None) -> bool:
     return True
 
 
+def settle_deactivated(user_ids=None, *, dry_run: bool = False) -> dict:
+    """Do for accounts deactivated past the observer what it would have done.
+
+    Call it with the ids after ``QuerySet.update(is_active=False)`` or
+    ``bulk_update``, which send no signals. Without ids it takes every inactive
+    account that still has a live session. For each: sessions revoked, account
+    listeners told (``"deactivated"``), and the deactivation published to the
+    services that verify this issuer's tokens. An account that is active by
+    now is left alone. Idempotent. No event is emitted: run
+    ``emit_user_projection`` for the copies in other services.
+
+    Returns ``{"accounts": n, "sessions": n}``: the inactive accounts taken
+    and the live sessions they had. *dry_run* counts and writes nothing.
+    """
+    from django.contrib.auth import get_user_model
+    from django.utils import timezone
+    from stapel_core.django.jwt.deactivation import deactivate_user as publish
+
+    from .models import UserSession
+    from .sessions.services import SessionService, notify_account_event
+
+    User = get_user_model()
+    live = UserSession.objects.filter(
+        user__is_active=False, is_revoked=False, expires_at__gt=timezone.now()
+    )
+    if user_ids is None:
+        ids = list(live.order_by("user_id").values_list("user_id", flat=True).distinct())
+    else:
+        ids = list(user_ids)
+    done = {"accounts": 0, "sessions": 0}
+    for user_id in ids:
+        with transaction.atomic():
+            row = (
+                User._default_manager.select_for_update()
+                .filter(pk=user_id, is_active=False).values("pk").first()
+            )
+            if row is None:
+                continue
+            done["accounts"] += 1
+            done["sessions"] += live.filter(user_id=user_id).count()
+            if dry_run:
+                continue
+            SessionService.revoke_deactivated(row["pk"])
+            publish(row["pk"])
+        notify_account_event("deactivated", row["pk"])
+    return done
+
+
 # ── the observer ────────────────────────────────────────────────────────────
 
 
@@ -194,7 +251,8 @@ def _remember_activation_state(sender, instance, raw=False, update_fields=None,
 
 def _emit_activation_transition(sender, instance, created=False, raw=False,
                                 **kwargs):
-    """``post_save``: emit iff ``is_active`` actually flipped."""
+    """``post_save``: emit iff ``is_active`` actually flipped; a deactivation
+    also revokes the account's sessions."""
     was = getattr(instance, _WAS_ACTIVE, _UNSET)
     if was is not _UNSET:
         delattr(instance, _WAS_ACTIVE)
@@ -217,9 +275,10 @@ def _emit_activation_transition(sender, instance, created=False, raw=False,
         reason = getattr(instance, _PENDING_REASON, None)
         if reason is not None:
             payload["reason"] = str(reason)
-        from .sessions.services import notify_account_event
+        from .sessions.services import SessionService, notify_account_event
 
         user_id = instance.pk
+        SessionService.revoke_deactivated(user_id)
         transaction.on_commit(lambda: notify_account_event("deactivated", user_id))
     emit(  # emit-check: ok — post_save receiver; deactivate_user/reactivate_user and the admin change-form hold the atomic that performs the is_active write
         event,

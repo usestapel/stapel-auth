@@ -4814,6 +4814,19 @@
               "error.400.no_verified_contact"
             ]
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-stapel-errors": [
+              "error.401.account_disabled"
+            ]
+          },
           "403": {
             "content": {
               "application/json": {
@@ -7441,7 +7454,10 @@
                 }
               }
             },
-            "description": ""
+            "description": "",
+            "x-stapel-errors": [
+              "error.401.account_disabled"
+            ]
           },
           "404": {
             "content": {
@@ -9753,6 +9769,7 @@
             },
             "description": "",
             "x-stapel-errors": [
+              "error.401.account_disabled",
               "error.401.refresh_invalid",
               "error.401.refresh_not_provided",
               "error.401.refresh_revoked"
@@ -9820,6 +9837,7 @@
             },
             "description": "",
             "x-stapel-errors": [
+              "error.401.account_disabled",
               "error.401.refresh_invalid",
               "error.401.refresh_not_provided",
               "error.401.refresh_revoked"
@@ -12823,7 +12841,7 @@
           },
           "outcome": {
             "type": "string",
-            "description": "What the report may say — pending, complete, or incomplete. Never complete while an owner is unanswered or completeness was waived",
+            "description": "What the report may say — pending, complete, or incomplete. Never complete while an owner is unanswered or completeness was waived; incomplete also when an account closure completed while the issuer was not confirmed",
             "example": "incomplete"
           },
           "completed_at": {

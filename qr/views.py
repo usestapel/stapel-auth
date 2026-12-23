@@ -161,6 +161,28 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         return response
 
     @staticmethod
+    def _account_still_active(request, data: dict) -> bool:
+        """Whether the account ``confirm`` minted the pair for may still
+        receive it. When it was deactivated or deleted since, the pair is
+        blacklisted and the refusal audited."""
+        from django.contrib.auth import get_user_model
+
+        from stapel_auth.sessions.services import TokenService
+
+        user = get_user_model().objects.filter(pk=data.get("fulfilled_user_id")).first()
+        if user is not None and user.is_active:
+            return True
+        for token in (data.get("access_token"), data.get("refresh_token")):
+            if token:
+                TokenService.blacklist_token(token)
+        if user is not None:
+            AuditService.log(
+                "login_denied", user=user, request=request,
+                reason="account_disabled", path="qr_login_request",
+            )
+        return False
+
+    @staticmethod
     def _nonce_cookie_name(key: str) -> str:
         return f"stapel_qr_{key}"
 
@@ -214,6 +236,13 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         if data["status"] == QRStatus.FULFILLED:
             access_token = data.get("access_token")
             refresh_token = data.get("refresh_token")
+            if access_token and not self._account_still_active(request, data):
+                QRAuthService.delete(key)
+                return StapelResponse(
+                    self.get_status_response_serializer_class()(
+                        QRStatusResponse(status=QRStatus.EXPIRED)
+                    )
+                )
             # Create session for the polling device (once — key is deleted after)
             if access_token and data.get("fulfilled_user_id"):
                 try:

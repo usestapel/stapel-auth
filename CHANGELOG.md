@@ -1,5 +1,104 @@
 # Changelog
 
+## [Unreleased]
+
+Patch. No migration, no new setting, no new error key. Contract: paths,
+parameters and bodies are unchanged; `docs/schema.v2.json` lists
+`error.401.account_disabled` under 401 of `token/refresh/`, `qr/{key}/confirm/`
+and `password/change/otp/verify/`. `docs/schema*.json` also carry one
+description from stapel-gdpr 0.10.0. Every deployment should take it, the issuer and every service that
+installs `stapel_auth.projection`, and follow "Upgrade" below.
+
+### Fixed
+
+- `token/refresh/` refuses an inactive account with 401
+  `error.401.account_disabled`, the answer of every sign-in door, before
+  anything is minted or rotated. The account's sessions are revoked, the
+  presented token is blacklisted and `login_denied` (path `token_refresh`) is
+  audited in the same step.
+- Deactivating an account revokes its sessions, whoever writes the flag:
+  `deactivate_user`, the admin checkbox, a host's own `save()`. The rows and
+  their `user.session_revoked` events commit with the flag. **A reactivated
+  account signs in again.** `QuerySet.update()` sends no signal: call the new
+  `stapel_auth.settle_deactivated(ids)` after it.
+- `create_tokens_for_user` raises `SessionIssuanceDenied` for an inactive
+  account, so the callers that mint outside the session minter refuse too.
+- A QR sign-in confirmed before the account was deactivated or deleted is not
+  handed over: the polling device gets `expired`.
+- `stapel_auth.projection` applies the issuer's `is_active` to a copy in both
+  directions. An inactive payload never raises, so it is never retried or
+  parked, and makes no row where there is none. An erased or inactive copy
+  never takes identity from an event; an inactive one takes the status and
+  loses privileges the payload no longer has. A payload in erased shape
+  anonymises the copy. An active event is ignored while the issuer's
+  revocation store says the account is deactivated or deleted.
+
+### Added
+
+- `manage.py reconcile_user_activation`, in the issuer and in every service
+  with the projection app: repairs copies that diverged before this release
+  and sorts parked `user.*` events. Files in, counts out; a dry run unless
+  `--apply`. MODULE.md, "Repairing the copies".
+
+### Upgrade
+
+Release this version to every service first. A service left on an older one
+goes on parking inactive events.
+
+1. On the issuer, end the sessions of accounts that were inactive already
+   (the first line only counts):
+
+       manage.py reconcile_user_activation --end-inactive-sessions
+       manage.py reconcile_user_activation --end-inactive-sessions --apply
+
+2. **Do not replay parked `user.created` / `user.updated` events: purge
+   them.** They may carry outdated identity. To see what is parked, save the
+   dead-letter queue of those two topics as one JSON event per line and count
+   it in the service that parked it (reads only):
+
+       manage.py reconcile_user_activation --inspect-events parked.jsonl
+
+   Then purge the two dead-letter queues with your broker's own tool.
+
+3. On the issuer, write the list of accounts and copy it to each service. It
+   holds ids and flags only. Write it again if more than a few minutes pass:
+
+       manage.py reconcile_user_activation --export users-status.csv
+
+4. In each service, look, then apply:
+
+       manage.py reconcile_user_activation --status users-status.csv
+       manage.py reconcile_user_activation --status users-status.csv --apply --actor "$USER"
+
+   The first prints (numbers are yours):
+
+       status file: 1204 account(s), exported_at=2026-01-02T03:04:05+00:00
+       user copies:
+         activate  : 3
+         deactivate: 11
+         erase     : 0
+         unchanged : 902
+         held      : 0
+         absent    : 288
+         unlisted  : 0
+       DRY RUN: nothing was changed. Run again with --apply to write.
+
+   The second prints the counts again and the audit line. A third run reports
+   `activate`, `deactivate` and `erase` as 0.
+5. On the issuer, announce every account once, so the copies whose events were
+   purged get current values: `manage.py emit_user_projection`.
+6. Tell support: a reactivated person has to sign in again.
+
+### Known limits
+
+- Events carry no per-user version, so their order is not guaranteed: an old
+  event replayed out of order can still move the status of a copy, or put an
+  older address on an active one, until the next event or reconcile run.
+- What an inactive copy missed (an address changed meanwhile) arrives with the
+  next event or the person's next token, not with the reactivation.
+- A sign-in that passed its check just before the deactivation committed can
+  leave a session behind; its first refresh is refused and ends it.
+
 ## [0.57.1] — 2026-12-16
 
 Patch (0.57.1). Requires stapel-core >= 0.104.1 (was 0.103.0): 0.104.0 lost

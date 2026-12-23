@@ -1,17 +1,31 @@
 """Apply the owner's user facts to this service's shadow ``users`` row.
 
-The handler is four lines of routing around one call, and that is the point.
-``get_or_create_user_from_jwt`` is the function the JWT middleware already
-uses to materialise a shadow row from a token's claims; the event payload is
-the same claim set (``serialize_user_to_jwt_data`` on the owner's side), so
-the event path and the token path are literally the same writer reached two
-ways. Nothing here decides what a shadow user looks like — if it did, the
-two would drift the first time a claim was added.
+Two questions, answered in this order.
 
-Idempotency comes free from the same place: the function is a get-or-create
-that field-syncs an existing row. A redelivered event, a replay of the whole
-table, or an event for a user this service already minted from a JWT all end
-in the same row with the same values.
+**May this row be written, and is the account active?** Answered here
+(:func:`apply_user_projection`), because core's writer refuses an inactive
+identity and never moves ``is_active`` on an existing row: it serves token
+claims, which must not decide that. An event is the issuer's own statement, so
+its ``is_active`` overrides the copy's in both directions.
+
+**What does the row look like?** Answered by ``get_or_create_user_from_jwt``,
+the function the JWT middleware materialises a shadow row with; the event
+payload is the same claim set (``serialize_user_to_jwt_data`` on the owner's
+side). Only an active account on an active (or missing) copy gets that far.
+
+| copy | payload | result |
+|---|---|---|
+| erased | any | nothing written (a flag still up goes down) |
+| any other | erased shape | the copy is anonymised |
+| missing | erased shape or inactive | nothing; no row is inserted |
+| any | inactive | ``is_active`` off, privileges only removed, no identity |
+| any | active, but the issuer's revocation store says deactivated or deleted | nothing: the event is older |
+| inactive | active | ``is_active`` on, privileges only removed, no identity |
+| active or missing | active | core's get-or-create and field sync |
+
+Every row of the table is idempotent, and an inactive payload never raises, so
+it is never retried or parked. Events carry no per-user version: one replayed
+out of order can still move an active or inactive copy until the next event.
 """
 
 import logging
@@ -40,14 +54,18 @@ def _is_shadow_store() -> bool:
 
 
 def apply_user_projection(payload: dict):
-    """Upsert the shadow user row described by *payload*. Returns the user.
+    """Apply *payload* to the local copy (the table in the module docstring).
+    Returns the copy, or ``None`` when there is none and none was made.
 
-    Raises when the row could not be materialised, so the caller's transport
+    Raises when an active account's row could not be materialised, or the
+    issuer's revocation store could not be read, so the caller's transport
     (the outbox relay in-process, the bus consumer across services) applies
     its own retry/DLQ policy instead of silently dropping a user a foreign
     key is about to need.
     """
-    from stapel_core.django.jwt.utils import get_or_create_user_from_jwt
+    from django.contrib.auth import get_user_model
+    from django.core.exceptions import ValidationError
+    from django.db import router, transaction
 
     user_id = payload.get("user_id")
     if not user_id:
@@ -58,11 +76,69 @@ def apply_user_projection(payload: dict):
             "this service owns its user table", user_id,
         )
         return None
+    active = payload.get("is_active")
+    if active is not None and not isinstance(active, bool):
+        raise ValueError(f"user projection event for {user_id}: is_active is not a boolean")
 
-    user = get_or_create_user_from_jwt(payload)
+    User = get_user_model()
+    using = router.db_for_write(User)
+    # The row stays locked from the decision to the last write, so an erasure
+    # of the same copy runs before or after, never in between.
+    with transaction.atomic(using=using):
+        try:
+            copy = User._default_manager.using(using).select_for_update().filter(pk=user_id).first()
+        except (ValueError, ValidationError):
+            if active is False:
+                logger.warning("user projection: unusable user_id in an inactive payload, ignored")
+                return None
+            raise
+        if _settled_here(copy, user_id, payload, active):
+            return copy
+        user = _materialise(payload) if copy is not None else None
+    if copy is None:
+        user = _materialise(payload)
     if user is None:
         raise RuntimeError(f"could not project user {user_id} into the local store")
     return user
+
+
+def _materialise(payload: dict):
+    from stapel_core.django.jwt.utils import get_or_create_user_from_jwt
+
+    return get_or_create_user_from_jwt(payload)
+
+
+def _settled_here(copy, user_id, payload: dict, active) -> bool:
+    """Apply the account's status to *copy*. False: core's writer goes on."""
+    from . import copies
+
+    if copy is not None and copies.is_erased(copy):
+        if active is False:
+            copies.set_active(copy, False)
+        return True
+    if copies.is_erased_payload(payload):
+        if copy is not None:
+            copies.erase(copy)
+        return True
+    if active is False:
+        if copy is not None:
+            copies.set_active(copy, False)
+            copies.drop_privileges(copy, payload)
+        return True
+    if copies.ended_at_issuer(user_id):
+        logger.info(
+            "user projection %s ignored: the issuer has deactivated or deleted "
+            "the account since this event", user_id,
+        )
+        return True
+    if copy is not None and not copy.is_active:
+        # Status only. The rest of the payload lands with the next event or
+        # with the person's next token.
+        if active is True:
+            copies.drop_privileges(copy, payload)
+            copies.set_active(copy, True)
+        return True
+    return False
 
 
 @on_action(EVENT_USER_CREATED)

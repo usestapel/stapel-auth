@@ -143,6 +143,8 @@ packages = [
     # service installs on its own (INSTALLED_APPS gets "stapel_auth.projection",
     # never "stapel_auth"), so it must ship as its own package directory.
     "stapel_auth.projection",
+    "stapel_auth.projection.management",
+    "stapel_auth.projection.management.commands",
     "stapel_auth.management",
     "stapel_auth.management.commands",
 ]

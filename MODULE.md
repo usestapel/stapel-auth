@@ -453,7 +453,7 @@ list. It is `stapel_core.django.jwt.utils.serialize_user_to_jwt_data(user)`
 verbatim — the same function that builds the claims a shadow row is
 otherwise made from — and the consumer applies it with
 `get_or_create_user_from_jwt`, the same function the JWT middleware applies a
-token with. Token-driven creation and event-driven creation are *the same two
+token with (for an active account; the status is decided first, see below). Token-driven creation and event-driven creation are *the same two
 functions reached two ways*; a claim added to one is a claim added to both,
 and `schemas/emits/user.created.json` is `additionalProperties: false` so a
 claim added without the schema fails every emit immediately.
@@ -462,6 +462,41 @@ claim added without the schema fails every emit immediately.
 is a get-or-create that field-syncs an existing row, so a redelivered event,
 a full replay, and a row this service already minted from a JWT all end in
 one row with the same values.
+
+**The account's status.** An event is the issuer's own statement, so its
+`is_active` overrides the copy's in both directions (a token's claim never
+does). `projection/handlers.py` decides this before core's writer runs:
+
+| Copy | Payload | Result |
+|---|---|---|
+| erased shape | any | nothing written (a flag still up goes down) |
+| any other | erased shape | the copy is anonymised |
+| none | erased shape, or inactive | nothing; no row is inserted |
+| any | inactive | `is_active` off, privileges only removed, no identity |
+| any | active, while the issuer's revocation store says deactivated or deleted | nothing: the event is older |
+| inactive | active | `is_active` on, privileges only removed, no identity |
+| active or none | active | core's get-or-create and field sync |
+
+An inactive payload never raises, so it is never retried or parked. Known
+limit: events carry no per-user version, so event order is not guaranteed. An
+old event replayed out of order can still move a copy's status, or put an older
+address on an active copy, until the next event. Do not replay parked `user.*`
+events; purge them and run `emit_user_projection` on the issuer.
+
+**Repairing the copies.** `manage.py reconcile_user_activation`; nothing is
+written to a database without `--apply`, and no service calls another.
+
+| Where | Arguments | What |
+|---|---|---|
+| issuer | `--export FILE` | `id,is_active,erased` of every account (no contact, no name) |
+| issuer | `--end-inactive-sessions [--apply]` | revokes live sessions of accounts that are inactive |
+| each service with copies | `--status FILE [--apply] [--actor NAME]` | counts, then writes: `activate`, `deactivate`, `erase` (anonymised), `unchanged`, `held` (the file says active, the revocation store says ended: left alone), `absent` (no copy here, none is made), `unlisted` (a copy the file does not name: left alone) |
+| each service with copies | `--inspect-events FILE [--status FILE]` | counts parked events (a JSON array or one JSON event per line) by what to do with them; never writes |
+
+An applied run locks the rows, decides again under the lock, can be repeated,
+and prints and logs (WARNING, `stapel_auth.projection.reconcile`) one audit
+line with who, when and the counts. The file is a snapshot: export right before
+applying.
 
 **Backfill.** The observer only sees writes made after it is installed, so
 accounts that predate the release are invisible to a consumer's table — the
@@ -496,7 +531,7 @@ three states that must never be spelled the same way apart:
 | State | Mechanism | Reversible | Announced by |
 |---|---|---|---|
 | `active` | `is_active=True` | — | — |
-| `suspended` | `is_active=False` — the session guard refuses admission on all 19 issuance paths (0.15.0) | **yes**, nothing is destroyed | `user.deactivated` |
+| `suspended` | `is_active=False` — every path that mints a token refuses (`tests/test_inactive_account_sessions.py: MINT_PATHS`), and the sessions are revoked | **yes**, nothing is destroyed | `user.deactivated` |
 | `deleted` | GDPR erasure (`erasure.py: erase_subject`) — rows removed | no | `gdpr.erasure.requested` / `user.deleted` (gdpr module) |
 
 `user.deactivated` is **not** a rename of `user.deleted`: consumers must
@@ -514,9 +549,20 @@ paths gate on, so this module and the guard cannot drift.
 with a checkbox in every admin, so the `pre_save`/`post_save` pair in
 `activation.py` (wired in `AppConfig.ready`) watches the real transition —
 the service functions, the admin, and a management shell all announce
-exactly once, and a no-op re-save announces nothing. Two documented blind
-spots: `QuerySet.update()`/`bulk_update` bypass model signals (use
-`deactivate_user`), and a bare field flip carries no `reason`/`actor` (both
+exactly once, and a no-op re-save announces nothing.
+
+**The sessions end with the flag.** On `True → False` the same observer revokes
+every session of the account in the transaction that writes the flag, and
+blacklists their tokens after the commit. A reactivation restores none of them:
+the person signs in again. `token/refresh/` refuses an inactive account by
+itself as well (401 `error.401.account_disabled`, sessions revoked,
+`login_denied` audited).
+
+Two documented blind spots: `QuerySet.update()`/`bulk_update` bypass model
+signals, so nothing is revoked or announced. Use `deactivate_user` per account,
+or call `settle_deactivated(ids)` after the update (sessions, OAuth
+connections, the revocation store; no event, so run `emit_user_projection`
+too). And a bare field flip carries no `reason`/`actor` (both
 payload fields are optional for exactly that reason).
 
 ### Staff roles — assignments + JWT transport (admin-suite AS-2)
@@ -1103,7 +1149,7 @@ billing / workspaces — copy this module, 4 steps):
 - **Don't add fields by editing models here.** Extra user fields go on your `AUTH_USER_MODEL` subclass of `AbstractStapelUser`. Auth-owned tables (sessions, audit log, ...) are upstream property — if they genuinely need a column, that is a contribution.
 - **Don't hardcode a new OAuth provider or verification factor into this repo's registries.** Register from your app via `OAUTH_PROVIDER_CLASSES` / `register_provider()` and `STAPEL_VERIFICATION['EXTRA_FACTORS']` / `register_factor()`.
 - **Don't bypass the feature gates.** To disable a method, flip its `AUTH_*` flag (and/or omit its URL factory); don't strip URLs from a vendored copy.
-- **Don't mint a session outside `_issue_session_tokens`.** Calling `create_tokens_for_user` (or `TokenService`) directly in a new login path re-opens the exact hole `sessions/guard.py` closes — an account that is deactivated or owes a first-login step walks straight in. Route it through the minter with a `SessionPath` label. If it genuinely resolves an intermediate, say so on the bypass roster in `tests/test_session_issuance_gate.py`; the roster is what turns "we remember which bypasses are legitimate" into a failing build.
+- **Don't mint a session outside `_issue_session_tokens`.** Calling `create_tokens_for_user` (or `TokenService`) directly in a new login path re-opens the exact hole `sessions/guard.py` closes — an account that owes a first-login step walks straight in (only `is_active` is checked there too). Route it through the minter with a `SessionPath` label. If it genuinely resolves an intermediate, say so on the bypass roster in `tests/test_session_issuance_gate.py`; the roster is what turns "we remember which bypasses are legitimate" into a failing build.
 - **Don't consume `PROVIDER_REGISTRY` mutation as an API.** It is exposed for tests; the supported mutation path is `register_provider` / settings.
 - **Don't reference the concrete user class.** Always `get_user_model()` / `settings.AUTH_USER_MODEL` (the module itself follows this rule everywhere).
 - **Don't read the client IP from `request.META` / `request.headers`.** `X-Forwarded-For` and friends are caller-supplied unless a trusted edge overwrites them, and this module keys rate limits, lockouts and audit rows on that value. Go through `stapel_core.security.client_ip`; a deployment declares its proxy once via `STAPEL_SECURITY['TRUSTED_PROXY_HEADER']` (see above).

@@ -16,7 +16,8 @@ every full-session path funnels through. It is deliberately **not** in
 ``create_tokens_for_user`` — that one is shared with the *intermediate*
 paths (forced password change, the MFA enroll exchange, SSO), which must
 stay outside the invariant: gating them would lock the user out of the
-very step they are being forced to complete.
+very step they are being forced to complete. Only the first rule below holds
+there as well: it has no next step to complete.
 
 Two rules, with different shapes:
 

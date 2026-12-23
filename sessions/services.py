@@ -980,6 +980,41 @@ class SessionService:
         notify_account_event("revoke_all", user.pk)
 
     @staticmethod
+    def revoke_deactivated(user_id) -> int:
+        """Revoke every session of an account that is no longer active.
+        Returns how many were live.
+
+        Unlike :meth:`revoke_all` it joins the caller's transaction (the one
+        that writes ``is_active``): the rows and their events commit with it,
+        and the blacklist, which is not transactional, is written after the
+        commit. It tells no account listener; the deactivation does
+        (``"deactivated"``). Idempotent.
+        """
+        from django.db import transaction
+
+        from stapel_auth.models import UserSession
+
+        with transaction.atomic():
+            # Locked before the jti is read: a rotation in flight either
+            # finishes first and is listed, or finds the session revoked.
+            sessions = list(
+                UserSession.objects.select_for_update()
+                .filter(user_id=user_id, is_revoked=False)
+                .order_by('pk')
+                .values('pk', 'jti', 'access_jti', 'expires_at')
+            )
+            UserSession.objects.filter(pk__in=[s['pk'] for s in sessions]).update(is_revoked=True)
+            for s in sessions:
+                _emit_session_revoked(user_id, s['pk'])
+
+            def blacklist():
+                for s in sessions:
+                    revoke_session_tokens(s['pk'], s['jti'], s['expires_at'], s['access_jti'])
+
+            transaction.on_commit(blacklist)
+        return len(sessions)
+
+    @staticmethod
     def announce_expired(limit: int = 500, now=None) -> int:
         """Emit ``user.session_expired`` for sessions that ran out unrevoked.
 

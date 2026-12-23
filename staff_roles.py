@@ -228,10 +228,19 @@ def create_tokens_for_user(user, *, session_id=None) -> tuple[str, str]:
     ``SESSION_CLAIM``), which any service reads with
     ``stapel_core.django.jwt.claims.request_session_id``. Paths that mint
     outside a session (enroll-only, intermediate steps) pass nothing.
+
+    Raises ``SessionIssuanceDenied`` (401 ``account_disabled``) for an
+    inactive account, whichever path asks. The first-login flags are not
+    checked here: the paths that resolve them mint through this function.
     """
     from stapel_core.core.jwt_handler import SESSION_CLAIM
     from stapel_core.django.jwt.provider import jwt_provider
 
+    from stapel_auth.sessions.guard import account_disabled_error
+
+    denied = account_disabled_error(user)
+    if denied is not None:
+        raise denied
     data = serialize_user_to_jwt_data(user)
     if session_id is not None:
         data[SESSION_CLAIM] = str(session_id)

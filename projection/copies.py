@@ -1,0 +1,90 @@
+"""The local copy of an account: its shape, its status, its erasure.
+
+Shared by the event handler (:mod:`stapel_auth.projection.handlers`) and the
+``reconcile_user_activation`` command, so both leave a copy in the same state.
+Nothing here writes identity onto a row.
+"""
+import logging
+import re
+
+logger = logging.getLogger(__name__)
+
+#: ``stapel_core.gdpr.identity.anonymize_identity`` writes exactly this name.
+#: Matched whole: a person may have picked a name that starts with "deleted-".
+_ERASED_USERNAME = re.compile(r"deleted-[0-9a-f]{32}")
+
+
+def _markers(username, email) -> tuple[bool, bool]:
+    from stapel_core.gdpr.identity import TOMBSTONE_EMAIL_SUFFIX
+
+    return (
+        _ERASED_USERNAME.fullmatch(str(username or "")) is not None,
+        str(email or "").endswith(TOMBSTONE_EMAIL_SUFFIX),
+    )
+
+
+def is_erased(row) -> bool:
+    """Is *row* in erased shape? Either marker is enough: the answer only
+    ever withholds a write."""
+    return any(_markers(getattr(row, "username", ""), getattr(row, "email", "")))
+
+
+def is_erased_payload(payload: dict) -> bool:
+    """Does *payload* describe an erased account? Both markers are needed:
+    the answer anonymises a copy, which cannot be undone."""
+    return all(_markers(payload.get("username"), payload.get("email")))
+
+
+def ended_at_issuer(user_id) -> bool:
+    """Has the issuer published that *user_id* is deactivated or deleted?
+
+    Raises when the revocation store cannot be read (unless the deployment
+    set ``STAPEL_BLACKLIST_FAIL_OPEN``): core's readers answer "yes" then,
+    which is right for a token and would drop an event.
+    """
+    from stapel_core.core.revocation_store import revocation_cache
+    from stapel_core.django.jwt.deactivation import DEACTIVATION_PREFIX, is_user_deactivated
+    from stapel_core.django.jwt.tombstone import TOMBSTONE_PREFIX, is_user_tombstoned
+
+    if not (is_user_tombstoned(user_id) or is_user_deactivated(user_id)):
+        return False
+    store = revocation_cache()
+    return any(bool(store.get(f"{prefix}{user_id}")) for prefix in (TOMBSTONE_PREFIX, DEACTIVATION_PREFIX))
+
+
+def set_active(copy, active: bool) -> bool:
+    """Write the issuer's status onto *copy*. True when it changed."""
+    if bool(copy.is_active) == active:
+        return False
+    copy.is_active = active
+    copy.save(update_fields=["is_active"])
+    logger.info("user copy %s: is_active=%s, as the issuer states", copy.pk, active)
+    return True
+
+
+def drop_privileges(copy, payload: dict) -> None:
+    """Take away what *payload* says the account no longer has; grant nothing."""
+    changed = []
+    for flag in ("is_staff", "is_superuser"):
+        if payload.get(flag) is False and getattr(copy, flag, False):
+            setattr(copy, flag, False)
+            changed.append(flag)
+    if "staff_roles" in payload and getattr(copy, "staff_roles", None):
+        held = list(copy.staff_roles)
+        kept = [role for role in held if role in (payload["staff_roles"] or [])]
+        if kept != held:
+            copy.staff_roles = kept
+            changed.append("staff_roles")
+    if changed:
+        copy.save(update_fields=changed)
+
+
+def erase(copy) -> None:
+    """Anonymise *copy* the way an erasure request does."""
+    from stapel_core.gdpr.identity import anonymize_identity
+
+    anonymize_identity(copy)
+    logger.info("user copy %s anonymised: the account is erased at the issuer", copy.pk)
+
+
+__all__ = ["drop_privileges", "ended_at_issuer", "erase", "is_erased", "is_erased_payload", "set_active"]
