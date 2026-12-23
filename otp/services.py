@@ -1020,8 +1020,8 @@ class AuthenticatorChangeService:
 
     @staticmethod
     def notify_not_applied(request_obj, reason, *, new_value=None) -> None:
-        """``auth_change_rejected`` to the contact the change would have
-        replaced, or to the other one if the account has lost it since.
+        """``auth_change_rejected`` to the account's proved contact of the
+        kind being changed, else to its proved contact of the other kind.
 
         *reason*: ``unproven``, ``overdue`` or ``not_available``.
         """

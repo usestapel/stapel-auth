@@ -862,7 +862,9 @@ def check_refresh_cookie_reaches_the_contact_proof_routes(app_configs=None, **kw
         f"JWT_REFRESH_COOKIE_PATH is {cookie_path!r}, outside it: {', '.join(missed)}.",
         hint="Widen JWT_REFRESH_COOKIE_PATH to a common prefix of these "
              "routes, or, once every settings screen sends "
-             "for_current_account=true, silence stapel_auth.W020.",
+             "for_current_account=true, silence stapel_auth.W020. Routes under "
+             "a URL namespace, or behind a proxy that rewrites the path prefix, "
+             "are not seen by this check.",
         id=W020_REFRESH_COOKIE_MISSES_CONTACT_PROOF,
     )]
 
@@ -871,6 +873,36 @@ __all__ += [
     "W020_REFRESH_COOKIE_MISSES_CONTACT_PROOF",
     "check_refresh_cookie_reaches_the_contact_proof_routes",
 ]
+
+
+E034_OWNER_WRITES_TOKEN_CLAIMS = "stapel_auth.E034"
+
+
+@checks.register("stapel_auth")
+def check_the_owner_does_not_mirror_accounts(app_configs=None, **kwargs):
+    """E034 — the service that owns the accounts is set to mirror them.
+
+    With the setting on, stapel-core writes the claims of every token to the
+    user row, and ``accounts.keep_stored_identity`` stands aside. Silent in a
+    service that installs ``stapel_auth.projection`` alone.
+    """
+    from django.apps import apps
+    from stapel_core.gdpr.identity import mirrors_identities
+
+    if not apps.is_installed("stapel_auth") or not mirrors_identities():
+        return []
+    return [checks.Error(
+        "This service owns its accounts and must not create or update them "
+        "from token claims; set JWT_CREATE_USERS_FROM_TOKEN to False.",
+        hint="With True a token issued earlier writes its older contacts and "
+             "staff flags over the stored account. True is for a service that "
+             "keeps a copy of another service's accounts: such a service "
+             "installs stapel_auth.projection, not stapel_auth.",
+        id=E034_OWNER_WRITES_TOKEN_CLAIMS,
+    )]
+
+
+__all__ += ["E034_OWNER_WRITES_TOKEN_CLAIMS", "check_the_owner_does_not_mirror_accounts"]
 
 
 # The authorization server's checks (E009-E015) live with it; this import

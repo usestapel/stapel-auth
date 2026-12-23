@@ -279,13 +279,14 @@ def test_a_handover_is_announced_and_audited():
 
 
 @pytest.mark.parametrize("kind,other", [("phone", "email"), ("email", "phone")])
-@pytest.mark.parametrize("has_other", [True, False])
+@pytest.mark.parametrize("has_other", ["proved", "unproven", None])
 def test_a_release_is_announced_and_the_account_told(
     django_capture_on_commit_callbacks, kind, other, has_other,
 ):
     held = {kind: CONTACT[kind], **({other: CONTACT[other]} if has_other else {})}
     _, user = _register(username="earlier", **held)
     PasskeyCredential.objects.create(user=user, credential_id=b"c", public_key=b"k")
+    User.objects.filter(pk=user.pk).update(**{f"is_{other}_verified": has_other == "proved"})
     with patch("stapel_core.notifications.request_notification", return_value=True) as notify, \
          django_capture_on_commit_callbacks(execute=True):
         _otp(kind, CONTACT[kind])
@@ -298,15 +299,27 @@ def test_a_release_is_announced_and_the_account_told(
     assert notices == ([{
         "notification_type": "auth_contact_released", "source_service": "auth",
         "variables": {"change_type": kind}, other: CONTACT[other],
-    }] if has_other else [])
+    }] if has_other == "proved" else [])
 
 
 @pytest.mark.parametrize("kind,other", [("phone", "email"), ("email", "phone")])
-@pytest.mark.parametrize("has_other", [True, False])
-def test_a_rejected_change_is_not_told_to_a_contact_the_account_lost(kind, other, has_other):
+@pytest.mark.parametrize("own,others,told", [
+    ("proved", "proved", "own"),
+    ("proved", "unproven", "own"),
+    ("unproven", "proved", "other"),
+    (None, "proved", "other"),
+    ("unproven", "unproven", None),
+    ("unproven", None, None),
+    (None, None, None),
+])
+def test_a_rejected_change_is_told_to_a_contact_the_account_has_proved(kind, other, own, others, told):
     from stapel_auth.otp.services import AuthenticatorChangeService
 
-    user = User.objects.create(username="earlier", **({other: CONTACT[other]} if has_other else {}))
+    fields = {}
+    for name, state in ((kind, own), (other, others)):
+        if state:
+            fields |= {name: CONTACT[name], f"is_{name}_verified": state == "proved"}
+    user = User.objects.create(username="earlier", **fields)
     row = AuthenticatorChangeRequest.objects.create(
         user=user, change_type=kind, old_value=CONTACT[kind], new_value=OTHER[kind],
         scheduled_at=timezone.now(),
@@ -314,8 +327,9 @@ def test_a_rejected_change_is_not_told_to_a_contact_the_account_lost(kind, other
     with patch("stapel_core.notifications.request_notification", return_value=True) as notify:
         AuthenticatorChangeService.notify_not_applied(row, "overdue")
     sent = [c.kwargs for c in notify.call_args_list]
-    assert [{k: n.get(k) for k in ("user_id", kind, other)} for n in sent] == (
-        [{"user_id": None, kind: None, other: CONTACT[other]}] if has_other else []
+    to = {"own": kind, "other": other}.get(told)
+    assert [{k: n[k] for k in ("user_id", kind, other) if k in n} for n in sent] == (
+        [{to: CONTACT[to]}] if to else []
     )
 
 

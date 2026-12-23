@@ -58,7 +58,7 @@ Changed
    past their date, with a notice. When a change is applied, delayed or instant,
    its new value is looked up again under a lock: if another account holds it by
    then, the request becomes `failed` (new status), nothing is written, and the
-   current contact is told.
+   account is told at a verified contact.
 3. **It is applied only after its last warning** (day 13), and at least 24 hours
    after the latest notice: a notice that goes out late moves `scheduled_at`.
    Without `send_change_notifications` in the schedule nothing is applied.
@@ -190,17 +190,27 @@ Added
   `sweep_expired_sessions` is not in the celery beat schedule.
 - `stapel_auth.W020`: `JWT_REFRESH_COOKIE_PATH` keeps the refresh cookie from the
   contact request and verify routes, so an expired access looks signed out there.
+- `stapel_auth.E034`: the service that owns the accounts has
+  `JWT_CREATE_USERS_FROM_TOKEN` on. A service with `stapel_auth.projection` alone
+  is not concerned.
 - Notification types `auth_change_rejected` (`reason`: `unproven`, `overdue`,
   `not_available`) and `auth_contact_released` (`change_type`, to the contact an
   account still has when it lost the other). stapel-notifications `>=0.36.0` is
   recommended: an older one logs and drops them, and nothing else changes. Both
-  go to one contact the account holds at that moment and carry no `user_id`, so
-  they arrive by e-mail or SMS only, not as a push or in the inbox.
+  go to one verified contact the account holds at that moment, or nowhere when it
+  has none, and carry no `user_id`: they arrive by e-mail or SMS only, not as a
+  push or in the inbox, and in the default language, not the person's own.
 - Audit events `contact_released` and `account_claimed`.
 - `stapel_auth.phones.normalize_phone`, the one phone normalisation behind the
   three serializers. Same results.
 
 Upgrading
+- `JWT_CREATE_USERS_FROM_TOKEN` has to be `False` (stapel-core's default) in the
+  service that installs `stapel_auth`; with `True`, `check` and `migrate` stop at
+  `stapel_auth.E034`.
+- A generated project's bootstrap script that sets the admin's e-mail with
+  `save(update_fields=["email"])` no longer stores it: name `is_email_verified` in
+  the same save.
 - Pending phone/e-mail changes from earlier releases have no proof. The first
   run of `execute_pending_changes` rejects them and tells the account; the owner
   can start again while the axis is on.
@@ -314,7 +324,7 @@ What an existing deployment will see. "Audit" is the count of
 | 2 | It proves the new value | Requests made before the upgrade are rejected with a notice; those applied earlier are only listed | `pending_unproven`, `completed_unproven` |
 | 3 | Applied only after its last warning | A change may be applied a day or more later than announced; never, without `send_change_notifications` | none |
 | 4 | Only a proved request reserves its value | A registration that answered "taken" because of an unproved request succeeds | none |
-| 5 | Proving a phone another account typed in | The person gets an account of their own; the other account is told, loses the phone and still opens as before | `would_lose_phone`; shared now: `unverified_phone_held_by_verified`, `unverified_phone_held_by_unverified` |
+| 5 | Proving a phone another account typed in | The person gets an account of their own; the other account is told at its verified e-mail, if it has one, loses the phone and still opens as before | `would_lose_phone`; shared now: `unverified_phone_held_by_verified`, `unverified_phone_held_by_unverified` |
 | 6 | Proving an e-mail another account typed in | A password-only account passes to the person: its password and sessions end. Any other account loses the e-mail | `would_lose_email`; shared now: `unverified_email_held_by_verified`, `unverified_email_held_by_unverified` |
 | 7 | Privileged accounts are never handed over | An administrator with an unverified contact who signs in by code lands in a new, ordinary account; verify the contact first | `privileged_with_unverified_contact` |
 | 8 | Nor are members without an SSO identity | A member added by hand who signs in by e-mail code gets a separate account outside the organisation | `memberships_without_sso_subject` |

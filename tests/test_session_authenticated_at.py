@@ -358,7 +358,7 @@ def _session_creation_sites():
 
 
 def test_every_session_creator_takes_the_users_lock():
-    """The two service methods are called by the others, which hold it."""
+    """And before the row. The two service methods are called by the others."""
     unlocked = []
     for site in SESSION_CREATORS:
         path, name = site.split("::")
@@ -368,8 +368,13 @@ def test_every_session_creator_takes_the_users_lock():
             node for node in ast.walk(ast.parse((_REPO_ROOT / path).read_text()))
             if isinstance(node, ast.FunctionDef) and node.name == name
         ]
-        calls = [ast.unparse(node.func) for node in ast.walk(fn) if isinstance(node, ast.Call)]
-        if "lock_user" not in calls:
+        calls = [
+            (ast.unparse(node.func), node.lineno) for node in ast.walk(fn) if isinstance(node, ast.Call)
+        ]
+        locked = [line for name, line in calls if name == "lock_user"]
+        created = [line for name, line in calls if name.startswith("SessionService.create")]
+        assert created
+        if not locked or min(locked) > min(created):
             unlocked.append(site)
     assert unlocked == []
 

@@ -97,6 +97,48 @@ def test_a_full_save_and_a_save_with_the_flag_write_the_contact(kind):
         assert getattr(stored, kind) == value and not getattr(stored, flag)
 
 
+@KINDS
+def test_only_the_fields_a_save_names_are_read(kind):
+    """A host's user model may lack a contact or a flag."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    user = User.objects.create(username="held", **{kind: CONTACT[kind]})
+    setattr(user, kind, OTHER[kind])
+    with CaptureQueriesContext(connection) as queries:
+        user.save(update_fields=[kind])
+    table = User._meta.db_table
+    selects = [q["sql"].split(" FROM ")[0] for q in queries if q["sql"].startswith("SELECT")]
+    assert f'SELECT "{table}"."{kind}" AS "{kind}"' in selects or f'SELECT "{table}"."{kind}"' in selects
+
+
+def test_an_owner_set_to_mirror_accounts_does_not_start(settings):
+    from stapel_auth.checks import check_the_owner_does_not_mirror_accounts as check
+
+    settings.JWT_CREATE_USERS_FROM_TOKEN = False
+    assert check() == []
+    settings.JWT_CREATE_USERS_FROM_TOKEN = True
+    [error] = check()
+    assert error.id == "stapel_auth.E034" and error.is_serious()
+    assert "set JWT_CREATE_USERS_FROM_TOKEN to False" in error.msg
+    with patch("django.apps.apps.is_installed", lambda name: name == "stapel_auth.projection"):
+        assert check() == []
+
+
+def test_a_service_that_only_mirrors_accounts_starts(tmp_path):
+    """A fresh process with the projection app alone and the setting on."""
+    import subprocess
+    import sys
+
+    from stapel_auth.tests.test_projection_registers_the_namespace import BOOT
+
+    boot = BOOT.replace("    USE_TZ=True,\n", "    USE_TZ=True,\n    JWT_CREATE_USERS_FROM_TOKEN=True,\n")
+    assert boot != BOOT
+    done = subprocess.run([sys.executable, "-c", boot], cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert "stapel_auth.E034" not in json.loads(done.stdout.strip().splitlines()[-1])["findings"]
+
+
 def test_a_service_that_mirrors_accounts_goes_on_syncing(settings):
     from stapel_core.django.jwt.utils import get_or_create_user_from_jwt
 

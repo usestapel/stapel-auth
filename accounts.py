@@ -221,7 +221,8 @@ def keep_stored_identity(sender, instance, raw=False, using=None, update_fields=
         # The lock the UPDATE is about to take: a change that commits between
         # this read and that write is not undone by it.
         rows = rows.select_for_update(no_key=db.features.has_select_for_no_key_update)
-    stored = rows.values("is_anonymous", "auth_type", *VERIFIED_FLAGS).first()
+    # Only fields the save names, so a user model without one of the four works.
+    stored = rows.values(*keep, *guest_fields).first()
     if stored is None:
         return
     if guest_fields and (
@@ -563,8 +564,9 @@ def is_username_of(user, contact: str | None) -> bool:
 
 
 def contact_held_now(user_pk, *kinds) -> dict:
-    """``{kind: value}`` of the first of *kinds* the stored account has, or
-    ``{}``: where a notice about its contacts may go.
+    """``{kind: value}`` of the first of *kinds* the stored account has proved,
+    or ``{}``: where a notice about its contacts may go. An unproven contact
+    may be somebody else's, so it is never told.
 
     Such a notice is sent to this address and without ``user_id``. With an id,
     stapel-notifications fills every channel the caller left out from its own
@@ -574,12 +576,15 @@ def contact_held_now(user_pk, *kinds) -> dict:
 
     User = get_user_model()
     rows = User._base_manager.using(router.db_for_write(User)).filter(pk=user_pk)
-    row = rows.values(*VERIFIED_FLAGS).first() or {}
-    return next(({kind: row[kind]} for kind in kinds if row.get(kind)), {})
+    user = rows.first()
+    return next((
+        {kind: getattr(user, kind)} for kind in kinds
+        if getattr(user, kind, None) and getattr(user, VERIFIED_FLAGS[kind], False)
+    ), {})
 
 
 def _tell_released(user, kind: str) -> None:
-    """``auth_contact_released`` to the contact the account still has."""
+    """``auth_contact_released`` to the other contact, if the account proved it."""
     from stapel_core.notifications import request_notification
 
     destination = contact_held_now(user.pk, "email" if kind == "phone" else "phone")
