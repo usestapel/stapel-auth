@@ -284,6 +284,7 @@ Added
   other direction is only counted unless `--confirm-guests` is given. Files
   without the columns are read as before; a service on 0.57.2 refuses a file that
   has them, so upgrade it first or export without the flag.
+  `--ids` lists the ids of the copies that differ in a dry run.
 - `RELEASED_LOGIN_RETENTION_DAYS` (180), purged by `cleanup_expired_requests`.
 - Events `user.account_claimed` `{user_id, kind, claimed_at}` (an account passed
   to the person who proved its contact) and `user.contact_released`

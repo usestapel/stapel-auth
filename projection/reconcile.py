@@ -156,13 +156,14 @@ def _outcome(copy, active: bool, erased: bool) -> str:
     return "held" if copies.ended_at_issuer(copy.pk) else "activate"
 
 
-def reconcile(statuses: dict, *, apply: bool = False) -> dict:
+def reconcile(statuses: dict, *, apply: bool = False, listed: list | None = None) -> dict:
     """Compare the copies with *statuses* and return the count per outcome.
 
     ``held``: the file says active, the issuer's revocation store says ended;
     left alone. ``absent``: no copy here; none is made. With *apply* the
     copies are changed, a batch per transaction, each row locked and decided
-    again under the lock. Safe to repeat.
+    again under the lock. Safe to repeat. *listed* collects ``(outcome, id)`` of
+    every copy that differs.
     """
     User = get_user_model()
     using = router.db_for_write(User)
@@ -182,6 +183,8 @@ def reconcile(statuses: dict, *, apply: bool = False) -> dict:
                 active, erased = statuses[copy.pk][:2]
                 outcome = _outcome(copy, active, erased)
                 counts[outcome] += 1
+                if listed is not None and outcome != "unchanged":
+                    listed.append((outcome, copy.pk))
                 if not apply:
                     continue
                 if outcome == "erase":
@@ -205,7 +208,9 @@ def _guest_outcome(copy, status) -> str:
     return "unchanged" if copy.auth_type == auth_type else "auth_type"
 
 
-def reconcile_guest_flag(statuses: dict, *, apply: bool = False, confirm_guests: bool = False) -> dict:
+def reconcile_guest_flag(
+    statuses: dict, *, apply: bool = False, confirm_guests: bool = False, listed: list | None = None
+) -> dict:
     """Compare ``is_anonymous`` and ``auth_type`` of the copies with *statuses*
     and return the count per outcome.
 
@@ -235,6 +240,8 @@ def reconcile_guest_flag(statuses: dict, *, apply: bool = False, confirm_guests:
                 found += 1
                 outcome = _guest_outcome(copy, statuses[copy.pk])
                 counts[outcome] += 1
+                if listed is not None and outcome not in ("unchanged", "skipped"):
+                    listed.append((outcome, copy.pk))
                 if apply and (
                     outcome in ("to_registered", "auth_type") or outcome == "to_guest" and confirm_guests
                 ):

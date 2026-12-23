@@ -13,7 +13,7 @@ On the issuer (``False``, with ``stapel_auth`` installed)::
 In every service that holds copies (``True``, with ``stapel_auth.projection``
 and without ``stapel_auth``)::
 
-    manage.py reconcile_user_activation --status users-status.csv [--guest-flag [--confirm-guests]] [--apply [--allow-stale] [--confirm-bulk]]
+    manage.py reconcile_user_activation --status users-status.csv [--guest-flag [--confirm-guests]] [--ids] [--apply [--allow-stale] [--confirm-bulk]]
     manage.py reconcile_user_activation --inspect-events parked.jsonl [--status users-status.csv]
 
 Nothing is written to a database without ``--apply``. ``-`` means stdout for
@@ -93,6 +93,10 @@ class Command(BaseCommand):
             "--confirm-guests", action="store_true",
             help="With --status --guest-flag --apply: also turn copies of registered accounts into guests.",
         )
+        parser.add_argument(
+            "--ids", action="store_true",
+            help="With --status, dry run: also list the id of every copy that differs. No e-mail, no name.",
+        )
         parser.add_argument("--apply", action="store_true", help="Write the changes. Without it: a dry run.")
         parser.add_argument(
             "--allow-stale", action="store_true",
@@ -122,6 +126,8 @@ class Command(BaseCommand):
             raise CommandError("--apply goes with --status alone, --end-inactive-sessions or --restore-registered.")
         if options["guest_flag"] and not (options["export"] or options["status"] and not options["inspect_events"]):
             raise CommandError("--guest-flag goes with --export or --status.")
+        if options["ids"] and (not options["status"] or options["inspect_events"] or options["apply"]):
+            raise CommandError("--ids goes with a dry run of --status.")
         if options["confirm_guests"] and not (options["guest_flag"] and options["status"]):
             raise CommandError("--confirm-guests goes with --status --guest-flag.")
         if on_issuer and holds_copies:
@@ -187,9 +193,10 @@ class Command(BaseCommand):
                 self.stdout.write(f"  {kind:<20}: {counts[kind]:<6} {advice}")
             self.stdout.write("Nothing was changed, and no event was moved.")
             return
+        listed = [] if options["ids"] else None
+        planned = reconcile.reconcile(statuses, listed=listed)
         if options["guest_flag"]:
-            guests = reconcile.reconcile_guest_flag(statuses)
-        planned = reconcile.reconcile(statuses)
+            guests = reconcile.reconcile_guest_flag(statuses, listed=listed)
         unlisted = reconcile.copies_not_listed(statuses)
         refused = reconcile.refusals(
             exported_at, planned, allow_stale=options["allow_stale"], confirm_bulk=options["confirm_bulk"],
@@ -210,6 +217,8 @@ class Command(BaseCommand):
                     f"{guests['to_guest']} registered here and a guest at the issuer: left alone. Look at the "
                     "issuer first (--restore-registered); --confirm-guests if the file is right"
                 )
+        for outcome, pk in listed or ():
+            self.stdout.write(f"{outcome} {pk}")
         for reason in refused:
             self.stdout.write(f"--apply would be refused: {reason}")
 

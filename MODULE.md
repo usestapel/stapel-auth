@@ -565,6 +565,14 @@ refuses but events are still applied to the originals: declare `False` there.
 | each service with copies | `--status FILE [--apply [--allow-stale] [--confirm-bulk]] [--actor NAME]` | counts, then writes: `activate`, `deactivate`, `erase` (anonymised), `unchanged`, `held` (the file says active, the revocation store says ended: left alone), `absent` (no copy here, none is made), `unlisted` (a copy the file does not name: left alone) |
 | each service with copies | `--inspect-events FILE [--status FILE]` | counts parked events (a JSON array or one JSON event per line) by what to do with them; never writes |
 
+`--ids` adds the id of every copy that differs to a dry run of `--status`; no
+e-mail and no name.
+
+A service that does not install `stapel_auth.projection` hears no `user.*`
+event: its copy of a deactivated account keeps `is_active` on, while the account
+guard, which reads the issuer's revocation store, refuses that account's
+requests. Do not read `is_active` of the copy there as the account's status.
+
 An applied run locks the rows, decides again under the lock, can be repeated,
 and prints and logs (WARNING, `stapel_auth.projection.reconcile`) one audit
 line with who, when and the counts. The file is a snapshot: export right before

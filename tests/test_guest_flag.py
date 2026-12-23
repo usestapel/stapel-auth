@@ -210,6 +210,15 @@ def test_a_dry_run_counts_and_writes_nothing(diverged):
     assert {name: _stored(row) for name, row in rows.items()} == before
 
 
+def test_a_dry_run_lists_ids_when_asked(diverged):
+    rows, status = diverged
+    text = _run("--status", status, "--guest-flag", "--ids")
+    lines = set(text.splitlines())
+    assert {f"{name} {rows[name].pk}" for name in ("to_registered", "to_guest", "auth_type")} <= lines
+    assert str(rows["unchanged"].pk) not in text and "@" not in text
+    assert "dry run" in _refused("--status", status, "--ids", "--apply")[0]
+
+
 @pytest.mark.parametrize("confirmed", [False, True])
 def test_a_copy_becomes_a_guest_only_when_confirmed(diverged, confirmed):
     rows, status = diverged
