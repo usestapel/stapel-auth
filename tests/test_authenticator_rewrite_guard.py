@@ -54,7 +54,7 @@ class RewritingAVerifiedEmailIsRefusedTests(APITestCase):
         self.svc.send_verification_code("attacker@example.com")
         response = self.client.post(
             reverse("email_verify"),
-            {"email": "attacker@example.com", "code": "0000"},
+            {"email": "attacker@example.com", "code": "0000", "for_current_account": True},
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.data)
         self.assertEqual(response.data["localizable_error"], CHANGE_REQUIRES_CURRENT)
@@ -68,7 +68,7 @@ class RewritingAVerifiedEmailIsRefusedTests(APITestCase):
             "stapel_auth.otp.services.EmailVerificationService.send_verification_code"
         ) as send:
             response = self.client.post(
-                reverse("email_request"), {"email": "attacker@example.com"}
+                reverse("email_request"), {"email": "attacker@example.com", "for_current_account": True}
             )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.data)
         self.assertEqual(response.data["localizable_error"], CHANGE_REQUIRES_CURRENT)
@@ -78,7 +78,7 @@ class RewritingAVerifiedEmailIsRefusedTests(APITestCase):
         """Re-proving the address already on the account changes nothing."""
         self.svc.send_verification_code("owner@example.com")
         response = self.client.post(
-            reverse("email_verify"), {"email": "owner@example.com", "code": "0000"}
+            reverse("email_verify"), {"email": "owner@example.com", "code": "0000", "for_current_account": True}
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         self.assertEqual(response.data["status"], "MODIFIED")
@@ -86,7 +86,7 @@ class RewritingAVerifiedEmailIsRefusedTests(APITestCase):
     def test_case_and_whitespace_do_not_make_it_a_different_address(self):
         self.svc.send_verification_code("Owner@Example.com")
         response = self.client.post(
-            reverse("email_verify"), {"email": "Owner@Example.com", "code": "0000"}
+            reverse("email_verify"), {"email": "Owner@Example.com", "code": "0000", "for_current_account": True}
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
 
@@ -108,7 +108,7 @@ class RewritingAVerifiedPhoneIsRefusedTests(APITestCase):
         """The regression test: this used to return 200 MODIFIED."""
         self.svc.send_verification_code("+13125559999")
         response = self.client.post(
-            reverse("phone_verify"), {"phone": "+13125559999", "code": "0000"}
+            reverse("phone_verify"), {"phone": "+13125559999", "code": "0000", "for_current_account": True}
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.data)
         self.assertEqual(response.data["localizable_error"], CHANGE_REQUIRES_CURRENT)
@@ -121,7 +121,7 @@ class RewritingAVerifiedPhoneIsRefusedTests(APITestCase):
             "stapel_auth.otp.services.PhoneVerificationService.send_verification_code"
         ) as send:
             response = self.client.post(
-                reverse("phone_request"), {"phone": "+13125559999"}
+                reverse("phone_request"), {"phone": "+13125559999", "for_current_account": True}
             )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.data)
         self.assertEqual(response.data["localizable_error"], CHANGE_REQUIRES_CURRENT)
@@ -130,7 +130,7 @@ class RewritingAVerifiedPhoneIsRefusedTests(APITestCase):
     def test_the_same_number_is_still_verifiable(self):
         self.svc.send_verification_code("+12025551100")
         response = self.client.post(
-            reverse("phone_verify"), {"phone": "+12025551100", "code": "0000"}
+            reverse("phone_verify"), {"phone": "+12025551100", "code": "0000", "for_current_account": True}
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         self.assertEqual(response.data["status"], "MODIFIED")
@@ -150,7 +150,7 @@ class SettingAFirstAuthenticatorStillWorksTests(APITestCase):
         EmailVerificationService().send_verification_code("first@example.com")
 
         response = self.client.post(
-            reverse("email_verify"), {"email": "first@example.com", "code": "0000"}
+            reverse("email_verify"), {"email": "first@example.com", "code": "0000", "for_current_account": True}
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         self.assertEqual(response.data["status"], "MODIFIED")
@@ -168,7 +168,7 @@ class SettingAFirstAuthenticatorStillWorksTests(APITestCase):
         PhoneVerificationService().send_verification_code("+12025551201")
 
         response = self.client.post(
-            reverse("phone_verify"), {"phone": "+12025551201", "code": "0000"}
+            reverse("phone_verify"), {"phone": "+12025551201", "code": "0000", "for_current_account": True}
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         user.refresh_from_db()
@@ -192,7 +192,7 @@ class SettingAFirstAuthenticatorStillWorksTests(APITestCase):
         EmailVerificationService().send_verification_code("real@example.com")
 
         response = self.client.post(
-            reverse("email_verify"), {"email": "real@example.com", "code": "0000"}
+            reverse("email_verify"), {"email": "real@example.com", "code": "0000", "for_current_account": True}
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         user.refresh_from_db()

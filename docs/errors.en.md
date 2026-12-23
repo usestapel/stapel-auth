@@ -1,6 +1,6 @@
 # Errors — English
 
-`151` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
+`152` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
 
 | Code | Status | Params | Remediation | Text |
 |---|---|---|---|---|
@@ -122,6 +122,7 @@
 | `error.405.method_not_allowed` | 405 | — | `retry` | Method not allowed |
 | `error.406.not_acceptable` | 406 | — | `retry` | Not acceptable |
 | `error.408.request_timeout` | 408 | — | `retry` | Request timeout |
+| `error.409.already_signed_in` | 409 | — | `reauthenticate` | You are already signed in. Sign out to use another account. |
 | `error.409.conflict` | 409 | — | `fix_input` | Resource already exists |
 | `error.409.email_reserved` | 409 | — | `fix_input` | This email is reserved by another pending change request. |
 | `error.409.email_taken` | 409 | — | `fix_input` | This email is already registered to another account. |

@@ -981,6 +981,14 @@
     "owner": "stapel_core"
   },
   {
+    "code": "error.409.already_signed_in",
+    "status": 409,
+    "params": [],
+    "remediation": "reauthenticate",
+    "en": "You are already signed in. Sign out to use another account.",
+    "owner": "stapel_auth"
+  },
+  {
     "code": "error.409.conflict",
     "status": 409,
     "params": [],

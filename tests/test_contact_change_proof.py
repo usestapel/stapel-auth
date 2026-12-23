@@ -109,10 +109,10 @@ def _run():
     return execute_pending_changes()
 
 
-def _otp(kind, value, client=None):
+def _otp(kind, value, client=None, **extra):
     client = client or APIClient()
-    client.post(reverse(f"{kind}_request"), {kind: value})
-    return client.post(reverse(f"{kind}_verify"), {kind: value, "code": CODE})
+    client.post(reverse(f"{kind}_request"), {kind: value, **extra})
+    return client.post(reverse(f"{kind}_verify"), {kind: value, "code": CODE, **extra})
 
 
 # ── the delayed change ───────────────────────────────────────────────────────
@@ -463,7 +463,7 @@ def test_an_earlier_account_known_only_by_its_phone_still_opens_with_its_passwor
 
 def test_verifying_ones_own_phone_while_signed_in_keeps_the_account_whole():
     client, _, user = _register(phone=NEW["phone"], email=THEIRS)
-    resp = _otp("phone", NEW["phone"], client=_as(user))
+    resp = _otp("phone", NEW["phone"], client=_as(user), for_current_account=True)
     assert resp.status_code == 200 and resp.data["status"] == "MODIFIED"
     assert User.objects.count() == 1
     user.refresh_from_db()
@@ -479,7 +479,7 @@ def test_a_signed_in_owner_can_add_a_contact_somebody_else_typed_in(kind):
     _, _, earlier = _register(**{kind: NEW[kind], "username": "earlier"})
     fields = {"phone": None, "is_phone_verified": False} if kind == "phone" else {"email": None, "is_email_verified": False}
     owner = _owner(**fields)
-    resp = _otp(kind, NEW[kind], client=_as(owner))
+    resp = _otp(kind, NEW[kind], client=_as(owner), for_current_account=True)
     assert resp.status_code == 200, resp.content
     owner.refresh_from_db()
     earlier.refresh_from_db()

@@ -24,6 +24,7 @@ KINDS = pytest.mark.parametrize("kind", ["email", "phone"])
 SIGN_IN = "error.401.sign_in_required"
 UNAUTHORIZED = "error.401.unauthorized"
 FLAG = {"for_current_account": True}
+SIGNED_IN = "error.409.already_signed_in"
 SIGN_IN_SCREEN = {"for_current_account": False}
 
 
@@ -91,13 +92,13 @@ def _tokens_set(resp):
     return [n for n in (ACCESS, REFRESH, "stapel_auth_hint") if n in resp.cookies and resp.cookies[n].value]
 
 
-def _refused(client, kind, key, **extra):
-    """Both routes answer 401 *key* and do nothing; the code stays valid."""
+def _refused(client, kind, key, status=401, **extra):
+    """Both routes answer *status* *key* and do nothing; the code stays valid."""
     _send(kind)
     before = _rows()
     for route, body in (("request", {}), ("verify", {"code": CODE})):
         resp = client.post(reverse(f"{kind}_{route}"), {kind: VALUE[kind], **body, **extra}, format="json")
-        assert resp.status_code == 401 and resp.json()["localizable_error"] == key
+        assert resp.status_code == status and resp.json()["localizable_error"] == key
         assert not _tokens_set(resp)
     assert _rows() == before
 
@@ -110,7 +111,28 @@ def _code_still_works(kind):
 
 
 @KINDS
-@pytest.mark.parametrize("extra", [{}, FLAG, SIGN_IN_SCREEN], ids=["plain", "flag", "sign_in"])
+@pytest.mark.parametrize("extra", [{}, SIGN_IN_SCREEN], ids=["plain", "sign_in"])
+@pytest.mark.parametrize("by", ["cookie", "bearer"])
+@pytest.mark.parametrize("held", [False, True])
+def test_a_sign_in_form_over_a_live_session_adds_nothing_to_its_account(me, kind, extra, by, held):
+    if held:
+        _elsewhere(kind)
+    client = me if by == "cookie" else _bearer(me.cookies[ACCESS].value)
+    _refused(client, kind, SIGNED_IN, status=409, **extra)
+    me.user.refresh_from_db()
+    assert getattr(me.user, kind) is None
+    resp = client.post(reverse(f"{kind}_verify"), {kind: VALUE[kind], "code": CODE, **extra}, format="json")
+    assert set(resp.json()) == {"localizable_error", "error", "params", "error_language"}
+    assert resp.json()["params"] == {}
+    assert me.get(reverse("me")).json()["id"] == str(me.user.pk)
+    # The code was not spent: signed out, it opens the caller's own account.
+    assert me.post(reverse("logout")).status_code == 200
+    resp = _verify(APIClient(), kind)
+    assert resp.status_code == 200 and resp.data["user"]["id"] != str(me.user.pk)
+
+
+@KINDS
+@pytest.mark.parametrize("extra", [FLAG], ids=["flag"])
 @pytest.mark.parametrize("by", ["cookie", "bearer"])
 def test_a_signed_in_caller_confirms_for_the_same_account(me, kind, extra, by):
     client = me if by == "cookie" else _bearer(me.cookies[ACCESS].value)
@@ -121,7 +143,7 @@ def test_a_signed_in_caller_confirms_for_the_same_account(me, kind, extra, by):
 
 
 @KINDS
-@pytest.mark.parametrize("extra", [{}, FLAG, SIGN_IN_SCREEN], ids=["plain", "flag", "sign_in"])
+@pytest.mark.parametrize("extra", [FLAG], ids=["flag"])
 def test_a_contact_proved_elsewhere_is_409_and_the_session_stays(me, kind, extra):
     _elsewhere(kind)
     _send(kind)
@@ -136,8 +158,8 @@ def test_a_contact_proved_elsewhere_is_409_and_the_session_stays(me, kind, extra
 
 
 @KINDS
-@pytest.mark.parametrize("extra", [{}, FLAG, SIGN_IN_SCREEN], ids=["plain", "flag", "sign_in"])
-def test_a_proved_contact_is_changed_by_the_change_flow_whatever_the_flag(me, kind, extra):
+@pytest.mark.parametrize("extra", [FLAG], ids=["flag"])
+def test_a_proved_contact_is_changed_by_the_change_flow(me, kind, extra):
     held = {"email": "held@example.com", "phone": "+13125550188"}[kind]
     User.objects.filter(pk=me.user.pk).update(**{kind: held, f"is_{kind}_verified": True})
     _send(kind)
@@ -297,7 +319,8 @@ def test_a_lapsed_session_refreshes_and_goes_on_as_itself(me, kind, held, access
     _refused(client, kind, UNAUTHORIZED)
 
     assert client.post(reverse("token_refresh")).status_code == 200
-    resp = _verify(client, kind)
+    assert _verify(client, kind).json()["localizable_error"] == SIGNED_IN
+    resp = _verify(client, kind, **FLAG)
     if held:
         assert resp.status_code == 409
     else:
@@ -325,7 +348,7 @@ def test_a_401_deletes_no_live_refresh_cookie(me, kind, extra, key, live):
     if live:
         assert not deleted
         assert me.post(reverse("token_refresh")).status_code == 200
-        assert _verify(me, kind, **extra).data["user"]["id"] == str(me.user.pk)
+        assert _verify(me, kind, **FLAG).data["user"]["id"] == str(me.user.pk)
     elif extra:
         assert deleted
 

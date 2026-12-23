@@ -73,6 +73,7 @@
   "error.404.qr_not_found": "Código QR no encontrado o caducado.",
   "error.404.sso_org_not_found": "Organización no encontrada.",
   "error.404.user_for_reset": "No se encontró ninguna cuenta con este correo electrónico o teléfono.",
+  "error.409.already_signed_in": "Ya has iniciado sesión. Cierra la sesión para usar otra cuenta.",
   "error.409.email_reserved": "Este correo electrónico está reservado por otra solicitud de cambio pendiente.",
   "error.409.email_taken": "Este correo electrónico ya está registrado en otra cuenta.",
   "error.409.oauth_account_linked_elsewhere": "Esta cuenta de proveedor ya está vinculada a otro usuario.",

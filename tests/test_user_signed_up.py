@@ -79,13 +79,13 @@ def _bearer(user) -> APIClient:
     return client
 
 
-def _email_verify(client, email):
+def _email_verify(client, email, **extra):
     with patch(
         "stapel_auth.otp.services.EmailVerificationService.verify_code",
         return_value={"success": True},
     ):
         return client.post(
-            reverse("email_verify"), {"email": email, "code": "1234"}, format="json"
+            reverse("email_verify"), {"email": email, "code": "1234", **extra}, format="json"
         )
 
 
@@ -281,7 +281,7 @@ class TestNotASignup:
 
     def test_modified_account_adds_an_address(self):
         user = User.objects.create_user(username="has_phone", phone="+12025550133", is_phone_verified=True)
-        resp = _email_verify(_bearer(user), "added@shop.example")
+        resp = _email_verify(_bearer(user), "added@shop.example", for_current_account=True)
         assert resp.data["status"] == "MODIFIED"
         assert _signed_up() == []
 

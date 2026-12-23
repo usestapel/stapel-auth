@@ -140,11 +140,14 @@ _OAUTH_STATE_TTL = 600
 
 
 def _current_account_error(request):
-    """The 401 of a contact request or proof that must not go on signed out,
+    """The refusal of a contact request or proof made for the wrong account,
     or ``None``. Called before the body is validated, so that neither a code
     nor a captcha answer is spent.
 
-    An account that is signed in goes on. For anybody else:
+    An account that is signed in goes on only with ``for_current_account:
+    true``. Anything else is a sign-in form in a browser that holds somebody's
+    session (two fronts can share its cookies): 409, or the contact typed there
+    would become a way into that account. For anybody else:
 
     - ``for_current_account: true`` is refused. So is a guest's: its proof can
       end in another account.
@@ -161,9 +164,9 @@ def _current_account_error(request):
 
     user = request.user
     signed_in = bool(user and user.is_authenticated)
-    if signed_in and not user.is_anonymous:
-        return None
     asked = ForCurrentAccountMixin.for_current_account_in(request.data)
+    if signed_in and not user.is_anonymous:
+        return None if asked is True else StapelErrorResponse(409, ERR_409_ALREADY_SIGNED_IN)
     live = SessionService.is_live_refresh(extract_jwt_from_request(request)[1])
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     key = None
@@ -701,7 +704,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 - `REGISTERED` - New account created or anonymous completed registration
 - `LOGGED_IN` - Existing user logged in
 - `MERGED` - Anonymous user merged into existing account
-- `MODIFIED` - Authenticated user set an email, or re-verified the one already on the account
+- `MODIFIED` - Authenticated user set an email with `for_current_account: true`, or re-verified the one already on the account
 - `TOTP_REQUIRED` - LOGGED_IN or MERGED into an account with TOTP enabled (`OTP_LOGIN_STEP_UP`, default on): no session yet — pass `challenge_token` to `POST /totp/challenge/verify/`
 """
         + _WRONG_CODE_LADDER,
@@ -1151,7 +1154,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 - `REGISTERED` - New account created or anonymous completed registration
 - `LOGGED_IN` - Existing user logged in
 - `MERGED` - Anonymous user merged into existing account
-- `MODIFIED` - Authenticated user set a phone, or re-verified the one already on the account
+- `MODIFIED` - Authenticated user set a phone with `for_current_account: true`, or re-verified the one already on the account
 - `TOTP_REQUIRED` - LOGGED_IN or MERGED into an account with TOTP enabled (`OTP_LOGIN_STEP_UP`, default on): no session yet — pass `challenge_token` to `POST /totp/challenge/verify/`
 """
         + _WRONG_CODE_LADDER,

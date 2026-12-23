@@ -56,7 +56,7 @@ def _guest():
 def test_an_earlier_token_does_not_bring_an_earlier_contact_back(kind):
     client, user = _register(**{kind: CONTACT[kind]})
     earlier = _with_the_token_of(client)
-    assert _otp(kind, OTHER[kind], client=client).data["status"] == "MODIFIED"
+    assert _otp(kind, OTHER[kind], client=client, for_current_account=True).data["status"] == "MODIFIED"
 
     resp = earlier.get(reverse("me"))
     assert resp.status_code == 200 and resp.json()[kind] == OTHER[kind]
@@ -225,7 +225,7 @@ def test_a_registered_account_is_not_turned_back_into_a_guest(kind):
         username="elsewhere", **{other: CONTACT[other], f"is_{other}_verified": True}
     )
     APIClient().post(reverse(f"{other}_request"), {other: CONTACT[other]})
-    resp = earlier.post(reverse(f"{other}_verify"), {other: CONTACT[other], "code": "0000"})
+    resp = earlier.post(reverse(f"{other}_verify"), {other: CONTACT[other], "code": "0000", "for_current_account": True})
     assert resp.status_code == 409, resp.content
     assert User.objects.filter(pk__in=[user.pk, holder.pk]).count() == 2
 

@@ -1,6 +1,6 @@
 # Errors — Русский
 
-`151` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
+`152` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
 
 | Код | Статус | Параметры | Действие | Текст |
 |---|---|---|---|---|
@@ -122,6 +122,7 @@
 | `error.405.method_not_allowed` | 405 | — | `retry` | Метод не разрешён |
 | `error.406.not_acceptable` | 406 | — | `retry` | Недопустимый формат ответа |
 | `error.408.request_timeout` | 408 | — | `retry` | Время ожидания запроса истекло |
+| `error.409.already_signed_in` | 409 | — | `reauthenticate` | Вы уже вошли. Чтобы войти в другой аккаунт, сначала выйдите. |
 | `error.409.conflict` | 409 | — | `fix_input` | Ресурс уже существует |
 | `error.409.email_reserved` | 409 | — | `fix_input` | Этот адрес электронной почты зарезервирован другим незавершённым запросом на изменение. |
 | `error.409.email_taken` | 409 | — | `fix_input` | Этот адрес электронной почты уже привязан к другой учётной записи. |

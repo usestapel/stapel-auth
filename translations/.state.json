@@ -296,6 +296,10 @@
       "hash": "926490b53f1e14cd",
       "origin": "seed:stapel-builtin"
     },
+    "error.409.already_signed_in": {
+      "hash": "c22a56c6956f852f",
+      "origin": "imported"
+    },
     "error.409.email_reserved": {
       "hash": "6aeb2817540be4d0",
       "origin": "seed:stapel-builtin"
@@ -657,6 +661,10 @@
     "error.404.user_for_reset": {
       "hash": "926490b53f1e14cd",
       "origin": "seed:stapel-builtin"
+    },
+    "error.409.already_signed_in": {
+      "hash": "c22a56c6956f852f",
+      "origin": "imported"
     },
     "error.409.email_reserved": {
       "hash": "6aeb2817540be4d0",

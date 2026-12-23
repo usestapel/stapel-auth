@@ -96,8 +96,8 @@ def _holder_id():
 # answer, given that the contact went to "holder" while the call waited.
 
 
-def _verify(kind, client=None):
-    return (client or APIClient()).post(reverse(f"{kind}_verify"), {kind: VALUE[kind], "code": "123456"})
+def _verify(kind, client=None, **extra):
+    return (client or APIClient()).post(reverse(f"{kind}_verify"), {kind: VALUE[kind], "code": "123456", **extra})
 
 
 def _signs_in_to_the_holder(resp):
@@ -106,7 +106,7 @@ def _signs_in_to_the_holder(resp):
 
 
 def _refused(resp):
-    assert resp.status_code == 409, resp.content
+    assert resp.status_code == 409 and b"_taken" in resp.content, resp.content
 
 
 def otp_verify(kind):
@@ -116,7 +116,7 @@ def otp_verify(kind):
 def signed_in_verify(kind):
     fields = {kind: None, f"is_{kind}_verified": False}
     client = _as(_owner(**fields))
-    return lambda: _verify(kind, client), _refused
+    return lambda: _verify(kind, client, for_current_account=True), _refused
 
 
 def guest_verify(kind):

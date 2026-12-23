@@ -78,10 +78,10 @@ def _register(**body):
     return client, User.objects.get(pk=resp.data["user"]["id"])
 
 
-def _otp(kind, value, client=None):
+def _otp(kind, value, client=None, **extra):
     client = client or APIClient()
-    client.post(reverse(f"{kind}_request"), {kind: value})
-    resp = client.post(reverse(f"{kind}_verify"), {kind: value, "code": CODE})
+    client.post(reverse(f"{kind}_request"), {kind: value, **extra})
+    resp = client.post(reverse(f"{kind}_verify"), {kind: value, "code": CODE, **extra})
     assert resp.status_code == 200, resp.content
     return resp
 
@@ -369,7 +369,7 @@ def test_the_flag_is_false_for_an_ordinary_registration():
 def test_a_signed_in_owner_and_a_guest_get_the_flag_too():
     _register(phone=PHONE, username="earlier")
     client, _ = _register(username="second", email=OTHER["email"])
-    assert _otp("phone", PHONE, client=client).data["contact_released_from_another_account"] is True
+    assert _otp("phone", PHONE, client=client, for_current_account=True).data["contact_released_from_another_account"] is True
 
     _register(phone=OTHER["phone"], username="third")
     guest = APIClient()
@@ -388,7 +388,7 @@ def test_the_earlier_account_is_asked_to_confirm_again_until_it_has_a_contact():
     assert login.data["user"]["contacts_to_confirm"] == ["phone"]
     assert client.get(reverse("me")).json()["contacts_to_confirm"] == ["phone"]
 
-    added = _otp("phone", OTHER["phone"], client=client)
+    added = _otp("phone", OTHER["phone"], client=client, for_current_account=True)
     assert added.data["user"]["id"] == str(earlier.pk)
     assert added.data["user"]["contacts_to_confirm"] == []
     assert client.get(reverse("me")).json()["contacts_to_confirm"] == []
@@ -467,7 +467,7 @@ def test_a_token_minted_before_the_release_does_not_bring_the_contact_back():
     User.objects.filter(pk=earlier.pk).update(email=None, is_email_verified=False)
     # Proving it brings it back.
     User.objects.exclude(pk=earlier.pk).update(email=None, is_email_verified=False)
-    assert _otp("email", EMAIL, client=client).data["user"]["email"] == EMAIL
+    assert _otp("email", EMAIL, client=client, for_current_account=True).data["user"]["email"] == EMAIL
     assert client.get(reverse("me")).json()["email"] == EMAIL
 
 

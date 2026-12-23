@@ -35,10 +35,11 @@ FOR_CURRENT_ACCOUNT_HELP = (
     "`true`: confirm the contact for the account that is signed in, never sign "
     "in to another one. Without a signed-in account (a guest is not one) the "
     "answer is 401 `error.401.sign_in_required`. Set it on every confirmation "
-    "started from a settings screen. `false`: this is a sign-in, whatever "
-    "session the browser still holds. Absent: a caller whose access has "
+    "started from a settings screen. `false`: this is a sign-in. Without "
+    "`true`, an account that is signed in gets 409 "
+    "`error.409.already_signed_in` and nothing is added to it. Absent: a caller whose access has "
     "expired and whose refresh cookie is of a live session gets 401 "
-    "`error.401.unauthorized`: refresh and retry. A 401 sends and uses no code."
+    "`error.401.unauthorized`: refresh and retry. Neither refusal sends or uses a code."
 )
 
 

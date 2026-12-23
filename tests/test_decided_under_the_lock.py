@@ -244,7 +244,7 @@ def test_an_account_with_an_empty_stored_password_goes_on(kind):
     client = APIClient()
     assert _code(other)(client, None)().status_code == 200
     User.objects.update(password="")
-    body = {kind: CONTACT[kind]}
+    body = {kind: CONTACT[kind], "for_current_account": True}
     client.post(reverse(f"{kind}_request"), body, format="json")
     resp = client.post(reverse(f"{kind}_verify"), {**body, "code": CODE}, format="json")
     assert resp.status_code == 200, resp.content

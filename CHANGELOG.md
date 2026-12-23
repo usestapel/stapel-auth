@@ -160,6 +160,18 @@ Changed
 21. **`login_denied` is also audited** when the registration of a guest or a forced
     password change is refused because the account changed or is inactive.
 
+22. **A sign-in form never adds a contact to the account that is already signed
+    in.** `POST {email,phone}/request/` and `{email,phone}/verify/` with the session
+    of a registered account answer 409 `error.409.already_signed_in` (new key)
+    unless the body says `for_current_account: true`. No code is sent or used and
+    nothing about the account is in the answer. Before, the contact was put on that
+    account when it had no verified one of the kind: with two fronts sharing the
+    cookies of one site, a person who typed their own phone on a sign-in form
+    added it to somebody else's account. Guests register or sign in as before. A
+    sign-in link and a QR code already answered a conflict over another session.
+    **Breaking for a screen that adds a first contact, or confirms an unverified
+    one, through these four routes: it has to send the flag** (Upgrade).
+
 A login grant with `verified_email` counts as proof of the e-mail. A magic link
 proves the address it was sent to and is refused if the account's address has
 changed since.
@@ -473,6 +485,17 @@ back to the account, on the issuer and on every copy. In this order:
    in another service, not the issuer's row. Repeat the comparison after the
    tokens issued before the upgrade have expired.
 
+**Clients: say for whom a contact is confirmed.** A settings screen that adds or
+confirms a contact through `{email,phone}/{request,verify}/` sends
+`for_current_account: true` on both calls; without it the answer is now 409
+`error.409.already_signed_in`. No released `@stapel/auth-react` (0.34.1
+included) or KMP brick sends the field: their code flows are sign-in flows, so
+they only get the new answer over a live session. A host that uses them, or the
+routes, to add a contact in a profile needs its client changed in the same
+rollout; an older server ignores the field, so the client can go first. On a
+sign-in form, answer the new key with "You are signed in as …" and a button to
+sign out.
+
 Upgrading from 0.37.0. No setting was renamed or removed. In order, then the
 0.55.x list below (its steps 3 to 7 apply as well):
 
@@ -554,6 +577,7 @@ What an existing deployment will see. "Audit" is the count of
 | 17 | An expired access is not "signed out" when a contact is proved | A client that sends no `for_current_account` and refreshes on 401 confirms for its own account; one that does not refresh shows an error until it signs out. A bearer that does not authenticate is a 401. With no credential, a live access or a dead cookie nothing changes | none |
 | 18 | A sign-in link in a browser with an expired access | It goes on as the signed-in account, or reports a conflict | none |
 | 19-21 | Two password changes at once; a merge of a guest that is gone; `login_denied` | A second identical request gets 401; more `login_denied` rows | none |
+| 22 | A sign-in form over a live session | 409 `error.409.already_signed_in`; a profile screen that does not send `for_current_account: true` cannot add a contact | none |
 
 ## [0.57.2] — 2026-12-23
 

@@ -64,6 +64,8 @@ AUTH = {
     "OAUTH_PROVIDERS": {"test": {"client_id": "c", "client_secret": "s"}},
 }
 KINDS = pytest.mark.parametrize("kind", ["email", "phone"])
+#: What a settings screen sends; without it a signed-in account is refused.
+SETTINGS = {"for_current_account": True}
 CALLERS = pytest.mark.parametrize("caller", ["signed out", "guest"])
 
 pytestmark = pytest.mark.django_db
@@ -133,9 +135,9 @@ def _events(name):
 # ── the doors: each prepares, and answers the step that presents the proof ───
 
 
-def _code(kind):
+def _code(kind, **extra):
     def door(client, holder):
-        body = {kind: CONTACT[kind]}
+        body = {kind: CONTACT[kind], **extra}
         assert client.post(reverse(f"{kind}_request"), body, format="json").status_code == 200
         return lambda: client.post(reverse(f"{kind}_verify"), {**body, "code": CODE}, format="json")
     return door
@@ -546,7 +548,7 @@ def test_a_signed_in_account_can_add_the_contact():
     row = _inactive_guest("phone")
     client = APIClient()
     _code("email")(client, None)()
-    resp = _code("phone")(client, None)()
+    resp = _code("phone", **SETTINGS)(client, None)()
     assert (resp.status_code, resp.data["status"]) == (200, "MODIFIED")
     _assert_released(row, "phone")
 
@@ -580,7 +582,7 @@ def _look_alike(kind, client):
         {"username": "deleted-me", kind: CONTACT[kind], "password": PASSWORD}, format="json",
     )
     assert made.status_code in (200, 201), made.content
-    proved = _code(kind)(client, None)()
+    proved = _code(kind, **SETTINGS)(client, None)()
     assert proved.status_code == 200, proved.content
     row = User.objects.get(username="deleted-me")
     assert getattr(row, kind) == CONTACT[kind] and getattr(row, accounts.VERIFIED_FLAGS[kind])
@@ -603,8 +605,8 @@ def test_a_name_like_an_erased_one_does_not_open_the_contact(kind, caller):
     other = "phone" if kind == "email" else "email"
     member = APIClient()
     assert _code(other)(member, None)().status_code == 200
-    asked = member.post(reverse(f"{kind}_request"), {kind: CONTACT[kind]}, format="json")
-    assert asked.status_code == 409, asked.content
+    asked = member.post(reverse(f"{kind}_request"), {kind: CONTACT[kind], **SETTINGS}, format="json")
+    assert asked.status_code == 409 and f"{kind}_taken" in asked.content.decode()
 
 
 @KINDS
@@ -703,7 +705,7 @@ def _by_code(kind, caller):
         client, row = _member(kind) if caller == "member" else _guest()
         if caller == "holder":
             User.objects.filter(pk=row.pk).update(**{kind: CONTACT[kind]})
-        body = {kind: CONTACT[kind]}
+        body = {kind: CONTACT[kind], **(SETTINGS if caller == "member" else {})}
         assert client.post(reverse(f"{kind}_request"), body, format="json").status_code == 200
         url, body = reverse(f"{kind}_verify"), {**body, "code": CODE}
         return row, lambda before: _post(client, url, body, before)
@@ -899,7 +901,7 @@ def test_an_account_handed_over_meanwhile_is_not_taken_back(caller):
     row = User.objects.get()
     if caller == "guest":
         User.objects.filter(pk=row.pk).update(is_anonymous=True)
-    client.post(reverse("phone_request"), {"phone": PHONE}, format="json")
+    client.post(reverse("phone_request"), {"phone": PHONE, **SETTINGS}, format="json")
     owner, seen = _code("email")(APIClient(), None), []
 
     def meanwhile():
@@ -908,7 +910,7 @@ def test_an_account_handed_over_meanwhile_is_not_taken_back(caller):
         assert (proved.status_code, proved.data["user"]["id"]) == (200, str(row.pk))
         seen.append(User.objects.filter(pk=row.pk).values().get())
 
-    resp = _post(client, reverse("phone_verify"), {"phone": PHONE, "code": CODE}, meanwhile)
+    resp = _post(client, reverse("phone_verify"), {"phone": PHONE, "code": CODE, **SETTINGS}, meanwhile)
     _assert_refused(resp, STALE)
     [stored] = seen
     assert stored["is_email_verified"] and stored["phone"] is None

@@ -1314,7 +1314,7 @@ class EmailVerificationEdgeCaseTests(APITestCase):
 
         # Verify new email
         response = self.client.post(
-            reverse("email_verify"), {"email": "new@example.com", "code": "1234"}
+            reverse("email_verify"), {"email": "new@example.com", "code": "1234", "for_current_account": True}
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -1670,7 +1670,7 @@ class PhoneVerificationEdgeCaseTests(APITestCase):
 
         # Verify phone
         response = self.client.post(
-            reverse("phone_verify"), {"phone": "+12345678904", "code": "0000"}
+            reverse("phone_verify"), {"phone": "+12345678904", "code": "0000", "for_current_account": True}
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -2047,7 +2047,7 @@ class UserUpgradeTests(APITestCase):
         service.send_verification_code("+12345678941")
 
         response = self.client.post(
-            reverse("phone_verify"), {"phone": "+12345678941", "code": "0000"}
+            reverse("phone_verify"), {"phone": "+12345678941", "code": "0000", "for_current_account": True}
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -2073,7 +2073,7 @@ class UserUpgradeTests(APITestCase):
         service.send_verification_code("addemail@example.com")
 
         response = self.client.post(
-            reverse("email_verify"), {"email": "addemail@example.com", "code": "0000"}
+            reverse("email_verify"), {"email": "addemail@example.com", "code": "0000", "for_current_account": True}
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)

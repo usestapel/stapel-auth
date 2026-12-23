@@ -61,6 +61,7 @@ ERR_400_QR_FULFILLED = 'error.400.qr_fulfilled'
 ERR_400_QR_TYPE_REQUIRED = 'error.400.qr_type_required'
 ERR_401_QR_AUTH_REQUIRED = 'error.401.qr_auth_required'
 ERR_401_SIGN_IN_REQUIRED = 'error.401.sign_in_required'
+ERR_409_ALREADY_SIGNED_IN = 'error.409.already_signed_in'
 ERR_409_QR_ACCOUNT_CONFLICT = 'error.409.qr_account_conflict'
 ERR_403_QR_DEVICE_MISMATCH = 'error.403.qr_device_mismatch'
 ERR_403_QR_UNAUTH_SCAN = 'error.403.qr_unauth_scan'
@@ -181,6 +182,7 @@ AUTH_ERRORS = {
     ERR_400_QR_TYPE_REQUIRED: 'QR type is required (session_share or login_request).',
     ERR_401_QR_AUTH_REQUIRED: 'Authentication required to generate a session_share QR code.',
     ERR_401_SIGN_IN_REQUIRED: 'Sign in to continue.',
+    ERR_409_ALREADY_SIGNED_IN: 'You are already signed in. Sign out to use another account.',
     ERR_409_QR_ACCOUNT_CONFLICT: 'A different account is already signed in on this device.',
     ERR_403_QR_DEVICE_MISMATCH: 'This QR code belongs to another device.',
     ERR_403_QR_UNAUTH_SCAN: 'This QR code cannot be scanned by an unauthenticated device.',
@@ -310,6 +312,7 @@ AUTH_REMEDIATION = {
     ERR_400_QR_TYPE_REQUIRED: 'fix_input',
     ERR_401_QR_AUTH_REQUIRED: 'reauthenticate',
     ERR_401_SIGN_IN_REQUIRED: 'reauthenticate',
+    ERR_409_ALREADY_SIGNED_IN: 'reauthenticate',
     ERR_409_QR_ACCOUNT_CONFLICT: 'reauthenticate',
     ERR_403_QR_DEVICE_MISMATCH: 'retry',
     ERR_403_QR_UNAUTH_SCAN: 'reauthenticate',

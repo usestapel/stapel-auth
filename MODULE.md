@@ -849,7 +849,7 @@ To close sign-up on a deployment: set the four/five `AUTH_*_REGISTRATION` axes t
 
   | Caller | absent | `true` (a settings screen) | `false` (a sign-in screen) |
   |---|---|---|---|
-  | Account signed in | confirms for it, or 409 | same | same |
+  | Account signed in | 409 `error.409.already_signed_in` | confirms for it, or 409 (taken, reserved) or 403 (the change flow) | 409 `error.409.already_signed_in` |
   | Access expired, refresh cookie of a live session | 401 `error.401.unauthorized`: refresh and retry | 401 `error.401.sign_in_required` | signs in |
   | `Authorization: Bearer` that does not authenticate | 401 `error.401.unauthorized` | 401 `error.401.sign_in_required` | 401 `error.401.unauthorized` |
   | Guest | signs in or registers | 401 `error.401.sign_in_required` | signs in or registers |
@@ -857,7 +857,7 @@ To close sign-up on a deployment: set the four/five `AUTH_*_REGISTRATION` axes t
 
   What a client sends:
   - A settings screen: `true`.
-  - A sign-in or registration screen with no session to keep: `false`. It never makes a signed-in request anonymous: with a valid access token the caller still acts as its account. A deliberate switch of accounts signs out first.
+  - A sign-in or registration screen: `false`. It never makes a signed-in request anonymous: over a live account session both routes answer 409 `error.409.already_signed_in`, before a code is sent or used, and the contact is not added to that account (two fronts on one site can share its cookies). Show "You are signed in as …" from `GET me/` with a button to sign out, then repeat.
   - A client that holds a guest session: no field. A valid guest access promotes that same account; an expired one answers 401, and after a refresh the retry promotes it. With `false` an expired guest is signed out: the proof opens another account and the guest account is not promoted.
 
   Any spelling the API reads as a boolean counts (`"True"`, `"1"`). A 401 sends no code, uses none, sets no token cookie and deletes no live refresh cookie. A settings screen sets it to `true` so that a confirmation never signs the browser into another account when its session has lapsed. Every other public route still ignores a bearer that does not authenticate. The refresh cookie reaches these routes only while `JWT_REFRESH_COOKIE_PATH` covers them (the default does): with a narrower path a lapsed cookie browser looks signed out, and only `true` protects it (`stapel_auth.W020` says so). `GET capabilities/` announces the field as `contact_proof.current_account: true`. When the key is absent (an older server), a settings screen refreshes its access token before requesting a code and before verifying, proceeds only with a valid one, and otherwise asks the person to sign in again without sending the request. The change routes (`change/instant/*`, `change/delayed/*`) always require an account; a magic link signs in to the account it was made for and confirms nothing for another.
