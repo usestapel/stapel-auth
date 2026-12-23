@@ -237,16 +237,19 @@ def account_disabled_error(user) -> SessionIssuanceDenied | None:
 
 
 @contextmanager
-def audited_refusal(request, path: str):
+def audited_refusal(request, path: str, attempt=None):
     """Audit a proof that an inactive account refused (``login_denied``, as the
     session minter does). Goes AROUND the transaction that decides who holds
     the contact: the refusal rolls that back, and the row is written after.
-    It is the only thing written; no event, notification or lockout count.
+    *attempt*, called with the account, records the ``LoginAttempt`` of a door
+    that keeps one. No event, notification or lockout count comes of either.
     """
     try:
         yield
     except SessionIssuanceDenied as denied:
         if denied.user is not None:
+            if attempt is not None:
+                attempt(denied.user)
             from stapel_auth.sessions.services import AuditService
 
             AuditService.log(

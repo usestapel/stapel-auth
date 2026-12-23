@@ -60,7 +60,8 @@ Merge ledger:
   own survivor, written by earlier releases when a guest confirmed the contact
   it already held: that account was deleted.
 
-Prints counts. ``--json`` adds ids, never a phone, an e-mail or a username.
+Prints counts. ``--json`` adds account ids, whether each contact was proved, and
+for a self-merge its time and door; never a phone, an e-mail or a username.
 Accounts are read in chunks; the ``would_lose_*`` rule asks a few queries per
 account with an unverified contact, so on a large table use a replica.
 """

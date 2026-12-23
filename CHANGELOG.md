@@ -174,9 +174,12 @@ Fixed
   and then answer 401, and a signed-in guest that presented the proof was merged into
   the inactive account and removed. The answer is still 401
   `error.401.account_disabled` (a redirect with `error=account_disabled` after OAuth
-  or SSO); it now comes before anything is written, and the `login_denied` audit row is
-  added after it, at the doors that wrote one. A password reset is refused the same
+  or SSO); it now comes before anything is written, and the `login_denied` audit row and
+  the login attempt are added after it, at the doors that wrote them. A password reset is refused the same
   way before the password changes.
+- A proof takes the account's row lock and reads again whether it is active, and saves
+  only the fields it decides: an account deactivated meanwhile is refused and stays
+  inactive.
 - `execute_pending_changes` does not apply a due phone or e-mail change to an account
   that is inactive by then: the request becomes `failed`, with an audit row
   `contact_change_rejected` (`reason: account_inactive`).
@@ -214,7 +217,8 @@ Added
   `refused_*_inactive` the inactive accounts whose proof is refused until an operator
   acts, `erased_accounts` the rows an erasure left (in no other count),
   `self_merged_ledger_rows` the merge records whose account is its own
-  survivor. No phone or e-mail in its output; `--json` adds ids.
+  survivor. No phone or e-mail in its output; `--json` adds account ids, whether
+  each contact was proved, and for a self-merge its time and door.
 - `RELEASED_LOGIN_RETENTION_DAYS` (180), purged by `cleanup_expired_requests`.
 - Events `user.account_claimed` `{user_id, kind, claimed_at}` (an account passed
   to the person who proved its contact) and `user.contact_released`

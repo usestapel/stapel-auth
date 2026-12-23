@@ -162,6 +162,9 @@ def merge_anonymous_into(
     # happen, which would be worse than no record because it would be
     # trusted.
     with transaction.atomic():
+        from stapel_auth.accounts import lock_active
+
+        lock_active(survivor)
         if verified_flag:
             from stapel_auth.accounts import claim_by_proof
 

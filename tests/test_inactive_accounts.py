@@ -258,9 +258,13 @@ AUDITED = {
     "qr": "qr_session_share",
 }
 
+#: Doors that keep a ``LoginAttempt`` for every proof they took. Its type is
+#: ``success`` (the code was right); only ``failed`` ones are ever counted.
+ATTEMPTED = {"email code", "phone code", "oauth login", "oauth callback"}
+
 
 def _refuse_without_a_trace(name, holder, present, expected):
-    """The answer, and that nothing but the named audit row came of it."""
+    """The answer, and that nothing but the named records came of it."""
     before = _everything()
     with patch("stapel_core.notifications.request_notification") as notify:
         resp = present()
@@ -275,7 +279,16 @@ def _refuse_without_a_trace(name, holder, present, expected):
         (holder.pk, {"reason": "error.401.account_disabled", "path": path})
         for path in [AUDITED.get(name)] if path
     ]
-    assert _changes(before, {key: row for key, row in after.items() if key not in denied}) == set()
+    attempts = {
+        key: row for key, row in after.items()
+        if key not in before and key[0] == "authentication.LoginAttempt"
+    }
+    identifier = str(holder.pk) if name.startswith("oauth") else CONTACT[DOORS[name][1]]
+    assert [(row["identifier"], row["attempt_type"]) for row in attempts.values()] == (
+        [(identifier, "success")] if name in ATTEMPTED else []
+    )
+    known = denied.keys() | attempts.keys()
+    assert _changes(before, {key: row for key, row in after.items() if key not in known}) == set()
     assert not notify.called
 
 
@@ -555,6 +568,101 @@ def test_no_proof_reaches_or_changes_an_erased_row(guest, verified, caller):
     assert User.objects.filter(pk=row.pk).values().get() == stored
     assert str(row.pk) not in [event["user_id"] for event in _events("user.contact_released")]
     assert not UserMerge.objects.exists()
+
+
+def _look_alike(kind, client):
+    """An account registered under a name that starts like an erased one's,
+    whose contact it then proved; an operator switched it off."""
+    made = client.post(
+        reverse("password_register"),
+        {"username": "deleted-me", kind: CONTACT[kind], "password": PASSWORD}, format="json",
+    )
+    assert made.status_code in (200, 201), made.content
+    proved = _code(kind)(client, None)()
+    assert proved.status_code == 200, proved.content
+    row = User.objects.get(username="deleted-me")
+    assert getattr(row, kind) == CONTACT[kind] and getattr(row, accounts.VERIFIED_FLAGS[kind])
+    User.objects.filter(pk=row.pk).update(is_active=False)
+    row.refresh_from_db()
+    return row
+
+
+@KINDS
+@CALLERS
+def test_a_name_like_an_erased_one_does_not_open_the_contact(kind, caller):
+    row = _look_alike(kind, APIClient())
+    assert not accounts.is_erased(row)
+    assert accounts.contact_taken(kind, CONTACT[kind])
+    client = _caller(caller)
+    people = User.objects.count()
+    _refuse_without_a_trace(f"{kind} code", row, _code(kind)(client, row), JSON)
+    assert User.objects.count() == people
+
+    other = "phone" if kind == "email" else "email"
+    member = APIClient()
+    assert _code(other)(member, None)().status_code == 200
+    asked = member.post(reverse(f"{kind}_request"), {kind: CONTACT[kind]}, format="json")
+    assert asked.status_code == 409, asked.content
+
+
+@KINDS
+def test_the_audit_counts_the_look_alike_with_the_inactive_holders(kind):
+    from io import StringIO
+
+    from django.core.management import call_command
+
+    row = _look_alike(kind, APIClient())
+    gone = _row("gone", active=True, email="gone@example.com", is_email_verified=True)
+    anonymize_identity(gone)
+    out = StringIO()
+    call_command("auth_contact_change_audit", "--json", stdout=out)
+    report = json.loads(out.getvalue())
+    listed = {name: json.dumps(value) for name, value in report.items()}
+    assert str(row.pk) in listed[f"refused_{kind}_inactive"]
+    assert str(row.pk) not in listed["erased_accounts"]
+    assert str(gone.pk) in listed["erased_accounts"]
+
+
+@pytest.mark.parametrize("fields", [
+    {"username": "someone", "email": "x@deleted.invalid"},
+    {"username": "deleted-me", "email": "x@deleted.invalid"},
+    {"username": "deleted-me", "email": EMAIL},
+    {"username": "deleted-me"},
+    {"username": "deleted-me", "email": "deleted-me@deleted.invalid", "phone": PHONE},
+])
+def test_only_the_whole_shape_is_an_erased_row(fields):
+    row = _row(fields["username"], **{k: v for k, v in fields.items() if k != "username"})
+    assert not accounts.is_erased(row)
+
+
+# ── an account deactivated while a proof is applied ──────────────────────────
+
+
+@pytest.mark.parametrize("writer", ["claim", "merge", "merge without a flag"])
+@pytest.mark.parametrize("change", ["deactivated", "removed"])
+def test_an_account_that_changed_after_it_was_read_is_refused(writer, change):
+    from stapel_auth.otp.services import merge_anonymous_into
+    from stapel_auth.sessions.guard import SessionIssuanceDenied
+
+    guest = _row("anon_2", active=True, is_anonymous=True)
+    user = User.objects.get(pk=_row("reader", active=True, email=EMAIL).pk)
+    rows = User.objects.filter(pk=user.pk)
+    rows.update(is_active=False) if change == "deactivated" else rows.delete()
+    before = _everything()
+    with pytest.raises(SessionIssuanceDenied):
+        if writer == "claim":
+            accounts.claim_by_proof(user, "is_email_verified")
+        else:
+            merge_anonymous_into(guest.pk, user, "is_email_verified" if writer == "merge" else None)
+    assert _changes(before, _everything()) == set()
+
+
+def test_a_proof_writes_only_what_it_decides():
+    user = User.objects.get(pk=_row("reader", active=True, email=EMAIL, password=PASSWORD).pk)
+    User.objects.filter(pk=user.pk).update(first_name="Later")
+    assert accounts.claim_by_proof(user, "is_email_verified")
+    user = User.objects.get(pk=user.pk)
+    assert user.first_name == "Later" and user.is_email_verified and not user.has_usable_password()
 
 
 # ── the operator's way out ───────────────────────────────────────────────────

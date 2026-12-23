@@ -845,7 +845,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             auth_status = None
             user = None
 
-            with audited_refusal(request, SessionPath.OTP_EMAIL), contact_transaction(("email", email)):
+            with audited_refusal(
+                request, SessionPath.OTP_EMAIL,
+                lambda _: self.log_login_attempt(email, "success", request),
+            ), contact_transaction(("email", email)):
                 # The row a proof of this email signs in to. A row that only claimed
                 # it is not one: it loses the email below and keeps the rest.
                 # An inactive one refuses here, before anything is written.
@@ -1259,7 +1262,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             auth_status = None
             user = None
 
-            with audited_refusal(request, SessionPath.OTP_PHONE), contact_transaction(("phone", phone)):
+            with audited_refusal(
+                request, SessionPath.OTP_PHONE,
+                lambda _: self.log_login_attempt(phone, "success", request),
+            ), contact_transaction(("phone", phone)):
                 # The row a proof of this phone signs in to. A row that only claimed
                 # it is not one: it loses the phone below and keeps the rest.
                 # An inactive one refuses here, before anything is written.
@@ -1544,9 +1550,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
         request_user = request.user if request.user.is_authenticated else None
         try:
-            with audited_refusal(request, SessionPath.OAUTH_LOGIN), contact_transaction(
-                ("email", user_data.email)
-            ):
+            with audited_refusal(
+                request, SessionPath.OAUTH_LOGIN,
+                lambda refused: self.log_login_attempt(str(refused.id), "success", request),
+            ), contact_transaction(("email", user_data.email)):
                 user, auth_status = self._resolve_oauth_user(
                     provider, user_data, request_user=request_user, request=request,
                     signup_context=signup_context,
@@ -1770,9 +1777,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             )
 
         try:
-            with audited_refusal(request, SessionPath.OAUTH_CALLBACK), contact_transaction(
-                ("email", user_data.email)
-            ):
+            with audited_refusal(
+                request, SessionPath.OAUTH_CALLBACK,
+                lambda refused: self.log_login_attempt(str(refused.id), "success", request),
+            ), contact_transaction(("email", user_data.email)):
                 user, auth_status = self._resolve_oauth_user(
                     provider, user_data, request_user=request_user, request=request,
                     signup_context=state_data.get("signup_context"),

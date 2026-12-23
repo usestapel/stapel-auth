@@ -464,10 +464,20 @@ def yields_to_proof(user, kind: str) -> bool:
 
 def is_erased(user) -> bool:
     """What an erasure left of an account. Its generated address is nobody's:
-    no proof reaches the row and nothing is taken off it, whatever its flags."""
-    from stapel_core.gdpr.identity import is_tombstoned
+    no proof reaches the row and nothing is taken off it, whatever its flags.
 
-    return not user.is_active and is_tombstoned(user)
+    Exactly what ``stapel_core.gdpr.identity.anonymize_identity`` writes. A
+    username and an address are free text at registration, so one of them
+    alone (core's ``is_tombstoned``) does not say that a row was erased."""
+    from stapel_core.gdpr.identity import TOMBSTONE_EMAIL_SUFFIX, TOMBSTONE_PREFIX
+
+    username = user.username or ""
+    return (
+        not user.is_active
+        and username.startswith(TOMBSTONE_PREFIX)
+        and user.email == f"{username}{TOMBSTONE_EMAIL_SUFFIX}"
+        and not getattr(user, "phone", None)
+    )
 
 
 def holder_for_proof(kind: str, value: str):
@@ -512,6 +522,19 @@ def _refuse_inactive(user) -> None:
     denied = account_disabled_error(user)
     if denied is not None:
         raise denied
+
+
+def lock_active(user) -> None:
+    """Take *user*'s row lock inside the caller's transaction and refuse an
+    account that was deactivated or removed since *user* was read."""
+    from stapel_auth.sessions.guard import stale_credential_error
+    from stapel_auth.sessions.services import lock_user
+
+    stored = lock_user(user.pk)
+    if stored is None:
+        raise stale_credential_error(user, None)
+    user.is_active = stored["is_active"]
+    _refuse_inactive(user)
 
 
 def _keeps_against_proof(user, kind: str) -> bool:
@@ -747,16 +770,26 @@ def claim_by_proof(
         return False
     kind = "phone" if verified_flag == VERIFIED_FLAGS["phone"] else "email"
     with transaction.atomic(using=router.db_for_write(get_user_model())):
+        lock_active(user)
+        changed = {verified_flag}
+        other = "email" if kind == "phone" else "phone"
+        had_other = getattr(user, other)
         took_over = not proved and not _entered_only_by_sso(user, kind)
         if took_over:
             _hand_over(user, kind)
+            changed |= {"password", "oauth_provider", "oauth_id"}
+            if getattr(user, other) != had_other:
+                changed |= {other, VERIFIED_FLAGS[other]}
         setattr(user, verified_flag, True)
         if guest:
             from stapel_auth.otp.services import promote_anonymous_session
 
             promote_anonymous_session(user, auth_type=kind)
+            changed |= {"is_anonymous", "auth_type", "username"}
         if save:
-            user.save()
+            # Only what the proof decides: *user* was read before the lock.
+            names = {field.name for field in user._meta.concrete_fields}
+            user.save(update_fields=sorted((changed | {"updated_at"}) & names))
         if guest:
             from stapel_auth.signup import notify_user_signed_up
 
@@ -851,6 +884,7 @@ __all__ = [
     "find_user_by_email",
     "holder_for_proof",
     "is_erased",
+    "lock_active",
     "mark_released",
     "only_mailbox",
     "release_contact",
