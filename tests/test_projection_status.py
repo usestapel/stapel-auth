@@ -69,8 +69,13 @@ class Fleet:
         self.settings.JWT_CREATE_USERS_FROM_TOKEN = False
         OutboxEvent.objects.all().delete()
 
-    def deliver(self, event):
-        self.settings.JWT_CREATE_USERS_FROM_TOKEN = True
+    def deliver(self, event, declared=True):
+        """*declared*: the consumer's JWT_CREATE_USERS_FROM_TOKEN; None: not
+        in its settings."""
+        if declared is None:
+            del self.settings.JWT_CREATE_USERS_FROM_TOKEN
+        else:
+            self.settings.JWT_CREATE_USERS_FROM_TOKEN = declared
         try:
             envelope = Event.from_json(json.dumps(event))
             handled = action_registry.handlers(envelope.event_type)
@@ -464,6 +469,52 @@ def test_a_status_that_is_no_boolean_is_refused(fleet):
     fleet.copy()
     assert [type(e) for e in fleet.deliver(event)] == [ValueError]
     assert fleet.row.is_active is True
+
+
+# ── copies or originals ──
+
+
+def test_an_undeclared_setting_leaves_the_issuers_rows_alone(fleet):
+    """Both apps in one process: queued events that describe an earlier state
+    reach the original row after the person has signed in again."""
+    from stapel_auth.models import UserSession
+    from stapel_auth.sessions.guard import SessionPath
+    from stapel_auth.sessions.views import _issue_session_tokens
+
+    created, off, on = fleet.sent[0], fleet.issuer(_off), fleet.issuer(_on)
+    tombstoned = f"deleted-{uuid.uuid4().hex}"
+    erased = json.loads(json.dumps(off))
+    erased["payload"].update(username=tombstoned, email=f"{tombstoned}@deleted.invalid", phone=None)
+    assert copies.is_erased_payload(erased["payload"])
+    _issue_session_tokens(fleet.row, None, path=SessionPath.PASSWORD)
+    OutboxEvent.objects.all().delete()
+
+    def state():
+        return (
+            _values(fleet), list(UserSession.objects.order_by("pk").values()),
+            deactivation.is_user_deactivated(fleet.pk), tombstone.is_user_tombstoned(fleet.pk),
+            OutboxEvent.objects.count(),
+        )
+
+    before = state()
+    assert before[0]["is_active"] is True and before[1][0]["is_revoked"] is False and before[2:] == (False, False, 0)
+    for event in (off, erased, on, created):
+        assert fleet.deliver(event, declared=None) == []
+        assert state() == before
+
+
+@pytest.mark.parametrize("declared, issuer_app, applied", [
+    (None, True, False), (None, False, True), (True, True, True), (True, False, True), (False, False, False),
+])
+def test_the_setting_decides_and_then_the_installed_apps(fleet, monkeypatch, declared, issuer_app, applied):
+    from django.apps import apps
+
+    off = fleet.issuer(_off)
+    fleet.copy()
+    installed = apps.is_installed
+    monkeypatch.setattr(apps, "is_installed", lambda name: issuer_app if name == "stapel_auth" else installed(name))
+    assert fleet.deliver(off, declared=declared) == []
+    assert fleet.row.is_active is not applied
 
 
 def test_the_issuer_ignores_its_own_events(fleet):

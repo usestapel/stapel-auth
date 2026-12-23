@@ -15,6 +15,9 @@ scenario runs with both ways to switch an account off: ``deactivate_user``, and
   them was given works afterwards.
 
 After each: no live session, also after a reactivation.
+
+And the copy in another service: the event handler and the repair command hold
+its row from the decision to the write, so another writer waits.
 """
 from __future__ import annotations
 
@@ -212,6 +215,48 @@ def test_a_deactivation_waits_for_a_rotation_in_flight(monkeypatch, switch_off):
     deactivation.result()
     assert answer.status_code == 200, answer.content  # it was first
     _assert_ended(user, [first, (answer.data["access"], answer.data["refresh"])])
+
+
+def _by_event(pk):
+    from stapel_auth.projection.handlers import apply_user_projection
+
+    apply_user_projection({"user_id": str(pk), "is_active": False})
+
+
+def _by_command(pk):
+    from stapel_auth.projection.reconcile import reconcile
+
+    assert reconcile({pk: (False, False)}, apply=True)["deactivate"] == 1
+
+
+@pytest.mark.parametrize("write", [_by_event, _by_command])
+def test_another_writer_of_the_copy_waits(settings, monkeypatch, write):
+    """Paused between the decision and the write, with nothing written yet:
+    only the row lock can hold the other writer."""
+    from stapel_auth.projection import copies
+
+    settings.JWT_CREATE_USERS_FROM_TOKEN = True
+    copy = _user()
+    decided, go_on = threading.Event(), threading.Event()
+    real_write = copies.set_active
+
+    def set_active(*args):
+        decided.set()
+        assert go_on.wait(WAIT)
+        return real_write(*args)
+
+    monkeypatch.setattr(copies, "set_active", set_active)
+    first = _Party(write, copy.pk)
+    assert decided.wait(WAIT)
+    other = _Party(lambda: User.objects.filter(pk=copy.pk, is_active=True).update(first_name="late"))
+    try:
+        _wait_for_a_lock_waiter()
+    finally:
+        go_on.set()
+    first.result()
+    assert other.result() == 0  # it saw the finished write
+    row = User.objects.get(pk=copy.pk)
+    assert (row.is_active, row.first_name) == (False, "")
 
 
 @both_ways

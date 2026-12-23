@@ -182,6 +182,24 @@ def test_an_erased_copy_that_was_refilled_is_erased_again(tmp_path, copies_here)
     assert _snapshot() == before
 
 
+@pytest.mark.parametrize("left", [
+    {"username": "person"}, {"email": "person@example.org"}, {"phone": "+12025550143"}, {"first_name": "Real"},
+    {"bio": "about me"}, {"oauth_id": "1234"}, {"last_login_ip": "192.0.2.1"}, {"is_staff": True},
+    {"is_superuser": True}, {"staff_roles": ["support"]}, {"is_active": True},
+], ids=lambda left: next(iter(left)))
+def test_anything_left_on_an_erased_copy_is_found(tmp_path, copies_here, left):
+    user = _user()
+    anonymize_identity(user)
+    status = _file(tmp_path, [_stamp(), "id,is_active,erased", f"{user.pk},false,true"])
+    assert _counts(_run("--status", status))["unchanged"] == 1
+    User.objects.filter(pk=user.pk).update(**left)
+
+    assert _counts(_run("--status", status, "--apply", "--confirm-bulk"))["erase"] == 1
+    assert _counts(_run("--status", status))["unchanged"] == 1
+    ((name, value),) = left.items()
+    assert getattr(User.objects.get(pk=user.pk), name) != value
+
+
 @pytest.mark.parametrize("listed, outcome", [("true", "unchanged"), ("false", "deactivate")])
 def test_a_name_that_looks_erased_does_not_decide_the_status(tmp_path, copies_here, listed, outcome):
     user = _user(username=f"deleted-{uuid.uuid4().hex}")
@@ -438,7 +456,9 @@ def test_parked_events_are_counted_by_what_to_do(tmp_path, copies_here):
     status = _file(tmp_path, ["id,is_active,erased", f"{gone.pk},true,false", f"{stranger['user_id']},false,true"])
     array = tmp_path / "parked.json"
     array.write_text(json.dumps(events))
-    counted = _counts(_run("--inspect-events", str(array), "--status", status))
+    text = _run("--inspect-events", str(array), "--status", status)
+    assert "replay" not in text and "announce from the issuer" in text  # the CHANGELOG says: never replay
+    counted = _counts(text)
     assert (counted["missing"], counted["missing_unconfirmed"], counted["erased"]) == (1, 0, 2)
     assert _snapshot() == before
 

@@ -17,6 +17,7 @@ topics up (they are ordinary Actions in the registry; nothing new to run).
 Install it in a service, not in the identity owner: the handler is inert
 wherever ``JWT_CREATE_USERS_FROM_TOKEN`` is ``False``, which is precisely how
 the auth service already declares "my ``users`` table is the original, not a
-copy". See :mod:`stapel_auth.user_projection` for the owner's side and for
+copy", and, where the setting is not declared, wherever ``stapel_auth`` itself
+is installed. See :mod:`stapel_auth.user_projection` for the owner's side and for
 why the pair exists at all.
 """

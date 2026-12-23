@@ -14,6 +14,22 @@ logger = logging.getLogger(__name__)
 _ERASED_USERNAME = re.compile(r"deleted-[0-9a-f]{32}")
 
 
+def holds_copies() -> bool:
+    """Are this service's users copies of the issuer's, or the originals?
+
+    ``JWT_CREATE_USERS_FROM_TOKEN`` answers where it is declared: a service
+    that makes users from tokens holds copies. Where it is not, the installed
+    apps do: with ``stapel_auth`` the users are the originals. The event
+    handler and the ``reconcile_user_activation`` command both ask here.
+    """
+    from django.apps import apps
+    from django.conf import settings
+
+    if hasattr(settings, "JWT_CREATE_USERS_FROM_TOKEN"):
+        return bool(settings.JWT_CREATE_USERS_FROM_TOKEN)
+    return not apps.is_installed("stapel_auth")
+
+
 def _markers(username, email) -> tuple[bool, bool]:
     from stapel_core.gdpr.identity import TOMBSTONE_EMAIL_SUFFIX
 
@@ -101,5 +117,6 @@ def erase(copy) -> None:
 
 
 __all__ = [
-    "drop_privileges", "ended_at_issuer", "erase", "erased_clean", "is_erased", "is_erased_payload", "set_active",
+    "drop_privileges", "ended_at_issuer", "erase", "erased_clean", "holds_copies", "is_erased", "is_erased_payload",
+    "set_active",
 ]

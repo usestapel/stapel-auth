@@ -505,7 +505,10 @@ The dry run below measures the same thing offline.
 written to a database without `--apply`, and no service calls another.
 `JWT_CREATE_USERS_FROM_TOKEN` must be declared; "issuer" is a service with it
 off and `stapel_auth` installed, "with copies" one with it on and without
-`stapel_auth`. Anything else is refused.
+`stapel_auth`. Anything else is refused. The event handler asks the same
+`projection.copies.holds_copies()`, which also answers for an undeclared
+setting: with `stapel_auth` installed the users are the originals, and events
+leave them alone.
 
 | Where | Arguments | What |
 |---|---|---|

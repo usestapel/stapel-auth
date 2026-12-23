@@ -41,6 +41,9 @@ issuer and every service that installs `stapel_auth.projection`, and follow
   or privileges an earlier event had written back. An active event is ignored
   while the issuer's revocation store says the account is deactivated or
   deleted.
+- Where `stapel_auth` is installed and `JWT_CREATE_USERS_FROM_TOKEN` is not
+  declared, the projection handler leaves the user table alone: those rows are
+  the originals.
 
 ### Added
 
@@ -62,7 +65,9 @@ goes on parking inactive events.
 
 1. `reconcile_user_activation` needs `JWT_CREATE_USERS_FROM_TOKEN` set in the
    settings of every service: `False` on the issuer, `True` where the users
-   are copies. It refuses to run where the setting is not declared.
+   are copies. It refuses to run where the setting is not declared. A monolith
+   (`stapel_auth` and its consumers in one process) is an issuer: `False`, and
+   steps 1, 2 and 8 are all it needs.
 2. On the issuer, end the sessions of accounts that were inactive already
    (the first line only counts):
 
@@ -88,7 +93,9 @@ goes on parking inactive events.
        manage.py reconcile_user_activation --inspect-events parked.jsonl
 
    Then purge **those two subjects, never the whole stream**: it holds every
-   event of the fleet.
+   event of the fleet. The saved messages contain addresses and phone numbers:
+   delete the file afterwards. Where the report says `drop, then announce`,
+   purge as well; step 6 announces those accounts.
 4. On the issuer, write the list of accounts and copy it to each service. It
    holds ids and flags only. Write it right before step 5:
 
@@ -118,6 +125,11 @@ goes on parking inactive events.
    more than 10% of the copies in the service (`--confirm-bulk`, after reading
    the counts). The second prints the counts again and the audit line. A third
    run reports `activate`, `deactivate` and `erase` as 0.
+
+   `unlisted` should be 0 or explained: a file cut short in the copy is
+   accepted and shows only there. The work is committed 500 rows at a time; if
+   a run stops with an error, the finished batches stay and there is no audit
+   line: run it again.
 6. On the issuer, announce every account once, so the copies whose events were
    purged get current values: `manage.py emit_user_projection`. This delivers
    `user.created` again to **all** its subscribers, not only to the projection.
@@ -151,6 +163,17 @@ goes on parking inactive events.
   leave a session behind. Its refresh is refused, and ends it, only while the
   account is inactive: if the account is reactivated before that session is
   used, the session goes on.
+- A QR sign-in confirmed less than five minutes before a deactivation is still
+  handed over if the account is reactivated within that time.
+- The status file does not name its issuer. A file from another environment that
+  shares ids (a restored copy) is accepted: check where it came from.
+- A copy with a real username and an erased e-mail address is treated as erased
+  here (it receives no updates and cannot be reactivated in that service) until
+  the repair command or an erased event completes it; run the repair before or
+  together with the stapel-core 0.107.4 upgrade.
+- A ban record written with stapel-core's `blacklist_user()` is not an account
+  block: it expires (2 hours by default) and does not stop a password sign-in;
+  to block an account use `deactivate_user()`.
 
 ## [0.57.1] — 2026-12-16
 

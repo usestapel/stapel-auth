@@ -13,6 +13,10 @@ the function the JWT middleware materialises a shadow row with; the event
 payload is the same claim set (``serialize_user_to_jwt_data`` on the owner's
 side). Only an active account on an active (or missing) copy gets that far.
 
+Both only where the users are copies (:func:`.copies.holds_copies`). Core
+decides whether a *token* may make a user by the same setting, but reads an
+undeclared one as "no"; here the installed apps then decide.
+
 | copy | payload | result |
 |---|---|---|
 | erased, nothing personal left | any | nothing |
@@ -55,20 +59,6 @@ METRIC = "stapel_auth_user_projection_unapplied_total"
 __all__ = ["apply_user_projection"]
 
 
-def _is_shadow_store() -> bool:
-    """Does this process hold a *copy* of the user table, or the original?
-
-    The same setting the JWT path branches on, deliberately: a service that
-    refuses to mint users from a token is the identity owner (or a
-    deployment that wants stale references to fail loudly), and it must not
-    mint them from an event either. Reusing the switch means the two paths
-    cannot disagree about which kind of store this is.
-    """
-    from django.conf import settings
-
-    return bool(getattr(settings, "JWT_CREATE_USERS_FROM_TOKEN", True))
-
-
 def apply_user_projection(payload: dict):
     """Apply *payload* to the local copy (the table in the module docstring).
     Returns the copy, or ``None`` when there is none and none was made.
@@ -83,14 +73,13 @@ def apply_user_projection(payload: dict):
     from django.core.exceptions import ValidationError
     from django.db import router, transaction
 
+    from . import copies
+
     user_id = payload.get("user_id")
     if not user_id:
         raise ValueError("user projection event carries no user_id")
-    if not _is_shadow_store():
-        logger.debug(
-            "user projection %s ignored: JWT_CREATE_USERS_FROM_TOKEN is off, "
-            "this service owns its user table", user_id,
-        )
+    if not copies.holds_copies():
+        logger.debug("user projection %s ignored: this service owns its user table", user_id)
         return None
     active = payload.get("is_active")
     if active is not None and not isinstance(active, bool):

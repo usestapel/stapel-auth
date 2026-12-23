@@ -89,14 +89,14 @@ class Command(BaseCommand):
         parser.add_argument("--actor", default="", help="Who runs this, for the audit line (default: the OS user).")
 
     def handle(self, *args, **options):
-        from stapel_auth.projection import reconcile
+        from stapel_auth.projection import copies, reconcile
 
         if not hasattr(settings, "JWT_CREATE_USERS_FROM_TOKEN"):
             raise CommandError(
                 "Set JWT_CREATE_USERS_FROM_TOKEN in the settings first: False on the issuer, True where "
                 "the users are copies. This command does not guess which side it is on."
             )
-        holds_copies = bool(settings.JWT_CREATE_USERS_FROM_TOKEN)
+        holds_copies = copies.holds_copies()
         on_issuer = bool(options["export"] or options["end_inactive_sessions"])
         if not on_issuer and not (options["status"] or options["inspect_events"]):
             raise CommandError("Say what to do: --export, --end-inactive-sessions, --status or --inspect-events.")
