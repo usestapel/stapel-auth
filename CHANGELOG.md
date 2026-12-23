@@ -210,7 +210,9 @@ Upgrading
   `stapel_auth.E034`.
 - A generated project's bootstrap script that sets the admin's e-mail with
   `save(update_fields=["email"])` no longer stores it: name `is_email_verified` in
-  the same save.
+  the same save. The guard applies to saves of an existing row that name a contact
+  in `update_fields` without its verified flag; creating a row and full saves are
+  unaffected.
 - Pending phone/e-mail changes from earlier releases have no proof. The first
   run of `execute_pending_changes` rejects them and tells the account; the owner
   can start again while the axis is on.

@@ -98,6 +98,16 @@ def test_a_full_save_and_a_save_with_the_flag_write_the_contact(kind):
 
 
 @KINDS
+@pytest.mark.parametrize("verified", [True, None])
+def test_a_new_row_is_stored_as_given(kind, verified):
+    flag = f"is_{kind}_verified"
+    user = User(username="seeded", **{kind: CONTACT[kind]}, **({flag: True} if verified else {}))
+    user.save()
+    stored = User.objects.get(pk=user.pk)
+    assert getattr(stored, kind) == CONTACT[kind] and getattr(stored, flag) is bool(verified)
+
+
+@KINDS
 def test_only_the_fields_a_save_names_are_read(kind):
     """A host's user model may lack a contact or a flag."""
     from django.db import connection
