@@ -29,6 +29,24 @@ _get_user_model = get_user_model
 logger = logging.getLogger(__name__)
 
 
+def _signed_in_user_id(request) -> str | None:
+    """Whose browser this is. A refresh cookie of a live session counts when
+    the access cookie has expired: its owner is signed in, and the link must not
+    be taken for a stranger's proof (``otp.views._current_account_error`` is the
+    same rule for a code)."""
+    from stapel_core.django.jwt.utils import extract_jwt_from_request
+
+    from stapel_auth.sessions.services import SessionService
+
+    if request.user.is_authenticated:
+        return str(request.user.id)
+    user_id = SessionService.live_refresh_user_id(extract_jwt_from_request(request)[1])
+    if user_id is not None:
+        # The dead access cookie beside it must not take the live one along.
+        request._request._jwt_clear_cookies = False
+    return user_id
+
+
 @extend_schema(tags=["Auth"])
 class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
     permission_classes = [permissions.AllowAny]
@@ -91,8 +109,9 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
         if not peek:
             return redirect(f"{frontend_url}/login?error=invalid_link")
 
-        if request.user.is_authenticated:
-            if str(request.user.id) == str(peek.get("user_id")):
+        signed_in = _signed_in_user_id(request)
+        if signed_in is not None:
+            if signed_in == str(peek.get("user_id")):
                 # Same user already logged in — consume token, just redirect (no new session)
                 MagicLinkService.consume(token)
                 return redirect(peek.get("redirect_url") or "/")

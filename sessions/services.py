@@ -865,6 +865,11 @@ class SessionService:
     def is_live_refresh(cls, refresh_token) -> bool:
         """Whether ``token/refresh/`` would accept *refresh_token* now. Reads
         only: nothing is rotated, and a superseded token revokes nothing."""
+        return cls.live_refresh_user_id(refresh_token) is not None
+
+    @classmethod
+    def live_refresh_user_id(cls, refresh_token) -> str | None:
+        """Whose session *refresh_token* would continue now, or None."""
         from django.contrib.auth import get_user_model
         from stapel_core.django.jwt.authentication import is_user_blacklisted
         from stapel_core.django.jwt.provider import jwt_provider
@@ -879,16 +884,18 @@ class SessionService:
             or jwt_provider.is_blacklisted(refresh_token) or is_user_blacklisted(user_id)
             or not get_user_model().objects.filter(pk=user_id, is_active=True).exists()
         ):
-            return False
+            return None
         session = UserSession.objects.filter(jti=jti).first()
         if session is None:
-            return bool(auth_settings.ALLOW_UNTRACKED_REFRESH) or (
+            live = bool(auth_settings.ALLOW_UNTRACKED_REFRESH) or (
                 cls.graced_session(jti, user_id=user_id) is not None
             )
-        return (
-            not session.is_revoked and str(session.user_id) == str(user_id)
-            and session.expires_at > timezone.now()
-        )
+        else:
+            live = (
+                not session.is_revoked and str(session.user_id) == str(user_id)
+                and session.expires_at > timezone.now()
+            )
+        return str(user_id) if live else None
 
     @classmethod
     def revoke_on_reuse(cls, presented_jti: str, user_id=None) -> bool:

@@ -491,3 +491,63 @@ def test_w020_speaks_when_the_refresh_cookie_misses_the_routes(settings, path, m
         assert found[0].id == "stapel_auth.W020"
         assert "for_current_account=true" in found[0].msg
         assert found[0].msg.split("outside it: ")[1].count(ROUTE) == missed
+
+
+# ── a sign-in link, opened by a browser whose access has expired ─────────────
+
+
+def _link(user):
+    from stapel_auth.magic_link.services import MagicLinkService
+
+    return MagicLinkService.create(user, redirect_url="/in")
+
+
+def _follow(client, token):
+    return client.get(reverse("magic_verify"), {"token": token})
+
+
+@pytest.mark.parametrize("renewal", [True, False])
+@pytest.mark.parametrize("access", ["absent", "dead"])
+def test_a_link_followed_in_a_lapsed_session_keeps_the_account_whole(me, settings, renewal, access):
+    settings.JWT_REFRESH_ALLOWED = renewal
+    User.objects.filter(pk=me.user.pk).update(email=EMAIL)
+    before = User.objects.get(pk=me.user.pk)
+    token = _link(before)
+    _lapsed(me)
+    if access == "dead":
+        me.cookies[ACCESS] = "not.a.token"
+    resp = _follow(me, token)
+    assert resp.status_code == 302 and resp["Location"] == "/in"
+    after = User.objects.get(pk=me.user.pk)
+    assert (after.password, after.is_email_verified) == (before.password, False)
+    assert UserSession.objects.filter(user=me.user, is_revoked=False).count() == 1
+    # Not taken along with the dead access cookie: the session goes on.
+    assert REFRESH not in resp.cookies or resp.cookies[REFRESH].value
+    assert me.post(reverse("token_refresh"), {}, format="json").status_code == 200
+    # The link is spent, as for a browser with a valid access cookie.
+    assert "error=invalid_link" in _follow(APIClient(), token)["Location"]
+
+
+@pytest.mark.parametrize("renewal", [True, False])
+def test_a_link_of_another_account_does_not_replace_a_lapsed_session(me, settings, renewal):
+    settings.JWT_REFRESH_ALLOWED = renewal
+    owner = User(username="elsewhere", email=EMAIL)
+    owner.set_password(PASSWORD)
+    owner.save()
+    token = _link(owner)
+    resp = _follow(_lapsed(me), token)
+    assert "error=account_conflict" in resp["Location"]
+    after = User.objects.get(pk=owner.pk)
+    assert after.password == owner.password and not after.is_email_verified
+    assert UserSession.objects.count() == 1
+    # Not spent: signed out, the same link signs in.
+    assert _follow(APIClient(), token)["Location"] == "/in?credentials_removed=password"
+
+
+def test_a_link_beside_a_dead_refresh_cookie_signs_in(me):
+    User.objects.filter(pk=me.user.pk).update(email=EMAIL, is_email_verified=True)
+    token = _link(User.objects.get(pk=me.user.pk))
+    UserSession.objects.update(is_revoked=True)
+    resp = _follow(_lapsed(me), token)
+    assert resp["Location"] == "/in" and _tokens_set(resp)
+    assert UserSession.objects.filter(is_revoked=False).count() == 1

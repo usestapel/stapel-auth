@@ -254,6 +254,6 @@ class MagicLinkViewCoverageTests(APITestCase):
         token = MagicLinkService.create(user, redirect_url="/home")
         resp = self.client.get(reverse("magic_verify") + f"?token={token}")
         self.assertIn(resp.status_code, [301, 302])
-        self.assertEqual(resp["Location"], "/home")
+        self.assertEqual(resp["Location"], "/home?credentials_removed=password")
         # token consumed
         self.assertIsNone(MagicLinkService.peek(token))
