@@ -7,28 +7,7 @@ from stapel_core.django.api.errors import StapelValidationError
 from stapel_auth.models import ServiceAPIKey, StaffRoleAssignment
 from stapel_auth.errors import ERR_400_EMAIL_OR_PHONE_REQUIRED
 from stapel_auth.admin.dto import AdminUserCreateResponse
-
-
-def _normalize_phone(value):
-    """Parse and normalize phone number to E.164 format (+79991234567)."""
-    import phonenumbers
-    from stapel_auth.errors import (
-        ERR_400_INVALID_PHONE_FORMAT,
-        ERR_400_INVALID_PHONE,
-        ERR_400_PHONE_TOO_LONG,
-    )
-    try:
-        phone_number = phonenumbers.parse(value, None)
-    except phonenumbers.NumberParseException:
-        raise StapelValidationError(ERR_400_INVALID_PHONE_FORMAT)
-    if not phonenumbers.is_valid_number(phone_number):
-        raise StapelValidationError(ERR_400_INVALID_PHONE)
-    e164 = phonenumbers.format_number(phone_number, phonenumbers.PhoneNumberFormat.E164)
-    if len(e164) > 16:  # E.164: '+' + up to 15 digits
-        # Defensive only: a number that passed is_valid_number() is at most
-        # '+' + 15 digits by the E.164 spec, so this can't trip in practice.
-        raise StapelValidationError(ERR_400_PHONE_TOO_LONG)  # pragma: no cover
-    return e164
+from stapel_auth.phones import normalize_phone
 
 
 class ServiceAPIKeySerializer(serializers.ModelSerializer):
@@ -53,7 +32,7 @@ class AdminUserCreateRequestSerializer(serializers.Serializer):
         if not any([attrs.get("email"), attrs.get("phone"), attrs.get("username")]):
             raise StapelValidationError(ERR_400_EMAIL_OR_PHONE_REQUIRED)
         if attrs.get("phone"):
-            attrs["phone"] = _normalize_phone(attrs["phone"])
+            attrs["phone"] = normalize_phone(attrs["phone"])
         return attrs
 
 

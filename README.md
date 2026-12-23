@@ -26,11 +26,11 @@ pip install stapel-auth
 |---|---|
 | Version | `0.57.1` |
 | Python | `>=3.11` (3.11, 3.12, 3.13, 3.14) |
-| HTTP operations | 125 |
-| Config axes | 38 |
+| HTTP operations | 127 |
+| Config axes | 39 |
 | Usage surface | 24 |
 | Extension points | 8 |
-| Error codes | 148 |
+| Error codes | 150 |
 | Documented flows | 4 |
 | Fleet dependencies | [`stapel-core`](https://github.com/usestapel/stapel-core) · [`stapel-gdpr`](https://github.com/usestapel/stapel-gdpr) (optional) · [`stapel-notifications`](https://github.com/usestapel/stapel-notifications) (optional) |
 
@@ -151,7 +151,9 @@ address out of the owner's reach. The delayed path is the
 one that matters after a lost phone: it notifies the verified contact on day
 1, 7 and 13 and completes on day 14, which gives an attacker who has the inbox
 but not the device two weeks of loud warnings and the real owner two weeks to
-cancel.
+cancel. For a phone or email that path is off until a deployment turns it on
+(`AUTH_DELAYED_CONTACT_CHANGE`), and it starts with a code sent to the new
+value; for TOTP it is always there.
 
 ## Enterprise SSO
 

@@ -65,11 +65,18 @@ BEAT_SCHEDULE = {
     },
     "stapel-auth-cleanup-expired-requests": {
         "task": "stapel_auth.tasks.cleanup_expired_requests",
-        # Daily: pure bookkeeping (marks >30-day-old abandoned requests
-        # EXPIRED), nothing time-sensitive depends on it running sooner.
+        # Daily: marks >30-day-old abandoned requests EXPIRED. Nothing
+        # time-sensitive depends on it running sooner.
         "schedule": timedelta(hours=24),
     },
 }
+
+#: The entries every deployment with a sign-in door needs (stapel_auth.W019).
+#: The other two serve the delayed authenticator changes only.
+REQUIRED_BEAT_ENTRIES = (
+    "stapel-auth-cleanup-expired-requests",
+    "stapel-auth-sweep-expired-sessions",
+)
 
 
 def _contact_kwargs(change_type: str, value: str) -> dict:
@@ -111,13 +118,69 @@ def _masked_new_value_for_request(req) -> str:
     return mask_value(req.new_value, req.change_type)
 
 
+def _applicable():
+    """The pending delayed changes that may be applied, as a query filter.
+
+    TOTP removals always. Phone/e-mail changes only while
+    ``AUTH_DELAYED_CONTACT_CHANGE`` is on, and only with a proved new value.
+    """
+    from django.db.models import Q
+
+    from .conf import auth_settings
+
+    allowed = Q(change_type="totp")
+    if auth_settings.AUTH_DELAYED_CONTACT_CHANGE:
+        allowed |= Q(change_type__in=("phone", "email"), new_value_proved_at__isnull=False)
+    return allowed
+
+
+def _reject_inapplicable(now) -> int:
+    """Close the phone/e-mail changes that must not be applied any more.
+
+    First the ones without a proved new value, then the ones overdue by more
+    than ``DELAYED_CHANGE_MAX_OVERDUE_DAYS``. Runs before anything is applied
+    and does not rely on ``cleanup_expired_requests`` having run. TOTP
+    removals are not touched.
+    """
+    from .conf import auth_settings
+    from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
+    from .otp.services import AuthenticatorChangeService
+
+    pending = AuthenticatorChangeRequest.objects.filter(
+        status=AuthenticatorChangeStatus.PENDING,
+        change_type__in=("phone", "email"),
+        scheduled_at__isnull=False,
+    )
+    cutoff = now - timedelta(days=int(auth_settings.DELAYED_CHANGE_MAX_OVERDUE_DAYS))
+    rejected = 0
+    for reason, rows in (
+        ("unproven", pending.filter(new_value_proved_at__isnull=True)),
+        ("overdue", pending.filter(scheduled_at__lt=cutoff)),
+    ):
+        for req_id in list(rows.values_list("id", flat=True)):
+            try:
+                rejected += AuthenticatorChangeService.reject_pending(
+                    req_id, AuthenticatorChangeStatus.EXPIRED, reason
+                )
+            except Exception:
+                logger.exception("Failed to reject change request %s", req_id)
+    if rejected:
+        logger.info("Rejected %d change requests that must not be applied", rejected)
+    return rejected
+
+
 @_task
 def send_change_notifications():
-    """Send notifications for pending delayed authenticator changes (day 1/7/13)."""
+    """Send notifications for pending delayed authenticator changes (day 1/7/13).
+
+    Only for changes that can still be applied: a notice about one that never
+    will be would announce a change that is not coming.
+    """
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
 
     now = timezone.now()
     pending = AuthenticatorChangeRequest.objects.filter(
+        _applicable(),
         status=AuthenticatorChangeStatus.PENDING,
         scheduled_at__isnull=False,
     )
@@ -188,23 +251,34 @@ def send_change_notifications():
 
 @_task
 def execute_pending_changes():
-    """Execute authenticator changes that have reached their scheduled time."""
+    """Execute authenticator changes that have reached their scheduled time.
+
+    Order matters: phone/e-mail requests without a proved new value and long
+    overdue ones are rejected first (``_reject_inapplicable``), so the first
+    tick of a schedule wired late applies no backlog.
+    """
+    from .accounts import contact_transaction
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
     from .otp.services import AuthenticatorChangeService
 
     now = timezone.now()
-    due_ids = list(
+    _reject_inapplicable(now)
+    due = list(
         AuthenticatorChangeRequest.objects.filter(
+            _applicable(),
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at__lte=now,
             scheduled_at__isnull=False,
-        ).values_list('id', flat=True)
+        ).values_list('id', 'change_type', 'new_value')
     )
 
     executed = 0
-    for req_id in due_ids:
+    for req_id, change_type, new_value in due:
         try:
-            with transaction.atomic():
+            # The value's lock first, then the row: the order every other
+            # writer of a contact takes them in.
+            contacts = [] if change_type == "totp" else [(change_type, new_value)]
+            with transaction.atomic(), contact_transaction(*contacts):
                 req = AuthenticatorChangeRequest.objects.select_for_update().get(
                     id=req_id,
                     status=AuthenticatorChangeStatus.PENDING,
@@ -222,13 +296,23 @@ def execute_pending_changes():
                     from .mfa.services import TOTPService
 
                     TOTPService.force_disable(user)
+                    applied = True
                 else:
-                    AuthenticatorChangeService._apply_change(user, req.change_type, req.new_value)
-                AuthenticatorChangeService._invalidate_all_tokens(user)
+                    applied = AuthenticatorChangeService.apply_if_available(
+                        user, req.change_type, req.new_value
+                    )
+                if applied:
+                    AuthenticatorChangeService._invalidate_all_tokens(user)
 
-                req.status = AuthenticatorChangeStatus.COMPLETED
-                req.completed_at = now
+                    req.status = AuthenticatorChangeStatus.COMPLETED
+                    req.completed_at = now
+                else:
+                    req.status = AuthenticatorChangeStatus.FAILED
                 req.save(update_fields=['status', 'completed_at'])
+
+            if not applied:
+                AuthenticatorChangeService.notify_not_applied(req, "not_available")
+                continue
 
             # Notify. Phone/email changes notify BOTH the old and new
             # contact (the address gained the account, and the address

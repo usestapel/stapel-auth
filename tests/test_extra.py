@@ -544,6 +544,7 @@ class SendChangeNotificationsTaskTests(TestCase):
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at=timezone.now() + timedelta(days=14),
             change_token=uuid.uuid4(),
+            new_value_proved_at=timezone.now(),
         )
         req.created_at = timezone.now() - timedelta(days=2)
         req.save(update_fields=['created_at'])
@@ -565,6 +566,7 @@ class SendChangeNotificationsTaskTests(TestCase):
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at=timezone.now() + timedelta(days=7),
             change_token=uuid.uuid4(),
+            new_value_proved_at=timezone.now(),
             notification_day_1_sent=True,
         )
         req.created_at = timezone.now() - timedelta(days=8)
@@ -587,6 +589,7 @@ class SendChangeNotificationsTaskTests(TestCase):
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at=timezone.now() + timedelta(days=1),
             change_token=uuid.uuid4(),
+            new_value_proved_at=timezone.now(),
             notification_day_1_sent=True,
             notification_day_7_sent=True,
         )
@@ -610,6 +613,7 @@ class SendChangeNotificationsTaskTests(TestCase):
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at=timezone.now() + timedelta(days=14),
             change_token=uuid.uuid4(),
+            new_value_proved_at=timezone.now(),
         )
         req.created_at = timezone.now() - timedelta(days=2)
         req.save(update_fields=['created_at'])
@@ -639,6 +643,7 @@ class ExecutePendingChangesTaskTests(TestCase):
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at=timezone.now() - timedelta(minutes=5),
             change_token=uuid.uuid4(),
+            new_value_proved_at=timezone.now(),
         )
         with patch('stapel_auth.otp.services.AuthenticatorChangeService._apply_change'), \
              patch('stapel_auth.otp.services.AuthenticatorChangeService._invalidate_all_tokens'), \

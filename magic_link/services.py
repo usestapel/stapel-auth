@@ -61,7 +61,12 @@ class MagicLinkService:
         if not rate_spent and not cls.spend_rate(user.email):
             return None
         token = secrets.token_urlsafe(32)
-        cache.set(cls._token_key(token), {'user_id': str(user.id), 'redirect_url': redirect_url or '/'}, cls.TTL)
+        cache.set(cls._token_key(token), {
+            'user_id': str(user.id), 'redirect_url': redirect_url or '/',
+            # What following the link proves; the account's e-mail may change
+            # before it is followed.
+            'email': user.email,
+        }, cls.TTL)
         return token
 
     @classmethod

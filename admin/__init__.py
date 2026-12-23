@@ -69,7 +69,7 @@ class AuthenticatorChangeRequestAdmin(StapelModelAdmin):
     """
 
     secret_fields = ('change_token',)
-    list_display = ['user', 'change_type', 'status', 'old_value', 'new_value', 'created_at', 'scheduled_at']
+    list_display = ['user', 'change_type', 'status', 'old_value', 'new_value', 'created_at', 'scheduled_at', 'new_value_proved_at']
     list_filter = ['status', 'change_type']
     search_fields = ['old_value', 'new_value']
     ordering = ['-created_at']

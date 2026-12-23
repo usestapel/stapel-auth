@@ -34,6 +34,8 @@ ERR_400_NOT_AVAILABLE = 'error.400.not_available'
 ERR_400_NO_CURRENT_VALUE = 'error.400.no_current_value'
 ERR_400_INVALID_CHANGE_TOKEN = 'error.400.invalid_change_token'
 ERR_404_CHANGE_NOT_FOUND = 'error.404.change_not_found'
+ERR_400_NEW_VALUE_PROOF_REQUIRED = 'error.400.new_value_proof_required'
+ERR_403_DELAYED_CHANGE_DISABLED = 'error.403.delayed_change_disabled'
 ERR_400_PHONE_REQUIRED = 'error.400.phone_required'
 ERR_400_EMAIL_REQUIRED = 'error.400.email_required'
 ERR_400_INVALID_PHONE_FORMAT = 'error.400.invalid_phone_format'
@@ -152,6 +154,8 @@ AUTH_ERRORS = {
     ERR_400_NO_CURRENT_VALUE: 'No current value on this account.',
     ERR_400_INVALID_CHANGE_TOKEN: 'Invalid or expired change token.',
     ERR_404_CHANGE_NOT_FOUND: 'Change request not found.',
+    ERR_400_NEW_VALUE_PROOF_REQUIRED: 'Confirm the new phone number or email with the code we sent to it.',
+    ERR_403_DELAYED_CHANGE_DISABLED: 'Changing a phone number or email without access to the current one is not available here.',
     ERR_400_PHONE_REQUIRED: 'Phone number is required.',
     ERR_400_EMAIL_REQUIRED: 'Email is required.',
     ERR_400_INVALID_PHONE_FORMAT: 'Invalid phone number format',

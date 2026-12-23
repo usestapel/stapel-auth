@@ -702,16 +702,35 @@ def _phone_instant_verify_new(call):
     return _instant_verify_new(call, "phone", "+13125553002")
 
 
+def _prove_new(client, kind, value):
+    """The body that initiates a delayed change, once the new value got its code."""
+    sent = client.post(f"{V1}/{kind}/change/delayed/request-new/", {kind: value}, format="json")
+    assert sent.status_code == 200, sent.content
+    return {kind: value, "code": OTP_CODE}
+
+
 def _delayed_initiate(call, new_field, new_value):
-    user = make_user(phone="+12025554001", is_phone_verified=True)
-    return call(client_for(user), data={new_field: new_value})
+    client = client_for(make_user(phone="+12025554001", is_phone_verified=True))
+    return call(client, data=_prove_new(client, new_field, new_value))
+
+
+@recipe("POST", "/email/change/delayed/request-new/")
+def _email_delayed_request_new(call):
+    user = make_user(phone="+12025554005", is_phone_verified=True)
+    return call(client_for(user), data={"email": f"{_unique('delayed-')}@example.com"})
+
+
+@recipe("POST", "/phone/change/delayed/request-new/")
+def _phone_delayed_request_new(call):
+    user = make_user(phone="+12025554006", is_phone_verified=True)
+    return call(client_for(user), data={"phone": "+13125554006"})
 
 
 def _delayed_status(call, kind, new_field, new_value):
     user = make_user(phone="+12025554002", is_phone_verified=True)
     client = client_for(user)
     assert client.post(
-        f"{V1}/{kind}/change/delayed/initiate/", {new_field: new_value}, format="json"
+        f"{V1}/{kind}/change/delayed/initiate/", _prove_new(client, new_field, new_value), format="json"
     ).status_code == 201
     return call(client)
 
@@ -720,7 +739,7 @@ def _delayed_cancel(call, kind, new_field, new_value):
     user = make_user(phone="+12025554003", is_phone_verified=True)
     client = client_for(user)
     started = client.post(
-        f"{V1}/{kind}/change/delayed/initiate/", {new_field: new_value}, format="json"
+        f"{V1}/{kind}/change/delayed/initiate/", _prove_new(client, new_field, new_value), format="json"
     )
     assert started.status_code == 201, started.content
     return call(client, data={"change_request_id": started.json()["change_request_id"]})

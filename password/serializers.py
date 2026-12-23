@@ -6,12 +6,8 @@ from stapel_core.django.api.errors import StapelValidationError
 from stapel_core.django.api.serializers import StapelDataclassSerializer
 from stapel_core.django.captcha import CaptchaMixin
 
-from stapel_auth.errors import (
-    ERR_400_INVALID_PHONE,
-    ERR_400_INVALID_PHONE_FORMAT,
-    ERR_400_PHONE_TOO_LONG,
-)
 from stapel_auth.otp.constants import OTP_CODE_LENGTH
+from stapel_auth.phones import normalize_phone
 from stapel_auth.signup_context import SignupContextField
 from stapel_auth.password.dto import (
     FirstLoginChallengeResponse,
@@ -19,22 +15,6 @@ from stapel_auth.password.dto import (
     PasswordMethodsResponse,
     PasswordMethodType,
 )
-
-
-def normalize_phone(value):
-    """Parse and normalize phone number to E.164 format (+79991234567)."""
-    import phonenumbers
-
-    try:
-        phone_number = phonenumbers.parse(value, None)
-    except phonenumbers.NumberParseException:
-        raise StapelValidationError(ERR_400_INVALID_PHONE_FORMAT)
-    if not phonenumbers.is_valid_number(phone_number):
-        raise StapelValidationError(ERR_400_INVALID_PHONE)
-    e164 = phonenumbers.format_number(phone_number, phonenumbers.PhoneNumberFormat.E164)
-    if len(e164) > 16:  # E.164: '+' + up to 15 digits
-        raise StapelValidationError(ERR_400_PHONE_TOO_LONG)
-    return e164
 
 
 class PasswordLoginSerializer(serializers.Serializer):

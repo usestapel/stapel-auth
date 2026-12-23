@@ -60,7 +60,7 @@ class MagicLinkServiceTests(TestCase):
         self.assertIsInstance(token, str)
         self.assertTrue(token)
         stored = cache.get(MagicLinkService._token_key(token))
-        self.assertEqual(stored, {"user_id": str(user.id), "redirect_url": "/home"})
+        self.assertEqual(stored, {"user_id": str(user.id), "redirect_url": "/home", "email": user.email})
         # rate counter bumped
         self.assertEqual(cache.get(MagicLinkService._rate_key(user.email)), 1)
 
@@ -102,7 +102,7 @@ class MagicLinkServiceTests(TestCase):
         user = _make_user()
         token = MagicLinkService.create(user, redirect_url="/y")
         data = MagicLinkService.consume(token)
-        self.assertEqual(data, {"user_id": str(user.id), "redirect_url": "/y"})
+        self.assertEqual(data, {"user_id": str(user.id), "redirect_url": "/y", "email": user.email})
         # Second consume finds nothing.
         self.assertIsNone(MagicLinkService.consume(token))
         self.assertIsNone(cache.get(MagicLinkService._token_key(token)))
@@ -221,7 +221,7 @@ class MagicLinkViewCoverageTests(APITestCase):
         """
         from stapel_auth.models import TOTPDevice
 
-        user = _make_user()
+        user = _make_user(is_email_verified=True)
         TOTPDevice.objects.create(user=user, secret="JBSWY3DPEHPK3PXP", is_active=True)
         token = MagicLinkService.create(user, redirect_url="/home")
         with patch(
@@ -237,7 +237,7 @@ class MagicLinkViewCoverageTests(APITestCase):
         """The end the audit cared about: no cookies, no session, on a TOTP user."""
         from stapel_auth.models import TOTPDevice, UserSession
 
-        user = _make_user()
+        user = _make_user(is_email_verified=True)
         TOTPDevice.objects.create(user=user, secret="JBSWY3DPEHPK3PXP", is_active=True)
         token = MagicLinkService.create(user, redirect_url="/home")
         resp = self.client.get(reverse("magic_verify") + f"?token={token}")

@@ -64,7 +64,7 @@ TRIAD = ("schema.json", "flows.json", "errors.json")
 # schema.v2.json: the same surface in contract profile 2 (stapel-tools
 # codegen), next to the profile-1 schema.json existing consumers pin.
 ARTIFACTS = TRIAD + ("schema.v2.json", "capabilities.json", "llms.txt")
-LLMS_TXT_BUDGET = "10200"
+LLMS_TXT_BUDGET = "10400"
 
 
 def _emit(out_dir: Path) -> None:
@@ -273,6 +273,8 @@ _EXPECTED_AXES = {
     # auth.oauth_server — this deployment as an OAuth authorization server
     # (oauth_server/, extra `oauth-server`), closed by default.
     "AUTH_OAUTH_SERVER",
+    # The delayed phone/e-mail change, closed by default.
+    "AUTH_DELAYED_CONTACT_CHANGE",
 }
 
 #: Placement axes are enum-kind (string default) and gate no operations —
@@ -292,10 +294,10 @@ def test_capabilities_axes_inventory():
     """13 method gates + anonymous + totp + 3 step-up + 8 placement +
     password-deanonymizes, closed-registration-behavior and
     login-grant-existing-accounts policy + four surface doors + password
-    management + the authorization server, all grouped."""
+    management + the authorization server + the delayed contact change, all grouped."""
     doc = _capabilities()
     assert {a["key"] for a in doc["axes"]} == _EXPECTED_AXES
-    assert len(doc["axes"]) == 38
+    assert len(doc["axes"]) == 39
     for axis in doc["axes"]:
         expected_kind = "enum" if axis["key"] in _ENUM_AXES else "bool"
         assert axis["kind"] == expected_kind, axis["key"]

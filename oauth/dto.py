@@ -265,6 +265,16 @@ class PasswordCapabilities:
 
 
 @dataclass
+class ContactChangeCapabilities:
+    """How a signed-in account may replace its phone or e-mail here.
+
+    Attributes:
+        delayed: True when the delayed (14-day) change is offered, for an account that cannot receive a code at its current contact (AUTH_DELAYED_CONTACT_CHANGE); starting it needs the code sent to the new value. A client that finds no such key treats it as false. Example: false
+    """
+    delayed: bool
+
+
+@dataclass
 class StepUpCapabilities:
     """Which first factors are followed by a TOTP challenge for an account
     with an active device.
@@ -334,6 +344,7 @@ class AuthCapabilities:
         step_up: Which sign-in methods are followed by a TOTP challenge (StepUpCapabilities).
         admin: Which staff surfaces are mounted (AdminCapabilities).
         openid: Which token-verification surfaces are mounted (OpenIDCapabilities).
+        contact_change: Which ways of replacing a phone or e-mail are offered (ContactChangeCapabilities).
         oauth_server: Whether this deployment serves third-party applications as an OAuth authorization server (OAuthServerCapabilities).
     """
     registration: RegistrationCapabilities
@@ -356,4 +367,7 @@ class AuthCapabilities:
     )
     oauth_server: "OAuthServerCapabilities" = field(
         default_factory=lambda: OAuthServerCapabilities(connections=False)
+    )
+    contact_change: "ContactChangeCapabilities" = field(
+        default_factory=lambda: ContactChangeCapabilities(delayed=False)
     )

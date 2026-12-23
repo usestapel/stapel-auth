@@ -9,6 +9,7 @@ from rest_framework.decorators import action
 from stapel_auth.utils import SerializerSeamsMixin
 from rest_framework.views import APIView
 from stapel_core.django.api.errors import (
+    StapelErrorSerializer,
     StapelResponse,
 )
 
@@ -78,9 +79,9 @@ class AdminUserViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
     @extend_schema(
         tags=["Admin"],
-        description="Create a user account without OTP, bypassing normal registration flow. Requires service API key or admin (staff) credentials.",
+        description="Create a user account without OTP, bypassing normal registration flow. Requires service API key or admin (staff) credentials. `mark_verified` (default true) is the operator's assertion that the person holds the given email and phone; nothing checks it. An email or phone another account holds answers 409.",
         request=AdminUserCreateRequestSerializer,
-        responses={201: AdminUserCreateResponseSerializer, 400: None, 403: None},
+        responses={201: AdminUserCreateResponseSerializer, 400: None, 403: None, 409: StapelErrorSerializer},
     )
     @action(detail=False, methods=["post"])
     def create_user(self, request):  # noqa: R007
@@ -107,17 +108,49 @@ class AdminUserViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         mark_verified = data.get("mark_verified", True)
         send_welcome = data.get("send_welcome", False)
 
-        from stapel_auth.accounts import create_account
+        from stapel_core.django.errors import StapelErrorResponse
 
-        user = create_account(
-            request=request,
-            display_name=display_name,
-            email=email,
-            phone=phone,
-            username=username or (email.split("@")[0] if email else phone),
-            is_email_verified=mark_verified and bool(email),
-            is_phone_verified=mark_verified and bool(phone),
+        from stapel_auth.accounts import (
+            contact_reserved,
+            contact_taken,
+            contact_transaction,
+            create_account,
+            release_contact,
+            users_by_contact,
         )
+        from stapel_auth.errors import ERR_409_EMAIL_TAKEN, ERR_409_PHONE_TAKEN
+
+        contacts = [
+            (kind, value, key)
+            for kind, value, key in (
+                ("email", email, ERR_409_EMAIL_TAKEN),
+                ("phone", phone, ERR_409_PHONE_TAKEN),
+            )
+            if value
+        ]
+        with contact_transaction(*((kind, value) for kind, value, _ in contacts)):
+            for kind, value, key in contacts:
+                # mark_verified is the operator's word that the person holds
+                # the contact, so it outranks a bare registration. Without it
+                # nothing does.
+                taken = (
+                    contact_taken(kind, value) if mark_verified
+                    else users_by_contact(kind, value).exists()
+                )
+                if taken or contact_reserved(kind, value):
+                    return StapelErrorResponse(409, key)
+            if mark_verified:
+                for kind, value, _ in contacts:
+                    release_contact(kind, value)
+            user = create_account(
+                request=request,
+                display_name=display_name,
+                email=email,
+                phone=phone,
+                username=username or (email.split("@")[0] if email else phone),
+                is_email_verified=mark_verified and bool(email),
+                is_phone_verified=mark_verified and bool(phone),
+            )
         if display_name:
             user.first_name = display_name
         if password:

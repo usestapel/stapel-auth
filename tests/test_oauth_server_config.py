@@ -786,6 +786,9 @@ def test_gate_off_host_using_dot_itself_gets_no_finding(settings, db):
     fields, which on SQLite opens a connection.)"""
     from django.core import checks
 
+    from stapel_auth import BEAT_SCHEDULE
+
+    settings.CELERY_BEAT_SCHEDULE = BEAT_SCHEDULE  # else W019, which is not about the server
     settings.STAPEL_AUTH = {**(getattr(settings, "STAPEL_AUTH", None) or {}), "AUTH_OAUTH_SERVER": False}
     settings.ROOT_URLCONF = "stapel_auth.tests.oauth_server_stock_dot_urls"
     findings = [

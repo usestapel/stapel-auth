@@ -187,6 +187,8 @@ class AuthenticatorChangeStatus(models.TextChoices):
     COMPLETED = 'completed', 'Completed'
     CANCELLED = 'cancelled', 'Cancelled'
     EXPIRED = 'expired', 'Expired'
+    # Due, but the new value belonged to another account by then.
+    FAILED = 'failed', 'Failed'
 
 
 @access.ops  # change-flow workflow/audit record (admin-suite AS-5); the
@@ -225,6 +227,10 @@ class AuthenticatorChangeRequest(models.Model):
 
     # Only set for delayed flow
     scheduled_at = models.DateTimeField(null=True, blank=True)
+
+    # When a code sent to new_value was accepted. A phone/email change is
+    # applied only when this is set; empty on rows older than the column.
+    new_value_proved_at = models.DateTimeField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     completed_at = models.DateTimeField(null=True, blank=True)
@@ -317,6 +323,7 @@ class AuthEventType(models.TextChoices):
     SSO_LOGIN           = 'sso_login'
     TOTP_FAILED         = 'totp_failed'
     CAPTCHA_FAILED      = 'captcha_failed'
+    CONTACT_RELEASED    = 'contact_released'
 
 
 @access.ops  # audit log (admin-suite AS-5)

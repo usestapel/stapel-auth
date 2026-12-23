@@ -1,6 +1,6 @@
 # Errors — Русский
 
-`148` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
+`150` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
 
 | Код | Статус | Параметры | Действие | Текст |
 |---|---|---|---|---|
@@ -41,6 +41,7 @@
 | `error.400.invalid_redirect_url` | 400 | — | `fix_input` | redirect_url должен быть относительным путём, начинающимся с / — абсолютные URL не допускаются. |
 | `error.400.last_auth_method` | 400 | — | `fix_input` | Нельзя удалить последний способ входа. |
 | `error.400.magic_link_invalid` | 400 | — | `retry` | Ссылка для входа недействительна или её срок действия истёк. |
+| `error.400.new_value_proof_required` | 400 | — | `fix_input` | Подтвердите новый номер телефона или эл. почту кодом, который мы туда отправили. |
 | `error.400.no_current_value` | 400 | — | `fix_input` | У этой учётной записи нет текущего значения. |
 | `error.400.no_password` | 400 | — | `fix_input` | Пароль не установлен. Сначала установите пароль. |
 | `error.400.no_verified_contact` | 400 | — | `verify` | У этой учётной записи нет подтверждённого адреса электронной почты или номера телефона. |
@@ -85,6 +86,7 @@
 | `error.401.user_not_found` | 401 | — | `reauthenticate` | Пользователь не найден |
 | `error.402.payment_required` | 402 | — | `retry` | Требуется оплата |
 | `error.403.change_requires_current` | 403 | — | `verify` | Чтобы изменить подтверждённые эл. почту или телефон, нужен код, отправленный на текущие. Воспользуйтесь процедурой смены. |
+| `error.403.delayed_change_disabled` | 403 | — | `retry` | Сменить номер телефона или эл. почту без доступа к текущим здесь нельзя. |
 | `error.403.delegation_scope` | 403 | — | `bug` | Делегированный доступ не распространяется на этот запрос |
 | `error.403.first_party_session_required` | 403 | — | `reauthenticate` | Подключёнными приложениями можно управлять только из своего сеанса входа, а не из подключённого приложения. |
 | `error.403.forbidden` | 403 | — | `retry` | У вас нет прав для выполнения этого действия |

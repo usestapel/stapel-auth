@@ -111,7 +111,9 @@ address out of the owner's reach. The delayed path is the
 one that matters after a lost phone: it notifies the verified contact on day
 1, 7 and 13 and completes on day 14, which gives an attacker who has the inbox
 but not the device two weeks of loud warnings and the real owner two weeks to
-cancel.
+cancel. For a phone or email that path is off until a deployment turns it on
+(`AUTH_DELAYED_CONTACT_CHANGE`), and it starts with a code sent to the new
+value; for TOTP it is always there.
 
 ## Enterprise SSO
 

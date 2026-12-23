@@ -173,6 +173,7 @@ class RequestNewOtpTests(TestCase):
         tok = self._pending(user)
         other = _make_user()
         other.phone = "+79991234512"
+        other.is_phone_verified = True
         other.save()
         result = self.svc.request_new_otp(user, "phone", "+79991234512", str(tok))
         self.assertEqual(result.get("error"), "not_available")
@@ -292,15 +293,17 @@ class InitiateDelayedTests(TestCase):
         user.save()
         other = _make_user()
         other.phone = "+79991234532"
+        other.is_phone_verified = True
         other.save()
-        result = self.svc.initiate_delayed(user, "phone", "+79991234532")
+        result = self.svc.initiate_delayed(user, "phone", "+79991234532", code="0000")
         self.assertEqual(result.get("error"), "not_available")
 
     def test_success(self):
         user = _make_user()
         user.phone = "+79991234533"
         user.save()
-        result = self.svc.initiate_delayed(user, "phone", "+79991234534")
+        with patch.object(self.svc.phone_service, "verify_code", return_value={"success": True}):
+            result = self.svc.initiate_delayed(user, "phone", "+79991234534", code="0000")
         self.assertTrue(result.get("success"))
         self.assertIn("change_request_id", result)
 

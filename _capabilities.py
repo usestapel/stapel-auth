@@ -43,6 +43,8 @@ AXIS_GROUP = axis_group_rules(
         "AUTH_LOGIN_GRANT_EXISTING_ACCOUNTS": "auth.login",
         # What a signed-in account may do to its own password.
         "AUTH_PASSWORD_MANAGEMENT": "auth.account",
+        # How a signed-in account may replace its phone or e-mail.
+        "AUTH_DELAYED_CONTACT_CHANGE": "auth.account",
         # Registration-policy axis (no *_REGISTRATION suffix to ride):
         # governs whether a password-only sign-up deanonymizes.
         "AUTH_PASSWORD_DEANONYMIZES": "auth.registration",

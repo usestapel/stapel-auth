@@ -739,6 +739,87 @@ def check_password_doors_have_a_lockout(app_configs=None, **kwargs):
 __all__ += ["W018_PASSWORD_DOORS_WITHOUT_LOCKOUT", "check_password_doors_have_a_lockout"]
 
 
+W019_REQUIRED_TASKS_NOT_SCHEDULED = "stapel_auth.W019"
+
+#: The stock beat schedulers, which read the schedule from the settings.
+_SETTINGS_SCHEDULERS = frozenset({
+    "celery.beat:PersistentScheduler", "celery.beat.PersistentScheduler",
+    "celery.beat:Scheduler", "celery.beat.Scheduler",
+})
+
+
+def _scheduled_task_names():
+    """Task names in the settings schedule and in the celery app's own one, or
+    ``None`` when the schedule is kept somewhere the settings do not show."""
+    from django.apps import apps
+    from django.conf import settings
+
+    scheduler = getattr(settings, "CELERY_BEAT_SCHEDULER", None)
+    if apps.is_installed("django_celery_beat") or (
+        scheduler and str(scheduler) not in _SETTINGS_SCHEDULERS
+    ):
+        return None
+    schedules = [getattr(settings, "CELERY_BEAT_SCHEDULE", None) or {}]
+    try:
+        # A host may merge BEAT_SCHEDULE into ``app.conf.beat_schedule``.
+        from celery import current_app
+
+        app_scheduler = current_app.conf.beat_scheduler
+        if app_scheduler and str(app_scheduler) not in _SETTINGS_SCHEDULERS:
+            return None
+        schedules.append(current_app.conf.beat_schedule or {})
+    except Exception:  # noqa: BLE001 - an app that cannot load its config is not this check's subject
+        pass
+    return {
+        entry.get("task")
+        for schedule in schedules
+        for entry in schedule.values()
+        if isinstance(entry, dict)
+    }
+
+
+@checks.register("stapel_auth")
+def check_required_tasks_are_scheduled(app_configs=None, **kwargs):
+    """W019 — a sign-in door is open and the periodic clean-up is not scheduled.
+
+    Without ``cleanup_expired_requests`` a pending change request never ends,
+    and without ``sweep_expired_sessions`` nobody is told that a session
+    expired. Matched by task name, whatever key the host gave the entry.
+    Silent when the schedule is not in the settings (django-celery-beat or
+    another scheduler), and without celery (W014 speaks then).
+    """
+    from stapel_core.django.surface import flags_on
+
+    from stapel_auth.conf import auth_settings
+    from stapel_auth.tasks import BEAT_SCHEDULE, CELERY_AVAILABLE, REQUIRED_BEAT_ENTRIES
+    from stapel_auth.urls_v1 import ANY_SIGN_IN_FLAGS
+
+    if not CELERY_AVAILABLE or not flags_on(auth_settings, ANY_SIGN_IN_FLAGS):
+        return []
+    scheduled = _scheduled_task_names()
+    if scheduled is None:
+        return []
+    missing = [
+        key for key in REQUIRED_BEAT_ENTRIES
+        if BEAT_SCHEDULE[key]["task"] not in scheduled
+    ]
+    if not missing:
+        return []
+    tasks = ", ".join(BEAT_SCHEDULE[key]["task"] for key in missing)
+    return [checks.Warning(
+        f"Not in the celery beat schedule: {tasks}. Expired sessions and "
+        "abandoned change requests are not cleaned up.",
+        hint="Add to CELERY_BEAT_SCHEDULE exactly: " + ", ".join(
+            f"{key!r}: stapel_auth.BEAT_SCHEDULE[{key!r}]" for key in missing
+        ) + ". If beat runs from another settings module, silence "
+            "stapel_auth.W019 here.",
+        id=W019_REQUIRED_TASKS_NOT_SCHEDULED,
+    )]
+
+
+__all__ += ["W019_REQUIRED_TASKS_NOT_SCHEDULED", "check_required_tasks_are_scheduled"]
+
+
 # The authorization server's checks (E009-E015) live with it; this import
 # registers them. It does not import django-oauth-toolkit.
 from stapel_auth.oauth_server import checks as _oauth_server_checks  # noqa: E402,F401

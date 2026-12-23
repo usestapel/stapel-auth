@@ -74,7 +74,6 @@
           "auth_api_v1_logout_create",
           "auth_api_v1_me_retrieve",
           "auth_api_v1_phone_change_delayed_cancel_create",
-          "auth_api_v1_phone_change_delayed_initiate_create",
           "auth_api_v1_phone_change_delayed_status_retrieve",
           "auth_api_v1_phone_change_instant_request_new_create",
           "auth_api_v1_phone_change_instant_request_old_create",
@@ -115,7 +114,6 @@
       "gates": {
         "operations": [
           "auth_api_v1_email_change_delayed_cancel_create",
-          "auth_api_v1_email_change_delayed_initiate_create",
           "auth_api_v1_email_change_delayed_status_retrieve",
           "auth_api_v1_email_change_instant_request_new_create",
           "auth_api_v1_email_change_instant_request_old_create",
@@ -329,7 +327,6 @@
           "auth_api_v1_logout_create",
           "auth_api_v1_me_retrieve",
           "auth_api_v1_phone_change_delayed_cancel_create",
-          "auth_api_v1_phone_change_delayed_initiate_create",
           "auth_api_v1_phone_change_delayed_status_retrieve",
           "auth_api_v1_phone_change_instant_request_new_create",
           "auth_api_v1_phone_change_instant_request_old_create",
@@ -370,7 +367,6 @@
       "gates": {
         "operations": [
           "auth_api_v1_email_change_delayed_cancel_create",
-          "auth_api_v1_email_change_delayed_initiate_create",
           "auth_api_v1_email_change_delayed_status_retrieve",
           "auth_api_v1_email_change_instant_request_new_create",
           "auth_api_v1_email_change_instant_request_old_create",
@@ -549,6 +545,25 @@
       "curated": {
         "summary": "A signed-in user sees which ways to change the password exist and changes it, by the current password or a one-time code. Needs a session, whatever the sign-in method. On by default.",
         "business_label": "Change your own password"
+      }
+    },
+    {
+      "key": "AUTH_DELAYED_CONTACT_CHANGE",
+      "kind": "bool",
+      "default": false,
+      "group": "auth.account",
+      "gates": {
+        "operations": [
+          "auth_api_v1_email_change_delayed_initiate_create",
+          "auth_api_v1_email_change_delayed_request_new_create",
+          "auth_api_v1_phone_change_delayed_initiate_create",
+          "auth_api_v1_phone_change_delayed_request_new_create"
+        ],
+        "co_gates": []
+      },
+      "curated": {
+        "summary": "A signed-in user who can no longer receive codes at the current phone or email can schedule a change. They confirm the new one with a code; it applies in 14 days, the current contact is told and the change can be cancelled until then. Off by default. Needs the periodic tasks.",
+        "business_label": "Replacing a lost phone or email after 14 days"
       }
     },
     {
@@ -1216,7 +1231,7 @@
       "consumer": "frontend"
     }
   ],
-  "operations_total": 125,
+  "operations_total": 127,
   "requires": [
     {
       "module": "stapel-core",

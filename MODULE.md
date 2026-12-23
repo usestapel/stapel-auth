@@ -74,6 +74,8 @@ Public package API (`stapel_auth/__init__.py`, lazy `__all__`): `auth_settings`,
 | `OAUTH_ACCEPTED_AUDIENCES` | `{}` | `{provider_id: [client_id, ...]}` — the OAuth client IDs a caller-supplied access token may have been issued to. A **list**, because one project legitimately has separate client IDs per platform (Google issues distinct Web / iOS / Android IDs). Unset for a provider = its own `client_id` from `OAUTH_PROVIDERS`. `no_env` — it is the trust anchor of the token-body endpoint |
 | `AUTH_PASSWORD_LOGIN` | `False` | Password login gate. With `AUTH_PASSWORD_REGISTRATION` it also mounts `password/reset/*`: reset is part of password authentication and has no flag of its own. **`reset/{email,phone}/verify/` issue a session** to whoever proves the e-mail or phone (see "The password routes" below) |
 | `AUTH_PASSWORD_MANAGEMENT` | `True` | `GET password/methods/`, `password/change/`, `password/change/otp/{request,verify}/` — a signed-in account's own password, whatever method it signed in by. Every route needs a session |
+| `AUTH_DELAYED_CONTACT_CHANGE` | `False` | The delayed (14-day) phone/e-mail change, `{email,phone}/change/delayed/{request-new,initiate}/`. Off: these two are not mounted (404 `error.404.not_found`, as for every closed door; 403 `error.403.delayed_change_disabled` where a host mounts them itself) and no pending phone/e-mail change is applied. `status/` and `cancel/` stay with the channel, so a request made while the axis was on can still be seen and cancelled; it waits until it is cancelled, or rejected as unproven or overdue. On: also needs the channel's own door, and the beat entries below. Reported as `contact_change.delayed` in `GET capabilities/`; a client that finds no such key treats it as off, and one that finds it knows the code step is required. The delayed TOTP removal does not read it (`AUTH_TOTP`). `no_env`, like every boolean gate |
+| `DELAYED_CHANGE_MAX_OVERDUE_DAYS` | `7` | A due phone/e-mail change still pending this many days after `scheduled_at` is rejected with a notice, not applied. `no_env` |
 | `AUTH_OAUTH_SERVER` | `False` | This deployment as an OAuth 2.1 authorization server for third-party clients (extra `oauth-server`). See *OAuth authorization server* below |
 | `OAUTH_SERVER` | `{}` | That server's configuration (`oauth_server/config.py: CONFIG_DEFAULTS`). `no_env` |
 | `AUTH_LEGACY_TOKEN_LOGIN` | `False` | The deprecated `POST /token/` alias of `/password/login/`. Off: the route answers 403 (and is not mounted at all by `get_sessions_urls()`). When on it also requires `AUTH_PASSWORD_LOGIN`, and applies the same lockout and the same `PASSWORD_LOGIN_STEP_UP` challenge as the dedicated path |
@@ -275,7 +277,19 @@ Pre-0.26 this module read `X-Forwarded-For` by hand and used its leftmost elemen
 | No verified value on that channel (or the same value) | Works, single step → `MODIFIED` |
 | A different value, and the channel is verified | `403 error.403.change_requires_current` at **both** steps (no OTP is spent) |
 
-Replacing a verified value goes through the change flow that already proves the current authenticator — `{email,phone}/change/instant/{request-old,verify-old,request-new,verify-new}/` (or the delayed 14-day strategy for a lost channel). A single OTP to the *new* address proves control of the new address only; accepting it as authority over the old one turns any live session — a stolen JWT, an unlocked phone, an XSS — into a permanent account takeover, because the attacker rewrites the recovery address without ever touching the one the owner still holds. **This has no configuration axis on purpose**: there is no deployment for which "one code to an address you chose rewrites the address you didn't" is the intended contract.
+Replacing a verified value goes through the change flow that already proves the current authenticator — `{email,phone}/change/instant/{request-old,verify-old,request-new,verify-new}/` (or the delayed 14-day strategy for a lost channel, below). A single OTP to the *new* address proves control of the new address only; accepting it as authority over the old one turns any live session — a stolen JWT, an unlocked phone, an XSS — into a permanent account takeover, because the attacker rewrites the recovery address without ever touching the one the owner still holds. **This has no configuration axis on purpose**: there is no deployment for which "one code to an address you chose rewrites the address you didn't" is the intended contract.
+
+### The delayed change proves the new value first
+
+For an account that can no longer receive a code at its current phone or e-mail. Off by default (`AUTH_DELAYED_CONTACT_CHANGE`).
+
+1. `POST {phone,email}/change/delayed/request-new/` `{phone|email, device_id?}` sends a code to the **new** value. 200 `{message}`; creates no request.
+2. `POST {phone,email}/change/delayed/initiate/` `{phone|email, code, device_id?}` creates the request. 201 as before. Without `code`: 400 `error.400.new_value_proof_required`, nothing written; a wrong or expired code answers as in the instant change.
+3. The current contact is told on day 1, 7 and 13, and `cancel/` ends the request until it is applied on day 14.
+
+The code protects whoever holds the new value; the delay and the notices protect whoever holds the current one. When a change is applied — delayed or instant — its new value is looked up again in the same transaction (`accounts.contact_transaction`: an advisory lock per contact on PostgreSQL). If another account holds it by then, the request becomes `failed`, nothing is written, and the current contact gets `auth_change_rejected`. The same notification (variables `change_type`, `masked_new_value`, `reason`: `unproven`, `overdue` or `not_available`) goes out for a request that was rejected rather than applied. stapel-notifications has to know this type to deliver it.
+
+`AuthenticatorChangeRequest.new_value_proved_at` is when the code was accepted. A pending phone/e-mail request without it (written before the column existed) reserves nothing and is rejected, never applied. `manage.py auth_contact_change_audit [--json]` counts those, and the requests that were **completed** without it: such an account shows a verified value nobody confirmed. Nothing reverts them. For each one `still_held` and `still_verified`, ask the account to confirm the value, or clear its verified flag so the next code settles it. The command prints no phone or e-mail.
 
 ### Wrong OTP codes — 400, then 422 **or** 423, and which one is not a coin flip
 
@@ -318,10 +332,14 @@ app.conf.beat_schedule = {
 
 | Task | Interval | Why |
 |---|---|---|
-| `send_change_notifications` | hourly | Cheap query; keeps day-1/7/13 notifications from lagging a full day behind the actual threshold |
-| `execute_pending_changes` | every 5 min | This is what applies the change at `scheduled_at` — a coarser interval leaves it applied-but-not-yet-executed for longer |
-| `cleanup_expired_requests` | daily | Pure bookkeeping; nothing time-sensitive depends on it running sooner |
-| `sweep_expired_sessions` | every 10 min | Bounds how long per-session state elsewhere (push device rows) outlives an expired session; one bounded, idempotent batch per run |
+| `send_change_notifications` | hourly | Needed while a delayed change is offered (TOTP removal, or `AUTH_DELAYED_CONTACT_CHANGE`). Cheap query; keeps day-1/7/13 notifications from lagging a full day behind the actual threshold |
+| `execute_pending_changes` | every 5 min | Needed with the row above, never without it: the notices are what lets an owner cancel. This is what applies the change at `scheduled_at` — a coarser interval leaves it applied-but-not-yet-executed for longer |
+| `cleanup_expired_requests` | daily | **Required.** Without it an abandoned request stays `PENDING` |
+| `sweep_expired_sessions` | every 10 min | **Required.** Bounds how long per-session state elsewhere (push device rows) outlives an expired session; one bounded, idempotent batch per run |
+
+Required means: whenever a sign-in door is open, whatever else is configured (`stapel_auth.W019` warns when one of the two is in neither `CELERY_BEAT_SCHEDULE` nor the celery app's `beat_schedule`; it matches the task name and stays silent under django-celery-beat or another scheduler). The scaffold does not wire any of them.
+
+`execute_pending_changes` first rejects phone/e-mail requests without a proved new value, then those overdue by more than `DELAYED_CHANGE_MAX_OVERDUE_DAYS`, and only then applies what is due. A schedule wired late therefore applies no backlog, whether or not `cleanup_expired_requests` ever ran. TOTP removals are outside both rules and outside the axis.
 
 The **instant** strategy (old-channel OTP proof, applied synchronously in the request) does not depend on beat at all — only the delayed strategy does.
 
@@ -391,7 +409,7 @@ Emitted events (`stapel_core.comm.emit`, transactional outbox; schemas in `schem
 | `user.connection_ended` | same, plus `{ended_at, reason, actor_id?}` | A connection that had been active ended, once (`connections.end_connection`); `reason` is one of the end reasons in the authorization-server section |
 | `gdpr.section.erased` | `{owner: "auth", subject_type, subject_key, correlation_id, receipt_id, counts}` | The erasure receipt, emitted **inside the erase's transaction** by the subscriber `register_gdpr_owner` built (`erasure.py`). `receipt_id` is derived (`auth:account:<key>:<correlation_id>`), so a redelivery mints the same one |
 | `gdpr.owner.alive` | `{owner: "auth", subject_types: ["account"], correlation_id}` | Answer to `gdpr.owner.probe`, from the same subscriber that erases — which is what makes it evidence the erasure path is *consumed*. Until 0.25.0 nothing answered and owners-health read `auth: alive=false` |
-| `notification.requested` | via `stapel_core.notifications.request_notification` | All outbound mail/SMS: types `otp_code`, `magic_link_login`, `new_device_login`, `suspicious_login`, `all_sessions_revoked`, `welcome`, `auth_change_requested` / `_reminder` / `_urgent` / `_completed`. Templates live in the notifications service — copy changes are **not** an auth fork |
+| `notification.requested` | via `stapel_core.notifications.request_notification` | All outbound mail/SMS: types `otp_code`, `magic_link_login`, `new_device_login`, `suspicious_login`, `all_sessions_revoked`, `welcome`, `auth_change_requested` / `_reminder` / `_urgent` / `_completed` / `_rejected`. Templates live in the notifications service — copy changes are **not** an auth fork |
 
 Provided functions (`functions.py`, registered in `ready()`; schema in `schemas/functions/`):
 
@@ -677,8 +695,19 @@ To close sign-up on a deployment: set the four/five `AUTH_*_REGISTRATION` axes t
 
 ### Anchors and proof (`accounts.py`)
 
-- An email/phone typed into `POST /password/register/` is stored **unverified**. The first proof of that anchor on the existing account (email/phone OTP, magic link, a verified OAuth email, a guest merge) takes the account over: `accounts.claim_by_proof` revokes every session and removes the password and passkeys the other party could have set, then marks the anchor proven. A TOTP device is kept. Accounts issued under a username (`auth.provision_user`, `auth_type="login"`) keep their credentials.
-- Email is matched case-insensitively at every door (`accounts.users_by_email`, oldest row first). `manage.py auth_email_duplicates [--json]` lists accounts that already share one mailbox up to case; it writes nothing. A unique constraint on `lower(email)` is safe to add only once it prints nothing.
+- An email/phone typed into `POST /password/register/` is stored **unverified**. It neither blocks nor receives the person who later proves it. `accounts.accepts_proof` decides which row a proof (OTP, magic link, a verified OAuth email, a login grant with `verified_email`, an SSO login inside the organisation's domain) signs in to:
+
+  | The row that carries the unproven contact | Proof of the **phone** | Proof of the **e-mail** |
+  |---|---|---|
+  | Issued under a username (`auth_type="login"`) | signs in to it, credentials kept | same |
+  | Nobody can sign in to it (an import: no password, passkey, TOTP, OAuth, SSO or other proven contact) | signs in to it, data kept | same |
+  | A password is the only way in | the row loses the phone and keeps the rest; the prover gets an account of their own | handed over clean: `accounts.claim_by_proof` ends every session and removes the password, the other unproven contact and pending changes |
+  | Any other way in | the row loses the phone and keeps the rest; the prover gets an account of their own | the row loses the e-mail and keeps the rest; the prover gets an account of their own |
+
+  "An account of their own" is a registration and answers to the `AUTH_*_REGISTRATION` axis. A row that loses its e-mail and has a password gets that e-mail as its username when it is free, so the same name and password still open it (audit event `contact_released`). **Verifying one's own contact while signed in keeps the account whole**: offer that step right after a password registration.
+- The admin API (`POST /admin-users/`) stores contacts as verified by default. `mark_verified` is the operator's assertion; nothing checks it. A contact another account holds answers 409 `error.409.{email,phone}_taken`.
+- Who holds a contact is read and written inside `accounts.contact_transaction`. Lookups that can meet several rows take the verified one first, then the oldest (`accounts.users_by_email`, `users_by_phone`).
+- Email is matched case-insensitively at every door (`accounts.users_by_email`). `manage.py auth_email_duplicates [--json]` lists accounts that already share one mailbox up to case; it writes nothing. A unique constraint on `lower(email)` is safe to add only once it prints nothing.
 
 **Doors that emit** (each calls `notify_user_signed_up` after the save that made the account signed up):
 

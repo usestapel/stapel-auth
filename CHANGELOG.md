@@ -1,5 +1,133 @@
 # Changelog
 
+## [Unreleased]
+
+Minor. **The delayed (14-day) phone/e-mail change is now off by default and must
+be enabled explicitly: `STAPEL_AUTH["AUTH_DELAYED_CONTACT_CHANGE"] = True`.**
+**When enabled, it requires proof of the new value:** clients call the new
+`{phone,email}/change/delayed/request-new/` and send the code they get as `code`
+to `.../delayed/initiate/`. Without it the answer is 400
+`error.400.new_value_proof_required` and nothing is created. Migration `0032`
+(one nullable column, two choice lists).
+
+Changed
+- `GET capabilities/` has `contact_change.delayed`. A client that finds no such
+  key treats it as off. Off, `request-new/` and `initiate/` are not mounted and
+  pending phone/e-mail changes are not applied; `status/` and `cancel/` keep
+  working, so a request made earlier can be seen and cancelled. A host that
+  mounts the two routes itself answers 403 `error.403.delayed_change_disabled`
+  (new key). The delayed TOTP removal does not read
+  this axis and works as before.
+- When a phone/e-mail change is applied, delayed or instant, its new value is
+  looked up again under a lock. If another account holds it by then, the request
+  becomes `failed` (new status), nothing is written, and the current contact is
+  told.
+- `execute_pending_changes` rejects phone/e-mail requests without a proved new
+  value, then those more than `DELAYED_CHANGE_MAX_OVERDUE_DAYS` (7) past their
+  date, before it applies anything. TOTP removals are not affected.
+- Only a request with a proved new value reserves it. Password registration and
+  the admin API respect that reservation.
+- An unverified phone or e-mail on an account no longer blocks the person who
+  proves it. Proving a **phone** that another account only typed in creates an
+  account of one's own; the other account loses the phone and keeps everything
+  else. Proving an **e-mail** still takes over an account whose only way in is a
+  password, now without its other unproven contact and pending changes; any
+  other account loses the e-mail and keeps the rest. Table: MODULE.md, "Anchors
+  and proof". Verifying a contact while signed in keeps the account as it is.
+- A login grant with `verified_email` counts as proof of the e-mail. A magic
+  link proves the address it was sent to and is refused if the account's address
+  has changed since.
+- An SSO login verifies the e-mail only inside the organisation's configured
+  domain, for new accounts and promoted guests alike.
+- `POST /admin-users/` answers 409 `error.409.email_taken` / `phone_taken` for a
+  contact another account holds. `mark_verified` is documented as the operator's
+  assertion.
+
+Fixed
+- Password reset by phone no longer fails when two accounts carry one number.
+  Every contact lookup takes the verified account first, then the oldest.
+- One code is accepted once when two requests present it at the same time.
+- Password sign-in by e-mail works when another account uses that e-mail as its
+  username.
+- An instant change that has not been confirmed no longer holds the new value,
+  or stops another account from starting one.
+
+Added
+- `manage.py auth_contact_change_audit [--json]` (read-only): how many pending
+  and how many completed delayed changes have no proved new value. No phone or
+  e-mail in its output.
+- `stapel_auth.W019`: a sign-in door is open and `cleanup_expired_requests` or
+  `sweep_expired_sessions` is not in the celery beat schedule.
+- Notification type `auth_change_rejected` (`reason`: `unproven`, `overdue`,
+  `not_available`); a stapel-notifications that does not know it logs and drops
+  it. Audit event `contact_released`.
+- `stapel_auth.phones.normalize_phone`, the one phone normalisation behind the
+  three serializers. Same results.
+
+Upgrading
+- Pending phone/e-mail changes from earlier releases have no proof. The first
+  run of `execute_pending_changes` rejects them and tells the account; the owner
+  can start again while the axis is on.
+- Replace the workers that run `execute_pending_changes` in the same rollout: an
+  earlier release still applies those requests.
+- Run `auth_contact_change_audit`. Changes completed before this release are
+  listed, not reverted: ask those accounts to confirm the value, or clear the
+  verified flag.
+- To keep offering the change: turn the axis on, schedule
+  `send_change_notifications` and `execute_pending_changes`, and ship a client
+  that has the code step and reads `contact_change.delayed`.
+- Until the upgrade, this counts what is waiting, without personal data (every
+  such row on an earlier release is without proof):
+
+  ```sql
+  SELECT change_type, count(*) AS pending,
+         count(*) FILTER (WHERE scheduled_at <= now()) AS due,
+         min(scheduled_at) AS next_due
+  FROM authenticator_change_requests
+  WHERE status = 'pending' AND change_type IN ('phone', 'email')
+    AND scheduled_at IS NOT NULL
+  GROUP BY change_type;
+  ```
+
+- Set the domain of every SSO organisation. An account provisioned by an
+  organisation without one has an unverified e-mail, and an e-mail code for that
+  address opens a separate account.
+
+If the change had been switched off by hand (the
+`stapel_auth.tasks.execute_pending_changes` entry removed from the beat schedule
+and `POST .../{phone,email}/change/delayed/initiate/` blocked at the edge), undo
+it in this order. Do not restore the entry before every worker runs this
+release.
+
+1. Upgrade the web processes and the workers, and `migrate`.
+2. Run the task once. It rejects the requests without proof before it applies
+   anything (it also applies the TOTP removals that are due):
+   `manage.py shell -c "from stapel_auth.tasks import execute_pending_changes; execute_pending_changes()"`.
+3. `manage.py auth_contact_change_audit` prints `pending_unproven: 0`.
+4. Restore the schedule entry.
+5. Remove the edge block.
+
+Upgrading from 0.55.x. The entries below have the detail; in order:
+
+1. stapel-core `>=0.104.1` (0.55.x asked for `>=0.101.0`): raise it first, in
+   every service that pins it beside this package ([0.57.1], [0.56.0]).
+2. Sign-in axes: 0.55.0 closed their defaults, so a deployment on any 0.55.x has
+   already declared the doors it uses. Nothing was renamed since. From 0.54 or
+   earlier, do [0.55.0] "defaults are closed" first, or sign-in routes
+   disappear.
+3. Code that reads `LockoutService.THRESHOLDS` / `WINDOW` now gets an
+   `AttributeError`: use `LOCKOUT_THRESHOLDS` / `LOCKOUT_WINDOW` in
+   `STAPEL_AUTH`. Check `stapel_auth.E033` stops a malformed value ([0.57.0]).
+4. Code outside this package that creates sessions through
+   `SessionService.create` or `create_for_pair` must pass `authenticated_at=`
+   ([0.56.0]).
+5. `migrate`: `authentication` `0031` (nullable `user_sessions.authenticated_at`)
+   and `0032` (above). Both only add columns and choices; no data is rewritten,
+   and the previous release runs on the migrated schema.
+6. `AUTH_OAUTH_SERVER` stays off unless you turn it on; its apps and migrations
+   are needed only then ([0.56.0]).
+7. `manage.py check`: `stapel_auth.W019` names the beat entries to add.
+
 ## [0.57.1] — 2026-12-16
 
 Patch (0.57.1). Requires stapel-core >= 0.104.1 (was 0.103.0): 0.104.0 lost

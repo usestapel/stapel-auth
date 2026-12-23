@@ -78,3 +78,60 @@ def test_beat_schedule_entry_names_are_namespaced():
     # silently collide with an unrelated periodic task of the same short name.
     for key in BEAT_SCHEDULE:
         assert key.startswith("stapel-auth-"), key
+
+
+# ── stapel_auth.W019 ─────────────────────────────────────────────────────────
+
+CLEANUP, SWEEP = "stapel-auth-cleanup-expired-requests", "stapel-auth-sweep-expired-sessions"
+
+
+def _w019(settings, schedule=None, **auth):
+    from stapel_auth import checks
+
+    settings.STAPEL_AUTH = auth
+    if schedule is not None:
+        settings.CELERY_BEAT_SCHEDULE = schedule
+    return checks.check_required_tasks_are_scheduled()
+
+
+def test_missing_clean_up_entries_are_named_and_nothing_else_is(settings):
+    [found] = _w019(settings)
+    assert found.id == "stapel_auth.W019"
+    assert CLEANUP in found.hint and SWEEP in found.hint
+    assert "execute" not in found.hint and "**" not in found.hint
+
+    [found] = _w019(settings, {CLEANUP: BEAT_SCHEDULE[CLEANUP]})
+    assert SWEEP in found.hint and CLEANUP not in found.hint
+
+
+def test_entries_are_matched_by_task_name(settings):
+    schedule = {"a": BEAT_SCHEDULE[CLEANUP], "b": BEAT_SCHEDULE[SWEEP]}
+    assert _w019(settings, schedule) == []
+
+
+def test_a_schedule_on_the_celery_app_counts(settings):
+    from celery import current_app
+
+    saved = current_app.conf.beat_schedule
+    current_app.conf.beat_schedule = {"a": BEAT_SCHEDULE[CLEANUP], "b": BEAT_SCHEDULE[SWEEP]}
+    try:
+        assert _w019(settings) == []
+    finally:
+        current_app.conf.beat_schedule = saved
+
+
+def test_silent_when_the_schedule_is_kept_elsewhere(settings, monkeypatch):
+    from django.apps import apps
+
+    settings.CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
+    assert _w019(settings) == []
+    del settings.CELERY_BEAT_SCHEDULER
+    real = apps.is_installed
+    monkeypatch.setattr(apps, "is_installed", lambda n: n == "django_celery_beat" or real(n))
+    assert _w019(settings) == []
+
+
+def test_silent_with_every_sign_in_door_closed(settings):
+    from stapel_auth.urls_v1 import ANY_SIGN_IN_FLAGS
+
+    assert _w019(settings, **{flag: False for flag in ANY_SIGN_IN_FLAGS}) == []

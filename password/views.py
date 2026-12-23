@@ -584,6 +584,7 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             200: AuthResponseSerializer,
             400: StapelErrorSerializer,
             403: StapelErrorSerializer,
+            409: StapelErrorSerializer,
         },
     )
     @action(
@@ -620,87 +621,90 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         phone = data.get("phone")
         username = data.get("username")
 
-        from stapel_auth.accounts import users_by_email
+        from stapel_auth.accounts import (
+            contact_reserved,
+            contact_transaction,
+            create_account,
+            users_by_contact,
+        )
 
-        if email and users_by_email(email).exists():
-            return StapelErrorResponse(409, ERR_409_EMAIL_TAKEN)
-        if phone and User.objects.filter(phone=phone).exists():
-            return StapelErrorResponse(409, ERR_409_PHONE_TAKEN)
-        if username and User.objects.filter(username=username).exists():
-            return StapelErrorResponse(409, ERR_409_USERNAME_TAKEN)
+        with contact_transaction(("email", email), ("phone", phone)):
+            # Nothing is proved here, so any holder is in the way, and so is a
+            # pending change that proved the value.
+            if email and (users_by_contact("email", email).exists() or contact_reserved("email", email)):
+                return StapelErrorResponse(409, ERR_409_EMAIL_TAKEN)
+            if phone and (users_by_contact("phone", phone).exists() or contact_reserved("phone", phone)):
+                return StapelErrorResponse(409, ERR_409_PHONE_TAKEN)
+            if username and User.objects.filter(username=username).exists():
+                return StapelErrorResponse(409, ERR_409_USERNAME_TAKEN)
 
-        # A caller already on an anonymous guest session: attach the new
-        # fields to that SAME row instead of creating a second one, which
-        # would silently orphan the guest row (and any data already hung off
-        # it) — uniqueness against any OTHER account was already cleared
-        # above. A logged-in NON-anonymous caller re-hitting this endpoint,
-        # or no session at all, keeps the original behavior of creating a
-        # brand-new account.
-        auth_status = AuthStatus.REGISTERED
-        signed_up = False
-        was_guest = False
-        if request.user.is_authenticated and request.user.is_anonymous:
-            was_guest = True
-            user = request.user
-            # Unverified for the same reason as the fresh-account branch below.
-            if email:
-                user.email = email
-                user.is_email_verified = False
-            if phone:
-                user.phone = phone
-                user.is_phone_verified = False
-            if username:
-                user.username = username
-            user.set_password(data["password"])
-            if email or phone:
-                # THE IDENTITY MODEL: a verified anchor (email/phone) was
-                # just attached — promote. Matches the auth_type the
-                # fresh-account branch below gets implicitly (the model
-                # field's default, since that branch never sets auth_type
-                # explicitly either) when email is present; phone-only picks
-                # "phone" for the same reason.
-                from stapel_auth.otp.services import promote_anonymous_session
+            # A caller already on an anonymous guest session: attach the new
+            # fields to that SAME row instead of creating a second one, which
+            # would silently orphan the guest row (and any data already hung off
+            # it) — uniqueness against any OTHER account was already cleared
+            # above. A logged-in NON-anonymous caller re-hitting this endpoint,
+            # or no session at all, keeps the original behavior of creating a
+            # brand-new account.
+            auth_status = AuthStatus.REGISTERED
+            signed_up = False
+            was_guest = False
+            if request.user.is_authenticated and request.user.is_anonymous:
+                was_guest = True
+                user = request.user
+                # Unverified for the same reason as the fresh-account branch below.
+                if email:
+                    user.email = email
+                    user.is_email_verified = False
+                if phone:
+                    user.phone = phone
+                    user.is_phone_verified = False
+                if username:
+                    user.username = username
+                user.set_password(data["password"])
+                if email or phone:
+                    # THE IDENTITY MODEL: a verified anchor (email/phone) was
+                    # just attached — promote. Matches the auth_type the
+                    # fresh-account branch below gets implicitly (the model
+                    # field's default, since that branch never sets auth_type
+                    # explicitly either) when email is present; phone-only picks
+                    # "phone" for the same reason.
+                    from stapel_auth.otp.services import promote_anonymous_session
 
-                promote_anonymous_session(user, auth_type="email" if email else "phone")
-                signed_up = True
-            elif auth_settings.AUTH_PASSWORD_DEANONYMIZES:
-                # Opt-in (THE IDENTITY MODEL knob): this deployment treats a
-                # password AS identity ("90s-style" login/password accounts),
-                # so a password-only register() on an anonymous session
-                # promotes it just like an anchor would.
-                from stapel_auth.otp.services import promote_anonymous_session
+                    promote_anonymous_session(user, auth_type="email" if email else "phone")
+                    signed_up = True
+                elif auth_settings.AUTH_PASSWORD_DEANONYMIZES:
+                    # Opt-in (THE IDENTITY MODEL knob): this deployment treats a
+                    # password AS identity ("90s-style" login/password accounts),
+                    # so a password-only register() on an anonymous session
+                    # promotes it just like an anchor would.
+                    from stapel_auth.otp.services import promote_anonymous_session
 
-                promote_anonymous_session(user, auth_type="password")
-                signed_up = True
+                    promote_anonymous_session(user, auth_type="password")
+                    signed_up = True
+                else:
+                    # Default: password/passkey/TOTP are CREDENTIALS, not identity
+                    # (THE IDENTITY MODEL): this only makes the SAME anonymous
+                    # account portable (loginable from another device), it does
+                    # not promote it. `auth_status` reflects that: MODIFIED
+                    # (credential added), not REGISTERED.
+                    auth_status = AuthStatus.MODIFIED
+                user.save()
             else:
-                # Default: password/passkey/TOTP are CREDENTIALS, not identity
-                # (THE IDENTITY MODEL): this only makes the SAME anonymous
-                # account portable (loginable from another device), it does
-                # not promote it. `auth_status` reflects that: MODIFIED
-                # (credential added), not REGISTERED.
-                auth_status = AuthStatus.MODIFIED
-            user.save()
-        else:
-            # The anchors are NOT verified: nothing proved the caller holds
-            # the mailbox or the number. Marking them verified let anyone
-            # pre-register a victim's address and be logged into that same
-            # row the day the victim signed in by code (account
-            # pre-hijacking). The first OTP that proves the anchor takes the
-            # account over (``accounts.claim_by_proof``).
-            from stapel_auth.accounts import create_account
-
-            user = create_account(
-                announce=lambda created: self._publish_user_registered(created, request=request),
-                email=email,
-                phone=phone,
-                username=username or (email.split("@")[0] if email else phone),
-                is_email_verified=False,
-                is_phone_verified=False,
-            )
-            user.set_password(data["password"])
-            user.save(update_fields=["password"])
-            # A password-only account holds no sign-in identity: not a sign-up.
-            signed_up = bool(email or phone)
+                # The anchors are NOT verified: nothing proved the caller holds
+                # the mailbox or the number. Whoever proves one later is not
+                # bound to this row (``accounts.accepts_proof``).
+                user = create_account(
+                    announce=lambda created: self._publish_user_registered(created, request=request),
+                    email=email,
+                    phone=phone,
+                    username=username or (email.split("@")[0] if email else phone),
+                    is_email_verified=False,
+                    is_phone_verified=False,
+                )
+                user.set_password(data["password"])
+                user.save(update_fields=["password"])
+                # A password-only account holds no sign-in identity: not a sign-up.
+                signed_up = bool(email or phone)
 
         if signed_up:
             from stapel_auth.signup import notify_user_signed_up

@@ -169,10 +169,25 @@ class LoginGrantService:
         data = cls.consume(token)
         if not data:
             return None
-        email = data['email']
-        from stapel_auth.accounts import find_user_by_email
+        from stapel_auth.accounts import contact_transaction
 
-        user = find_user_by_email(email)
+        with contact_transaction(('email', data['email'])):
+            return cls._resolve(data, policy)
+
+    @classmethod
+    def _resolve(cls, data: dict, policy: str):
+        from stapel_auth.accounts import (
+            account_for_proof,
+            claim_by_proof,
+            find_user_by_email,
+            release_contact,
+        )
+
+        email = data['email']
+        # A grant whose issuer proved the mailbox is a proof of it, with the
+        # same consequences as an e-mail code.
+        proved = bool(data.get('verified_email', True))
+        user = account_for_proof('email', email) if proved else find_user_by_email(email)
         if user is not None:
             if not user.is_active:
                 return None
@@ -183,16 +198,20 @@ class LoginGrantService:
                 if _has_second_factor(user):
                     logger.info('login grant needs a step-up: account has a second factor')
                     raise ExistingAccountStepUp(user)
+            if proved:
+                claim_by_proof(user, 'is_email_verified')
             return user, False
         if not data.get('create_if_missing'):
             return None
         from stapel_auth.accounts import create_account
 
+        if proved:
+            release_contact('email', email)
         user = create_account(
             language=data.get('language'),
             email=email,
             auth_type='email',
-            is_email_verified=bool(data.get('verified_email', True)),
+            is_email_verified=proved,
         )
         user.set_unusable_password()
         user.save(update_fields=['password'])

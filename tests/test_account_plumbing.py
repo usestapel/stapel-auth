@@ -65,8 +65,7 @@ _EMAIL = [
     "email/request/", "email/verify/",
     "email/change/instant/request-old/", "email/change/instant/verify-old/",
     "email/change/instant/request-new/", "email/change/instant/verify-new/",
-    "email/change/delayed/initiate/", "email/change/delayed/status/",
-    "email/change/delayed/cancel/",
+    "email/change/delayed/status/", "email/change/delayed/cancel/",
 ]
 _PHONE = [r.replace("email", "phone") for r in _EMAIL]
 _PASSWORD = [

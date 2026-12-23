@@ -4,7 +4,6 @@ Serializers for OTP authentication flows and authenticator change flows.
 
 import re
 
-import phonenumbers
 from rest_framework import serializers
 from stapel_core.django.api.errors import StapelValidationError
 from stapel_core.django.api.serializers import StapelDataclassSerializer
@@ -16,11 +15,9 @@ from stapel_auth.errors import (
     ERR_400_DEVICE_ID_WEAK,
     ERR_400_EMAIL_OR_PHONE_NOT_BOTH,
     ERR_400_EMAIL_OR_PHONE_REQUIRED,
-    ERR_400_INVALID_PHONE,
-    ERR_400_INVALID_PHONE_FORMAT,
-    ERR_400_PHONE_TOO_LONG,
 )
 from stapel_auth.otp.constants import OTP_CODE_LENGTH
+from stapel_auth.phones import normalize_phone
 from stapel_auth.otp.dto import (
     DelayedCancelResponse,
     DelayedInitiateResponse,
@@ -30,20 +27,6 @@ from stapel_auth.otp.dto import (
     InstantVerifyOldResponse,
     OtpSentResponse,
 )
-
-
-def normalize_phone(value):
-    """Parse and normalize phone number to E.164 format (+79991234567)."""
-    try:
-        phone_number = phonenumbers.parse(value, None)
-    except phonenumbers.NumberParseException:
-        raise StapelValidationError(ERR_400_INVALID_PHONE_FORMAT)
-    if not phonenumbers.is_valid_number(phone_number):
-        raise StapelValidationError(ERR_400_INVALID_PHONE)
-    e164 = phonenumbers.format_number(phone_number, phonenumbers.PhoneNumberFormat.E164)
-    if len(e164) > 16:  # E.164: '+' + up to 15 digits
-        raise StapelValidationError(ERR_400_PHONE_TOO_LONG)
-    return e164
 
 
 class EmailAuthRequestSerializer(CaptchaMixin, serializers.Serializer):
@@ -250,11 +233,36 @@ class InstantChangeVerifyNewSerializer(serializers.Serializer):
         return attrs
 
 
+class DelayedChangeRequestNewSerializer(serializers.Serializer):
+    """Request the code that proves the new value of a delayed change."""
+
+    phone = serializers.CharField(required=False)
+    email = serializers.EmailField(required=False)
+    device_id = serializers.CharField(max_length=255, required=False)
+
+    def validate_phone(self, value):
+        if not value:
+            return value
+        return normalize_phone(value)
+
+    def validate(self, attrs):
+        if not attrs.get("phone") and not attrs.get("email"):
+            raise StapelValidationError(ERR_400_EMAIL_OR_PHONE_REQUIRED)
+        return attrs
+
+
 class DelayedChangeInitiateSerializer(serializers.Serializer):
     """Initiate a delayed (14-day) authenticator change."""
 
     phone = serializers.CharField(required=False)
     email = serializers.EmailField(required=False)
+    code = serializers.CharField(
+        max_length=OTP_CODE_LENGTH,
+        help_text=(
+            "The code sent to the new value by change/delayed/request-new/. "
+            "Without it: 400 error.400.new_value_proof_required, nothing is created."
+        ),
+    )
     device_id = serializers.CharField(max_length=255, required=False)
 
     def validate_phone(self, value):

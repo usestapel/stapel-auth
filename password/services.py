@@ -320,7 +320,10 @@ class PasswordService:
             return authenticate_by_email(login, password)
         if user.check_password(password):
             return user
-        return None
+        # Another account's e-mail may be this one's username.
+        from stapel_auth.accounts import authenticate_by_email
+
+        return authenticate_by_email(login, password)
 
     @staticmethod
     def change_via_old(
@@ -439,14 +442,10 @@ class PasswordService:
     @classmethod
     def reset_request(cls, *, email=None, phone=None, client_ip=None) -> str:
         """Send reset OTP. Returns masked target. Raises StapelServiceError."""
-        from django.contrib.auth import get_user_model
-
+        from stapel_auth.accounts import users_by_email, users_by_phone
         from stapel_auth.errors import ERR_404_USER_FOR_RESET
 
-        User = get_user_model()
         if email:
-            from stapel_auth.accounts import users_by_email
-
             user = users_by_email(email).filter(is_email_verified=True).first()
             if user is None:
                 raise StapelServiceError(404, ERR_404_USER_FOR_RESET)
@@ -454,9 +453,8 @@ class PasswordService:
             result = EmailVerificationService().send_verification_code(email)
             cls._raise_for_otp_result(result)
             return cls.mask_email(email)
-        try:
-            user = User.objects.get(phone=phone, is_phone_verified=True)
-        except User.DoesNotExist:
+        user = users_by_phone(phone).filter(is_phone_verified=True).first()
+        if user is None:
             raise StapelServiceError(404, ERR_404_USER_FOR_RESET)
         cls._check_mock_admin(user)
         result = PhoneVerificationService().send_verification_code(
@@ -468,25 +466,20 @@ class PasswordService:
     @classmethod
     def reset_verify(cls, *, email=None, phone=None, code: str, new_password: str):
         """Verify OTP and reset password. Returns User. Raises StapelServiceError."""
-        from django.contrib.auth import get_user_model
-
+        from stapel_auth.accounts import users_by_email, users_by_phone
         from stapel_auth.errors import ERR_404_USER_FOR_RESET
 
-        User = get_user_model()
         if email:
             result = EmailVerificationService().verify_code(email, code)
             cls._raise_for_otp_result(result)
-            from stapel_auth.accounts import users_by_email
-
             user = users_by_email(email).filter(is_email_verified=True).first()
             if user is None:
                 raise StapelServiceError(404, ERR_404_USER_FOR_RESET)
         else:
             result = PhoneVerificationService().verify_code(phone, code)
             cls._raise_for_otp_result(result)
-            try:
-                user = User.objects.get(phone=phone, is_phone_verified=True)
-            except User.DoesNotExist:
+            user = users_by_phone(phone).filter(is_phone_verified=True).first()
+            if user is None:
                 raise StapelServiceError(404, ERR_404_USER_FOR_RESET)
         user.set_password(new_password)
         user.save(update_fields=["password"])

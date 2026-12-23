@@ -79,6 +79,11 @@ DEFAULTS = {
                                      # as OTP_TTL above, surfaced as
                                      # AuthCapabilities.otp.resend_cooldown_seconds.
 
+    # A due delayed phone/e-mail change that is still pending this many days
+    # after its scheduled date is rejected instead of applied: a schedule that
+    # was wired late or stood still does not apply a backlog on its first tick.
+    'DELAYED_CHANGE_MAX_OVERDUE_DAYS': 7,
+
     # Magic links
     'MAGIC_LINK_TTL': 900,          # seconds (15 min)
     'MAGIC_LINK_RATE_LIMIT_PER_HOUR': 3,
@@ -350,6 +355,14 @@ DEFAULTS = {
     # deployment with password login off still lets an account that has a
     # password change it.
     'AUTH_PASSWORD_MANAGEMENT': True,
+    # The delayed (14-day) phone/e-mail change, for an account that lost its
+    # current number or mailbox. Off by default. On, it needs the beat entries
+    # in tasks.BEAT_SCHEDULE. Off, {phone,email}/change/delayed/request-new/
+    # and initiate/ are not mounted and tasks.execute_pending_changes applies
+    # no phone/e-mail change; status/ and cancel/ stay, so a request made while
+    # it was on can still be seen and cancelled. The delayed TOTP removal (totp/change/delayed/*) is
+    # a separate recovery path under AUTH_TOTP and does not read this.
+    'AUTH_DELAYED_CONTACT_CHANGE': False,
     'AUTH_QR_LOGIN':         False,
     'AUTH_PASSKEY_LOGIN':    False,
     'AUTH_MAGIC_LINK_LOGIN': False,
@@ -482,6 +495,7 @@ _NO_ENV = tuple(
     # second), and a list value cannot survive the string round-trip anyway.
     'LOCKOUT_THRESHOLDS',
     'LOCKOUT_WINDOW',
+    'DELAYED_CHANGE_MAX_OVERDUE_DAYS',
     # Same class: a stray env var must not be able to turn a closed
     # registration into an account-existence oracle.
     'AUTH_REGISTRATION_CLOSED_BEHAVIOR',

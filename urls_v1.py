@@ -237,6 +237,22 @@ def get_anonymous_urls(enabled=None):
     ])
 
 
+#: Starting a delayed phone/e-mail change; each channel also needs its door.
+DELAYED_CONTACT_CHANGE_FLAGS = ('AUTH_DELAYED_CONTACT_CHANGE',)
+
+
+def _with_door(enabled, door):
+    """``enabled`` for a block that mounts only beside a sign-in door: with the
+    configuration deciding (``None``) and the door closed, the block is off."""
+    from stapel_core.django.surface import flags_on
+
+    from .conf import auth_settings
+
+    if enabled is None and not flags_on(auth_settings, door):
+        return False
+    return enabled
+
+
 def get_otp_urls(enabled=None):
     """Email and phone one-time-code auth, authenticator change, me/logout/verify.
 
@@ -249,6 +265,10 @@ def get_otp_urls(enabled=None):
     OAuth-only deployment has them too. A host assembling its own URLconf
     gets them from this factory whichever doors it mounts. Anonymous auth is
     its own factory (get_anonymous_urls).
+
+    Starting a delayed change (``request-new/``, ``initiate/``) is two more
+    blocks: they need their channel's door and ``AUTH_DELAYED_CONTACT_CHANGE``.
+    ``status/`` and ``cancel/`` stay with the channel.
     """
     return _gated('otp_email', enabled, _EMAIL_DOORS, [
         path('email/request/', AuthViewSet.as_view({'post': 'email_request'}), name='email_request'),
@@ -257,9 +277,13 @@ def get_otp_urls(enabled=None):
         path('email/change/instant/verify-old/', AuthenticatorChangeViewSet.as_view({'post': 'email_instant_verify_old'}), name='email_instant_verify_old'),
         path('email/change/instant/request-new/', AuthenticatorChangeViewSet.as_view({'post': 'email_instant_request_new'}), name='email_instant_request_new'),
         path('email/change/instant/verify-new/', AuthenticatorChangeViewSet.as_view({'post': 'email_instant_verify_new'}), name='email_instant_verify_new'),
-        path('email/change/delayed/initiate/', AuthenticatorChangeViewSet.as_view({'post': 'email_delayed_initiate'}), name='email_delayed_initiate'),
+        # Not behind AUTH_DELAYED_CONTACT_CHANGE: a request made while it was on
+        # stays visible to its owner and can be cancelled.
         path('email/change/delayed/status/', AuthenticatorChangeViewSet.as_view({'get': 'email_delayed_status'}), name='email_delayed_status'),
         path('email/change/delayed/cancel/', AuthenticatorChangeViewSet.as_view({'post': 'email_delayed_cancel'}), name='email_delayed_cancel'),
+    ]) + _gated('contact_change.delayed_email', _with_door(enabled, _EMAIL_DOORS), DELAYED_CONTACT_CHANGE_FLAGS, [
+        path('email/change/delayed/request-new/', AuthenticatorChangeViewSet.as_view({'post': 'email_delayed_request_new'}), name='email_delayed_request_new'),
+        path('email/change/delayed/initiate/', AuthenticatorChangeViewSet.as_view({'post': 'email_delayed_initiate'}), name='email_delayed_initiate'),
     ]) + _gated('otp_phone', enabled, _PHONE_DOORS, [
         path('phone/request/', AuthViewSet.as_view({'post': 'phone_request'}), name='phone_request'),
         path('phone/verify/', AuthViewSet.as_view({'post': 'phone_verify'}), name='phone_verify'),
@@ -267,9 +291,13 @@ def get_otp_urls(enabled=None):
         path('phone/change/instant/verify-old/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_verify_old'}), name='phone_instant_verify_old'),
         path('phone/change/instant/request-new/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_request_new'}), name='phone_instant_request_new'),
         path('phone/change/instant/verify-new/', AuthenticatorChangeViewSet.as_view({'post': 'phone_instant_verify_new'}), name='phone_instant_verify_new'),
-        path('phone/change/delayed/initiate/', AuthenticatorChangeViewSet.as_view({'post': 'phone_delayed_initiate'}), name='phone_delayed_initiate'),
+        # Not behind AUTH_DELAYED_CONTACT_CHANGE: a request made while it was on
+        # stays visible to its owner and can be cancelled.
         path('phone/change/delayed/status/', AuthenticatorChangeViewSet.as_view({'get': 'phone_delayed_status'}), name='phone_delayed_status'),
         path('phone/change/delayed/cancel/', AuthenticatorChangeViewSet.as_view({'post': 'phone_delayed_cancel'}), name='phone_delayed_cancel'),
+    ]) + _gated('contact_change.delayed_phone', _with_door(enabled, _PHONE_DOORS), DELAYED_CONTACT_CHANGE_FLAGS, [
+        path('phone/change/delayed/request-new/', AuthenticatorChangeViewSet.as_view({'post': 'phone_delayed_request_new'}), name='phone_delayed_request_new'),
+        path('phone/change/delayed/initiate/', AuthenticatorChangeViewSet.as_view({'post': 'phone_delayed_initiate'}), name='phone_delayed_initiate'),
     ]) + _gated('account', enabled, ANY_SIGN_IN_FLAGS, [
         path('me/', AuthViewSet.as_view({'get': 'me'}), name='me'),
         # POST only: a state-changing GET is a logout anybody can trigger

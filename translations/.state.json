@@ -76,6 +76,10 @@
       "hash": "161655f5eb92721c",
       "origin": "seed:stapel-builtin"
     },
+    "error.400.new_value_proof_required": {
+      "hash": "9a27b631d9dbdb42",
+      "origin": "imported"
+    },
     "error.400.no_current_value": {
       "hash": "55b9360510368458",
       "origin": "seed:stapel-builtin"
@@ -219,6 +223,10 @@
     "error.403.change_requires_current": {
       "hash": "7f2fa8c16dd48c8f",
       "origin": "llm"
+    },
+    "error.403.delayed_change_disabled": {
+      "hash": "ea2672b3131efd70",
+      "origin": "imported"
     },
     "error.403.first_party_session_required": {
       "hash": "79d36d97d926d6db",
@@ -422,6 +430,10 @@
       "hash": "161655f5eb92721c",
       "origin": "seed:stapel-builtin"
     },
+    "error.400.new_value_proof_required": {
+      "hash": "9a27b631d9dbdb42",
+      "origin": "imported"
+    },
     "error.400.no_current_value": {
       "hash": "55b9360510368458",
       "origin": "seed:stapel-builtin"
@@ -565,6 +577,10 @@
     "error.403.change_requires_current": {
       "hash": "7f2fa8c16dd48c8f",
       "origin": "llm"
+    },
+    "error.403.delayed_change_disabled": {
+      "hash": "ea2672b3131efd70",
+      "origin": "imported"
     },
     "error.403.first_party_session_required": {
       "hash": "79d36d97d926d6db",

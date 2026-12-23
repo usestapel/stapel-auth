@@ -12,6 +12,7 @@ life has no business in a row.
 from django.conf import settings
 from django.utils import timezone
 from datetime import timedelta
+import hashlib
 import logging
 import secrets
 import uuid
@@ -269,6 +270,9 @@ class _OtpCodeService:
     def _send_claim_key(self, identifier: str) -> str:
         return f"stapel_auth:otp_send_claim:{self.channel}:{identifier}"
 
+    def _generation_key(self, identifier: str) -> str:
+        return f"stapel_auth:otp_generation:{self.channel}:{identifier}"
+
     # Read at call time, not in __init__: this package's rule everywhere
     # else, and the reason it matters here is mundane — a long-lived
     # service instance would otherwise freeze whatever the settings said
@@ -346,6 +350,8 @@ class _OtpCodeService:
 
             # The cooldown above is a read; two parallel requests both pass
             # it. The claim is the atomic half: exactly one of them sends.
+            from django.core.cache import cache
+
             from stapel_auth.counters import claim
 
             claim_key = self._send_claim_key(identifier)
@@ -357,8 +363,6 @@ class _OtpCodeService:
             if blocked:
                 logger.warning(f"{self.channel} is blocked for {blocked}s")
                 # A refused send costs the user nothing — give the claim back.
-                from django.core.cache import cache
-
                 cache.delete(claim_key)
                 return {'error': 'blocked', 'retry_after': blocked}
 
@@ -376,6 +380,12 @@ class _OtpCodeService:
             # undelivered code is ALWAYS real — the mock code is public)
             code = self.generate_code(force_real=force_real_otp or not deliver)
 
+            # Names this send, so verify_code can spend its code exactly once.
+            cache.set(
+                self._generation_key(identifier), secrets.token_hex(8),
+                max(int(self.otp_ttl), 1),
+            )
+
             # Issuing is what spends the cooldown and the hourly slot, so a
             # send refused above costs the user nothing.
             issued = self.store.issue(
@@ -386,8 +396,6 @@ class _OtpCodeService:
                 device_id=device_id,
             )
             # A fresh code arrives with a fresh guess budget.
-            from django.core.cache import cache
-
             cache.delete(self._guess_key(identifier))
 
             if not deliver:
@@ -429,8 +437,15 @@ class _OtpCodeService:
             # updates it read-modify-write, so N parallel guesses all read the
             # same count. This counter is atomic: no more than max_attempts
             # checks ever reach one code, however they are timed.
-            from stapel_auth.counters import bump
+            from django.core.cache import cache
 
+            from stapel_auth.counters import bump, claim
+
+            try:
+                generation = cache.get(self._generation_key(identifier))
+            except Exception:
+                logger.exception(f"OTP store unavailable for {self.channel}")
+                return {'error': 'unavailable'}
             guesses = bump(self._guess_key(identifier), max(int(self.otp_ttl), 1))
             if guesses > self.max_attempts:
                 retry_after = self.store.blocked_for(identifier) or self.store.block(
@@ -442,6 +457,12 @@ class _OtpCodeService:
             check = self.store.check(
                 identifier, code, block_seconds=self.block_duration
             )
+            if check.outcome is CodeOutcome.OK and generation:
+                # The store reads, compares and deletes in three steps, so two
+                # parallel checks of one code can both match. One of them wins.
+                spent = f"stapel_auth:otp_spent:{self.channel}:{identifier}:{generation}"
+                if not claim(spent, max(int(self.otp_ttl), 1)):
+                    return {'error': 'expired'}
             result = _result_for(check, block_duration=self.block_duration)
             if check.outcome is CodeOutcome.MISMATCH:
                 logger.warning(
@@ -618,7 +639,7 @@ class AuthenticatorChangeService:
                     user=user,
                     change_type=change_type,
                     old_value=target,
-                    new_value='',  # Not known yet
+                    new_value=self._unproven_marker(change_token, ''),
                     status=AuthenticatorChangeStatus.PENDING,
                     change_token=change_token,
                 )
@@ -633,7 +654,6 @@ class AuthenticatorChangeService:
 
     def request_new_otp(self, user, change_type, new_value, change_token):
         """Validate change_token, check availability, send OTP to new_value."""
-
         request_obj = self._get_valid_change_request(user, change_type, change_token)
         if request_obj is None:
             return {'error': 'invalid_change_token', 'message': 'Invalid or expired change token.'}
@@ -642,8 +662,9 @@ class AuthenticatorChangeService:
         if not available:
             return {'error': 'not_available'}
 
-        # Store new_value on the request
-        request_obj.new_value = new_value
+        # The value itself is stored once it is proved: a plain new_value on a
+        # pending row reserves it (unique_pending_reservation).
+        request_obj.new_value = self._unproven_marker(request_obj.change_token, new_value)
         request_obj.save(update_fields=['new_value'])
 
         if change_type == 'phone':
@@ -667,23 +688,35 @@ class AuthenticatorChangeService:
         if request_obj is None:
             return {'error': 'invalid_change_token', 'message': 'Invalid or expired change token.'}
 
-        if request_obj.new_value != new_value:
+        if request_obj.new_value not in (
+            self._unproven_marker(request_obj.change_token, new_value),
+            new_value,  # a request opened before the upgrade
+        ):
             return {'error': 'value_mismatch', 'message': 'New value does not match the change request.'}
 
-        if change_type == 'phone':
-            result = self.phone_service.verify_code(new_value, code)
-        else:
-            result = self.email_service.verify_code(new_value, code)
-
+        result = self._verify_new_value(change_type, new_value, code)
         if isinstance(result, dict) and not result.get('success'):
             return result
 
-        # Apply
-        self._apply_change(user, change_type, new_value)
+        from stapel_auth.accounts import contact_transaction
 
-        request_obj.status = AuthenticatorChangeStatus.COMPLETED
-        request_obj.completed_at = timezone.now()
-        request_obj.save(update_fields=['status', 'completed_at'])
+        now = timezone.now()
+        with contact_transaction((change_type, new_value)):
+            applied = self.apply_if_available(user, change_type, new_value)
+            if applied:
+                request_obj.new_value = new_value
+            request_obj.new_value_proved_at = now
+            request_obj.status = (
+                AuthenticatorChangeStatus.COMPLETED if applied
+                else AuthenticatorChangeStatus.FAILED
+            )
+            request_obj.completed_at = now if applied else None
+            request_obj.save(update_fields=[
+                'new_value', 'new_value_proved_at', 'status', 'completed_at',
+            ])
+        if not applied:
+            self.notify_not_applied(request_obj, 'not_available', new_value=new_value)
+            return {'error': 'not_available'}
 
         self._invalidate_all_tokens(user)
 
@@ -691,38 +724,90 @@ class AuthenticatorChangeService:
 
     # ── Delayed flow ─────────────────────────────────────────
 
-    def initiate_delayed(self, user, change_type, new_value, device_id='', ip=None, user_agent=''):
-        """Create a pending delayed change request (14-day waiting period)."""
+    def request_new_delayed_otp(self, user, change_type, new_value, device_id=None, client_ip=None):
+        """Send the code that proves *new_value* to it; writes no request."""
+        if not (user.phone if change_type == 'phone' else user.email):
+            return {'error': 'no_current_value', 'message': f'No {change_type} on this account.'}
+        if not self.is_value_available(new_value, change_type, exclude_user=user):
+            return {'error': 'not_available'}
+
+        service = self.phone_service if change_type == 'phone' else self.email_service
+        result = service.send_verification_code(new_value, device_id, client_ip=client_ip)
+        if isinstance(result, dict) and result.get('error'):
+            return result
+        if result is None:
+            return {'error': 'send_failed'}
+        return {'success': True}
+
+    def initiate_delayed(self, user, change_type, new_value, device_id='', ip=None, user_agent='',
+                         *, code=''):
+        """Create a pending delayed change request (14-day waiting period).
+
+        *code* is the one :meth:`request_new_delayed_otp` sent to *new_value*.
+        Without a valid one no request is written. The delay and the notices
+        protect whoever holds the current value; the code protects whoever
+        holds the new one.
+        """
+        from django.db import IntegrityError
+
+        from stapel_auth.accounts import contact_transaction
         from stapel_auth.models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
 
         old_value = user.phone if change_type == 'phone' else user.email
         if not old_value:
             return {'error': 'no_current_value', 'message': f'No {change_type} on this account.'}
 
-        available = self.is_value_available(new_value, change_type, exclude_user=user)
-        if not available:
+        if not code:
+            return {'error': 'proof_required', 'message': 'The code sent to the new value is required.'}
+
+        if not self.is_value_available(new_value, change_type, exclude_user=user):
             return {'error': 'not_available'}
 
-        # Cancel any existing pending request for this user+type
-        # (covers both delayed and instant flows to avoid unique constraint violation)
-        AuthenticatorChangeRequest.objects.filter(
-            user=user,
+        result = self._verify_new_value(change_type, new_value, code)
+        if not result.get('success'):
+            return result
+
+        now = timezone.now()
+        scheduled_at = now + timedelta(days=self.DELAYED_PERIOD_DAYS)
+
+        # Requests older than the proof hold the value without having shown
+        # anything; they never apply, so they make way here.
+        lookup = 'new_value__iexact' if change_type == 'email' else 'new_value'
+        for stale_id in AuthenticatorChangeRequest.objects.filter(
             change_type=change_type,
             status=AuthenticatorChangeStatus.PENDING,
-        ).update(status=AuthenticatorChangeStatus.CANCELLED, cancelled_at=timezone.now())
+            scheduled_at__isnull=False,
+            new_value_proved_at__isnull=True,
+            **{lookup: new_value},
+        ).exclude(user=user).values_list('pk', flat=True):
+            self.reject_pending(stale_id, AuthenticatorChangeStatus.EXPIRED, 'unproven')
 
-        scheduled_at = timezone.now() + timedelta(days=self.DELAYED_PERIOD_DAYS)
+        try:
+            with contact_transaction((change_type, new_value)):
+                if not self.is_value_available(new_value, change_type, exclude_user=user):
+                    return {'error': 'not_available'}
 
-        request_obj = AuthenticatorChangeRequest.objects.create(
-            user=user,
-            change_type=change_type,
-            old_value=old_value,
-            new_value=new_value,
-            scheduled_at=scheduled_at,
-            device_id=device_id,
-            ip_address=ip,
-            user_agent=user_agent,
-        )
+                # Cancel any existing pending request for this user+type
+                # (covers both delayed and instant flows to avoid unique constraint violation)
+                AuthenticatorChangeRequest.objects.filter(
+                    user=user,
+                    change_type=change_type,
+                    status=AuthenticatorChangeStatus.PENDING,
+                ).update(status=AuthenticatorChangeStatus.CANCELLED, cancelled_at=now)
+
+                request_obj = AuthenticatorChangeRequest.objects.create(
+                    user=user,
+                    change_type=change_type,
+                    old_value=old_value,
+                    new_value=new_value,
+                    new_value_proved_at=now,
+                    scheduled_at=scheduled_at,
+                    device_id=device_id,
+                    ip_address=ip,
+                    user_agent=user_agent,
+                )
+        except IntegrityError:
+            return {'error': 'not_available'}
 
         return {
             'success': True,
@@ -868,32 +953,93 @@ class AuthenticatorChangeService:
 
     @staticmethod
     def is_value_available(value, change_type, exclude_user=None):
-        """Check if a phone/email is available (not registered AND not reserved)."""
-        from django.contrib.auth import get_user_model
+        """Whether an account that proves *value* may take it.
+
+        No when another account proved it or it is held for its owner, or when
+        a proved pending change reserves it. An unproven registration does not
+        count (``accounts.contact_taken``).
+        """
+        from stapel_auth.accounts import contact_reserved, contact_taken
+
+        return not (
+            contact_taken(change_type, value, exclude=exclude_user)
+            or contact_reserved(change_type, value, exclude=exclude_user)
+        )
+
+    @staticmethod
+    def _unproven_marker(change_token, value) -> str:
+        """What a pending instant request stores before *value* is proved:
+        unique per request, so it reserves nothing."""
+        digest = hashlib.sha256(f'{change_token}:{value}'.encode()).hexdigest()
+        return f'unproven:{digest}'
+
+    def _verify_new_value(self, change_type, new_value, code):
+        service = self.phone_service if change_type == 'phone' else self.email_service
+        return service.verify_code(new_value, code)
+
+    @classmethod
+    def apply_if_available(cls, user, change_type, new_value) -> bool:
+        """Move a proved *new_value* to *user*, or answer False and write nothing.
+
+        Call inside ``accounts.contact_transaction`` for the value: the check
+        and the write are one decision.
+        """
+        from stapel_auth.accounts import release_contact
+
+        if not cls.is_value_available(new_value, change_type, exclude_user=user):
+            return False
+        release_contact(change_type, new_value, keep=user)
+        cls._apply_change(user, change_type, new_value)
+        return True
+
+    @classmethod
+    def reject_pending(cls, request_id, status, reason) -> bool:
+        """Close a pending phone/e-mail request without applying it, and tell
+        the account at its current contact. False when it was not pending."""
+        from django.db import transaction
+
         from stapel_auth.models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
 
-        User = get_user_model()
-
-        if change_type == 'phone':
-            qs = User.objects.filter(phone=value)
-        else:
-            from stapel_auth.accounts import users_by_email
-
-            qs = users_by_email(value)
-        if exclude_user:
-            qs = qs.exclude(id=exclude_user.id)
-        if qs.exists():
-            return False
-
-        # Check reservation by pending change
-        if AuthenticatorChangeRequest.objects.filter(
-            new_value=value,
-            change_type=change_type,
-            status=AuthenticatorChangeStatus.PENDING,
-        ).exists():
-            return False
-
+        with transaction.atomic():
+            request_obj = AuthenticatorChangeRequest.objects.select_for_update().filter(
+                pk=request_id, status=AuthenticatorChangeStatus.PENDING,
+                change_type__in=('phone', 'email'),
+            ).first()
+            if request_obj is None:
+                return False
+            request_obj.status = status
+            request_obj.save(update_fields=['status'])
+        cls.notify_not_applied(request_obj, reason)
         return True
+
+    @staticmethod
+    def notify_not_applied(request_obj, reason, *, new_value=None) -> None:
+        """``auth_change_rejected`` to the contact the change would have replaced.
+
+        *reason*: ``unproven``, ``overdue`` or ``not_available``.
+        """
+        from stapel_core.notifications import request_notification
+
+        from stapel_auth.utils import mask_value
+
+        kind = request_obj.change_type
+        try:
+            request_notification(
+                notification_type='auth_change_rejected',
+                user_id=str(request_obj.user_id),
+                variables={
+                    'change_type': kind,
+                    'masked_new_value': mask_value(new_value or request_obj.new_value, kind),
+                    'reason': reason,
+                },
+                source_service='auth',
+                email=request_obj.old_value if kind == 'email' else None,
+                phone=request_obj.old_value if kind == 'phone' else None,
+            )
+        except Exception:
+            logger.exception(
+                'Failed to send auth_change_rejected notification for request %s', request_obj.pk
+            )
 
     @staticmethod
     def _apply_change(user, change_type, new_value):

@@ -216,7 +216,7 @@ class EmailRequestVerifyBranchTests(APITestCase):
 
     def test_email_verify_authenticated_email_belongs_to_other(self):
         me = _make_user()
-        other = _make_user(email="taken@example.com")
+        other = _make_user(email="taken@example.com", is_email_verified=True)
         access, _ = _tokens(me)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
         with patch(f"{_EVS}.verify_code", return_value={"success": True}):
@@ -292,7 +292,7 @@ class PhoneRequestVerifyBranchTests(APITestCase):
 
     def test_phone_verify_authenticated_phone_belongs_to_other(self):
         me = _make_user()
-        _make_user(phone="+12025550199")
+        _make_user(phone="+12025550199", is_phone_verified=True)
         access, _ = _tokens(me)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
         with patch(f"{_PVS}.verify_code", return_value={"success": True}):
@@ -911,7 +911,7 @@ class AuthenticatorChangeEndpointBranchTests(APITestCase):
         with patch(f"{_ACS}.initiate_delayed", return_value={"error": "send_failed"}):
             resp = self.client.post(
                 reverse("phone_delayed_initiate"),
-                {"phone": "+12025550006"},
+                {"phone": "+12025550006", "code": "0000"},
                 HTTP_X_FORWARDED_FOR="1.1.1.1, 2.2.2.2",
             )
         self.assertEqual(resp.status_code, 500)
@@ -920,7 +920,7 @@ class AuthenticatorChangeEndpointBranchTests(APITestCase):
         with patch(f"{_ACS}.initiate_delayed", return_value={"error": "send_failed"}):
             resp = self.client.post(
                 reverse("email_delayed_initiate"),
-                {"email": "new6@example.com"},
+                {"email": "new6@example.com", "code": "0000"},
                 HTTP_X_FORWARDED_FOR="3.3.3.3, 4.4.4.4",
             )
         self.assertEqual(resp.status_code, 500)
@@ -1106,6 +1106,7 @@ class TasksBranchTests(TestCase):
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at=timezone.now() + timedelta(days=14),
             change_token=uuid.uuid4(),
+            new_value_proved_at=timezone.now(),
         )
         defaults.update(kw)
         return AuthenticatorChangeRequest.objects.create(**defaults)

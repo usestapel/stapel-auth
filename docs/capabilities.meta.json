@@ -216,6 +216,10 @@
       "business_label": "Token introspection for neighbouring services",
       "summary": "Other services can ask whether a token is still live. Off by default; the auth service of a split deployment turns it on."
     },
+    "AUTH_DELAYED_CONTACT_CHANGE": {
+      "business_label": "Replacing a lost phone or email after 14 days",
+      "summary": "A signed-in user who can no longer receive codes at the current phone or email can schedule a change. They confirm the new one with a code; it applies in 14 days, the current contact is told and the change can be cancelled until then. Off by default. Needs the periodic tasks."
+    },
     "AUTH_OPENID_DISCOVERY": {
       "business_label": "Public signing keys and OpenID discovery",
       "summary": "Publishes the JWKS and the OpenID configuration so neighbours and external relying parties can verify tokens. Off by default; a monolith verifies its own tokens."

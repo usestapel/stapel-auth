@@ -64,6 +64,7 @@ REPORTED = {
     "AUTH_OPENID_DISCOVERY": ("openid.discovery", None, {}),
     "AUTH_PASSWORD_MANAGEMENT": ("password.management", None, {}),
     "AUTH_OAUTH_SERVER": ("oauth_server.connections", None, {}),
+    "AUTH_DELAYED_CONTACT_CHANGE": ("contact_change.delayed", None, {}),
 }
 
 #: Keys that report a block with no axis of its own: path -> the axes whose
@@ -85,6 +86,7 @@ SAME_TUPLE = {
     "password.management": ("PASSWORD_MANAGEMENT_FLAGS", "password.manage"),
     "password.reset": ("PASSWORD_RESET_FLAGS", "password.reset"),
     "oauth_server.connections": ("OAUTH_SERVER_FLAGS", "oauth_server_connections"),
+    "contact_change.delayed": ("DELAYED_CONTACT_CHANGE_FLAGS", "contact_change.delayed_phone"),
 }
 
 _BOOL_AXES = [k for k, v in DEFAULTS.items() if IS_AXIS(k) and isinstance(v, bool)]
@@ -113,7 +115,7 @@ def _at(answer, dotted):
 
 def test_every_axis_has_exactly_one_key():
     axes = {k for k in DEFAULTS if IS_AXIS(k)}
-    assert len(axes) == 38, sorted(axes)
+    assert len(axes) == 39, sorted(axes)
     assert sorted(axes - set(REPORTED)) == [], "axes with no capabilities key"
     assert sorted(set(REPORTED) - axes) == [], "keys for axes that do not exist"
     paths = [p for p, _, _ in REPORTED.values()] + list(DERIVED)

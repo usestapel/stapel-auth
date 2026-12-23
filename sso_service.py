@@ -455,6 +455,7 @@ def _may_claim_existing_account(org, user, email: str) -> bool:
     deliberately. ``STAPEL_AUTH['SSO_LINK_EXISTING_BY_EMAIL'] = True``
     restores the old "any matching email links" behavior wholesale.
     """
+    from .accounts import domain_vouches
     from .conf import auth_settings
     from .models import OrgMembership
 
@@ -462,10 +463,7 @@ def _may_claim_existing_account(org, user, email: str) -> bool:
         return True
     if OrgMembership.objects.filter(user=user, org=org).exists():
         return True
-    domain = (org.domain or '').strip().lower()
-    # Exact match only: a sibling domain is a different namespace, and
-    # suffix matching would let "evil-acme.com" pass for "acme.com".
-    return bool(domain) and email.rsplit('@', 1)[-1] == domain
+    return domain_vouches(org, email)
 
 
 def _single_user_for(email: str):
@@ -625,14 +623,34 @@ class SSOUserService:
     @staticmethod
     def _provision(org, attrs, existing, request_user, *, promote_anonymous_session):
         """The account this login belongs to: linked, promoted or created."""
+        from .registration import require_registration_open
+
+        from stapel_auth.accounts import (
+            accepts_proof,
+            claim_by_proof,
+            domain_vouches,
+            release_contact,
+        )
+
+        # The org speaks for the mailboxes of its own domain and for no other:
+        # only there does its assertion prove the address.
+        proved = domain_vouches(org, attrs['email'])
+        if existing is not None and proved and not accepts_proof(existing, 'email'):
+            # That row only claimed the address; this login gets its own.
+            require_registration_open('sso')
+            existing = None
         if existing is not None:
+            if proved:
+                claim_by_proof(existing, 'is_email_verified')
             return existing, False
 
         if request_user is not None and getattr(
             request_user, 'is_authenticated', False
         ) and request_user.is_anonymous:
+            if proved:
+                release_contact('email', attrs['email'], keep=request_user)
             request_user.email = attrs['email']
-            request_user.is_email_verified = True
+            request_user.is_email_verified = proved
             request_user.is_active = True
             if attrs.get('first_name'):
                 request_user.first_name = attrs['first_name']
@@ -644,8 +662,11 @@ class SSOUserService:
 
         from stapel_auth.accounts import create_account
 
+        if proved:
+            release_contact('email', attrs['email'])
         return create_account(
             email=attrs['email'],
+            is_email_verified=proved,
             is_active=True,
             first_name=attrs.get('first_name', ''),
             last_name=attrs.get('last_name', ''),

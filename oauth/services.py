@@ -283,6 +283,7 @@ class AuthCapabilitiesService:
             OAuthServerCapabilities,
             OpenIDCapabilities,
             OtpMeta,
+            ContactChangeCapabilities,
             PasswordCapabilities,
             PostureInfo,
             RegistrationCapabilities,
@@ -395,6 +396,9 @@ class AuthCapabilitiesService:
             openid=OpenIDCapabilities(
                 discovery=flags_on(s, gates.OPENID_DISCOVERY_FLAGS),
                 introspection=flags_on(s, gates.TOKEN_INTROSPECTION_FLAGS),
+            ),
+            contact_change=ContactChangeCapabilities(
+                delayed=flags_on(s, gates.DELAYED_CONTACT_CHANGE_FLAGS),
             ),
             oauth_server=OAuthServerCapabilities(connections=_oauth_connections_mounted(s, gates)),
         )

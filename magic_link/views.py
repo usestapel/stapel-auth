@@ -43,6 +43,8 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
         responses={200: MagicLinkRequestResponseSerializer},
     )
     def request_link(self, request):
+        from stapel_auth.accounts import account_for_proof
+
         from .services import MagicLinkService
 
         ser = self.get_request_serializer_class()(data=request.data)
@@ -54,7 +56,7 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
         # the 429: the hourly cap is spent for every requested address.
         if not MagicLinkService.spend_rate(email):
             return StapelErrorResponse(429, ERR_429_MAGIC_LINK_RATE)
-        user = U.objects.filter(email__iexact=email, is_active=True).first()
+        user = account_for_proof("email", email, U.objects.filter(is_active=True))
         if user is not None:
             MagicLinkService.send(
                 user, request=request, redirect_url=redirect_url, rate_spent=True
@@ -114,11 +116,17 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
         except U.DoesNotExist:
             return redirect(f"{frontend_url}/login?error=invalid_link")
 
-        AuditService.log("magic_link_used", user=user, request=request)
-        # Following the link proves the mailbox.
-        from stapel_auth.accounts import claim_by_proof
+        # Following the link proves the mailbox it was sent to, which must
+        # still be the account's and must be what signs in to it.
+        from stapel_auth.accounts import accepts_proof, claim_by_proof, contact_transaction
 
-        claim_by_proof(user, "is_email_verified")
+        sent_to = data.get("email") or user.email
+        with contact_transaction(("email", sent_to)):
+            user.refresh_from_db()
+            if (user.email or "").lower() != (sent_to or "").lower() or not accepts_proof(user, "email"):
+                return redirect(f"{frontend_url}/login?error=invalid_link")
+            claim_by_proof(user, "is_email_verified")
+        AuditService.log("magic_link_used", user=user, request=request)
         redirect_url = data.get("redirect_url") or "/"
 
         # If TOTP enabled — redirect to login page with TOTP challenge

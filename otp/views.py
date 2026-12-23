@@ -60,6 +60,7 @@ from stapel_auth.otp.serializers import (
     DelayedCancelResponseSerializer,
     DelayedChangeCancelSerializer,
     DelayedChangeInitiateSerializer,
+    DelayedChangeRequestNewSerializer,
     DelayedInitiateResponseSerializer,
     DelayedStatusResponseSerializer,
     EmailAuthRequestSerializer,
@@ -111,10 +112,14 @@ from stapel_auth.sessions.serializers import (
 from stapel_auth.signup import notify_user_signed_up
 from stapel_auth.signup_context import signup_context_from_body, signup_context_from_query
 from stapel_auth.accounts import (
+    account_for_proof,
     claim_by_proof,
+    contact_reserved,
+    contact_taken,
+    contact_transaction,
     create_account,
-    find_user_by_email,
-    users_by_email,
+    release_contact,
+    users_by_contact,
 )
 
 logger = logging.getLogger(__name__)
@@ -541,10 +546,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             request_user = request.user if request.user.is_authenticated else None
             if request_user and not request_user.is_anonymous:
                 # Non-anonymous user trying to add/change email
-                existing_user = (
-                    users_by_email(email).exclude(id=request_user.id).first()
-                )
-                if existing_user:
+                if contact_taken("email", email, exclude=request_user):
                     return StapelErrorResponse(409, ERR_409_EMAIL_TAKEN)
                 # A code to the new address can never apply over a verified
                 # one (audit F4) — refuse before spending a send, so the
@@ -556,16 +558,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                     return StapelErrorResponse(403, ERR_403_CHANGE_REQUIRES_CURRENT)
 
             # Check if email is reserved by a pending change request
-            from stapel_auth.models import (
-                AuthenticatorChangeRequest,
-                AuthenticatorChangeStatus,
-            )
-
-            reserved = AuthenticatorChangeRequest.objects.filter(
-                new_value=email,
-                change_type="email",
-                status=AuthenticatorChangeStatus.PENDING,
-            ).exists()
+            reserved = contact_reserved("email", email)
             # Only a signed-in account changing its own contact is told the
             # address is reserved. Anybody else gets the ordinary answer and
             # no code (below): a 409 here told a stranger that somebody is
@@ -576,7 +569,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
             # Check if target email belongs to admin (staff/superuser) - force real OTP
             force_real_otp = False
-            target_user = find_user_by_email(email)
+            target_user = account_for_proof("email", email)
             if target_user and (target_user.is_staff or target_user.is_superuser):
                 force_real_otp = True
                 logger.info(f"Admin account detected for {email}, forcing real OTP")
@@ -778,86 +771,93 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             # Code verified successfully - determine auth status
             LockoutService.clear(email)
             request_user = request.user if request.user.is_authenticated else None
-            existing_user = find_user_by_email(email)
             auth_status = None
             user = None
 
-            if request_user and not request_user.is_anonymous:
-                # CASE: Authenticated non-anonymous user adding/changing email
-                if existing_user and existing_user.id != request_user.id:
-                    # Email belongs to another account - should not happen (checked in request)
-                    return StapelErrorResponse(409, ERR_409_EMAIL_TAKEN)
+            with contact_transaction(("email", email)):
+                # The row a proof of this email signs in to. A row that only claimed
+                # it is not one: it loses the email below and keeps the rest.
+                existing_user = account_for_proof("email", email)
 
-                # Replacing a verified email is an authenticator CHANGE and
-                # needs proof of the current one — see
-                # _rewrites_a_verified_authenticator (audit F4). Setting a
-                # first email still happens right here, in one step.
-                if _rewrites_a_verified_authenticator(
-                    request_user, "email", "is_email_verified", email
-                ):
-                    return StapelErrorResponse(403, ERR_403_CHANGE_REQUIRES_CURRENT)
+                if request_user and not request_user.is_anonymous:
+                    # CASE: Authenticated non-anonymous user adding/changing email
+                    if contact_taken("email", email, exclude=request_user):
+                        # Email belongs to another account - should not happen (checked in request)
+                        return StapelErrorResponse(409, ERR_409_EMAIL_TAKEN)
 
-                # Update current user's email
-                request_user.email = email
-                request_user.is_email_verified = True
-                request_user.save()
-                user = request_user
-                auth_status = AuthStatus.MODIFIED
+                    # Replacing a verified email is an authenticator CHANGE and
+                    # needs proof of the current one — see
+                    # _rewrites_a_verified_authenticator (audit F4). Setting a
+                    # first email still happens right here, in one step.
+                    if _rewrites_a_verified_authenticator(
+                        request_user, "email", "is_email_verified", email
+                    ):
+                        return StapelErrorResponse(403, ERR_403_CHANGE_REQUIRES_CURRENT)
 
-            elif request_user and request_user.is_anonymous:
-                # CASE: Anonymous user
-                if existing_user:
-                    # MERGED: Email already exists - fold the guest into it.
-                    user = merge_anonymous_into(
-                        request_user.id,
-                        existing_user,
-                        "is_email_verified",
-                        source=MergeSource.EMAIL_OTP,
-                    )
-                    auth_status = AuthStatus.MERGED
-                else:
-                    # REGISTERED: Convert anonymous to registered user.
-                    # Promotion IS registration — the guest row becomes a real
-                    # account — so it answers to the same gate (#86).
-                    if not registration_open("email"):
-                        return _registration_closed_verify_response()
+                    # Update current user's email
+                    release_contact("email", email, keep=request_user)
                     request_user.email = email
                     request_user.is_email_verified = True
-                    promote_anonymous_session(request_user, auth_type="email")
                     request_user.save()
-                    notify_user_signed_up(
-                        request_user, request=request, was_guest=True,
-                        signup_context=signup_context,
-                    )
                     user = request_user
-                    auth_status = AuthStatus.REGISTERED
-                    record_signup_attribution(user, attribution)
+                    auth_status = AuthStatus.MODIFIED
 
-            else:
-                # CASE: Unauthenticated user
-                if existing_user:
-                    # LOGGED_IN: Existing account. An address that account
-                    # never proved is taken over by this proof.
-                    user = existing_user
-                    claim_by_proof(user, "is_email_verified")
-                    auth_status = AuthStatus.LOGGED_IN
+                elif request_user and request_user.is_anonymous:
+                    # CASE: Anonymous user
+                    if existing_user:
+                        # MERGED: Email already exists - fold the guest into it.
+                        user = merge_anonymous_into(
+                            request_user.id,
+                            existing_user,
+                            "is_email_verified",
+                            source=MergeSource.EMAIL_OTP,
+                        )
+                        auth_status = AuthStatus.MERGED
+                    else:
+                        # REGISTERED: Convert anonymous to registered user.
+                        # Promotion IS registration — the guest row becomes a real
+                        # account — so it answers to the same gate (#86).
+                        if not registration_open("email"):
+                            return _registration_closed_verify_response()
+                        release_contact("email", email, keep=request_user)
+                        request_user.email = email
+                        request_user.is_email_verified = True
+                        promote_anonymous_session(request_user, auth_type="email")
+                        request_user.save()
+                        notify_user_signed_up(
+                            request_user, request=request, was_guest=True,
+                            signup_context=signup_context,
+                        )
+                        user = request_user
+                        auth_status = AuthStatus.REGISTERED
+                        record_signup_attribution(user, attribution)
+
                 else:
-                    # REGISTERED: New account — the creation site, and
-                    # therefore where the registration gate lives (#86).
-                    if not registration_open("email"):
-                        return _registration_closed_verify_response()
-                    user = create_account(
-                        announce=lambda created: self._publish_user_registered(
-                            created, request=request
-                        ),
-                        email=email, auth_type="email", is_email_verified=True,
-                    )
-                    notify_user_signed_up(
-                        user, request=request, was_guest=False,
-                        signup_context=signup_context,
-                    )
-                    auth_status = AuthStatus.REGISTERED
-                    record_signup_attribution(user, attribution)
+                    # CASE: Unauthenticated user
+                    if existing_user:
+                        # LOGGED_IN: Existing account. An address that account
+                        # never proved is taken over by this proof.
+                        user = existing_user
+                        claim_by_proof(user, "is_email_verified")
+                        auth_status = AuthStatus.LOGGED_IN
+                    else:
+                        # REGISTERED: New account — the creation site, and
+                        # therefore where the registration gate lives (#86).
+                        if not registration_open("email"):
+                            return _registration_closed_verify_response()
+                        release_contact("email", email)
+                        user = create_account(
+                            announce=lambda created: self._publish_user_registered(
+                                created, request=request
+                            ),
+                            email=email, auth_type="email", is_email_verified=True,
+                        )
+                        notify_user_signed_up(
+                            user, request=request, was_guest=False,
+                            signup_context=signup_context,
+                        )
+                        auth_status = AuthStatus.REGISTERED
+                        record_signup_attribution(user, attribution)
 
             # An existing account's second factor is not waived because the
             # first one was a code instead of a password (OTP_LOGIN_STEP_UP).
@@ -963,10 +963,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             request_user = request.user if request.user.is_authenticated else None
             if request_user and not request_user.is_anonymous:
                 # Non-anonymous user trying to add/change phone
-                existing_user = (
-                    User.objects.filter(phone=phone).exclude(id=request_user.id).first()
-                )
-                if existing_user:
+                if contact_taken("phone", phone, exclude=request_user):
                     return StapelErrorResponse(409, ERR_409_PHONE_TAKEN)
                 # A code to the new number can never apply over a verified
                 # one (audit F4) — refuse before spending an SMS, so the
@@ -978,16 +975,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                     return StapelErrorResponse(403, ERR_403_CHANGE_REQUIRES_CURRENT)
 
             # Check if phone is reserved by a pending change request
-            from stapel_auth.models import (
-                AuthenticatorChangeRequest,
-                AuthenticatorChangeStatus,
-            )
-
-            reserved = AuthenticatorChangeRequest.objects.filter(
-                new_value=phone,
-                change_type="phone",
-                status=AuthenticatorChangeStatus.PENDING,
-            ).exists()
+            reserved = contact_reserved("phone", phone)
             # Only a signed-in account changing its own contact is told the
             # address is reserved. Anybody else gets the ordinary answer and
             # no code (below): a 409 here told a stranger that somebody is
@@ -998,7 +986,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
             # Check if target phone belongs to admin (staff/superuser) - force real OTP
             force_real_otp = False
-            target_user = User.objects.filter(phone=phone).first()
+            target_user = account_for_proof("phone", phone)
             if target_user and (target_user.is_staff or target_user.is_superuser):
                 force_real_otp = True
                 logger.info(f"Admin account detected for {phone}, forcing real OTP")
@@ -1170,83 +1158,90 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             # Code verified successfully - determine auth status
             LockoutService.clear(phone)
             request_user = request.user if request.user.is_authenticated else None
-            existing_user = User.objects.filter(phone=phone).first()
             auth_status = None
             user = None
 
-            if request_user and not request_user.is_anonymous:
-                # CASE: Authenticated non-anonymous user adding/changing phone
-                if existing_user and existing_user.id != request_user.id:
-                    # Phone belongs to another account - should not happen (checked in request)
-                    return StapelErrorResponse(409, ERR_409_PHONE_TAKEN)
+            with contact_transaction(("phone", phone)):
+                # The row a proof of this phone signs in to. A row that only claimed
+                # it is not one: it loses the phone below and keeps the rest.
+                existing_user = account_for_proof("phone", phone)
 
-                # Replacing a verified phone is an authenticator CHANGE and
-                # needs proof of the current one — see
-                # _rewrites_a_verified_authenticator (audit F4). Setting a
-                # first phone still happens right here, in one step.
-                if _rewrites_a_verified_authenticator(
-                    request_user, "phone", "is_phone_verified", phone
-                ):
-                    return StapelErrorResponse(403, ERR_403_CHANGE_REQUIRES_CURRENT)
+                if request_user and not request_user.is_anonymous:
+                    # CASE: Authenticated non-anonymous user adding/changing phone
+                    if contact_taken("phone", phone, exclude=request_user):
+                        # Phone belongs to another account - should not happen (checked in request)
+                        return StapelErrorResponse(409, ERR_409_PHONE_TAKEN)
 
-                # Update current user's phone
-                request_user.phone = phone
-                request_user.is_phone_verified = True
-                request_user.save()
-                user = request_user
-                auth_status = AuthStatus.MODIFIED
+                    # Replacing a verified phone is an authenticator CHANGE and
+                    # needs proof of the current one — see
+                    # _rewrites_a_verified_authenticator (audit F4). Setting a
+                    # first phone still happens right here, in one step.
+                    if _rewrites_a_verified_authenticator(
+                        request_user, "phone", "is_phone_verified", phone
+                    ):
+                        return StapelErrorResponse(403, ERR_403_CHANGE_REQUIRES_CURRENT)
 
-            elif request_user and request_user.is_anonymous:
-                # CASE: Anonymous user
-                if existing_user:
-                    # MERGED: Phone already exists - fold the guest into it.
-                    user = merge_anonymous_into(
-                        request_user.id,
-                        existing_user,
-                        "is_phone_verified",
-                        source=MergeSource.PHONE_OTP,
-                    )
-                    auth_status = AuthStatus.MERGED
-                else:
-                    # REGISTERED: Convert anonymous to registered user —
-                    # promotion is registration, so it takes the gate (#86).
-                    if not registration_open("phone"):
-                        return _registration_closed_verify_response()
+                    # Update current user's phone
+                    release_contact("phone", phone, keep=request_user)
                     request_user.phone = phone
                     request_user.is_phone_verified = True
-                    promote_anonymous_session(request_user, auth_type="phone")
                     request_user.save()
-                    notify_user_signed_up(
-                        request_user, request=request, was_guest=True,
-                        signup_context=signup_context,
-                    )
                     user = request_user
-                    auth_status = AuthStatus.REGISTERED
-                    record_signup_attribution(user, attribution)
+                    auth_status = AuthStatus.MODIFIED
 
-            else:
-                # CASE: Unauthenticated user
-                if existing_user:
-                    # LOGGED_IN: Existing account. A number that account
-                    # never proved is taken over by this proof.
-                    user = existing_user
-                    claim_by_proof(user, "is_phone_verified")
-                    auth_status = AuthStatus.LOGGED_IN
+                elif request_user and request_user.is_anonymous:
+                    # CASE: Anonymous user
+                    if existing_user:
+                        # MERGED: Phone already exists - fold the guest into it.
+                        user = merge_anonymous_into(
+                            request_user.id,
+                            existing_user,
+                            "is_phone_verified",
+                            source=MergeSource.PHONE_OTP,
+                        )
+                        auth_status = AuthStatus.MERGED
+                    else:
+                        # REGISTERED: Convert anonymous to registered user —
+                        # promotion is registration, so it takes the gate (#86).
+                        if not registration_open("phone"):
+                            return _registration_closed_verify_response()
+                        release_contact("phone", phone, keep=request_user)
+                        request_user.phone = phone
+                        request_user.is_phone_verified = True
+                        promote_anonymous_session(request_user, auth_type="phone")
+                        request_user.save()
+                        notify_user_signed_up(
+                            request_user, request=request, was_guest=True,
+                            signup_context=signup_context,
+                        )
+                        user = request_user
+                        auth_status = AuthStatus.REGISTERED
+                        record_signup_attribution(user, attribution)
+
                 else:
-                    # REGISTERED: New account — the creation site, and
-                    # therefore where the registration gate lives (#86).
-                    if not registration_open("phone"):
-                        return _registration_closed_verify_response()
-                    user = create_account(
-                        request=request,
-                        phone=phone, auth_type="phone", is_phone_verified=True,
-                    )
-                    notify_user_signed_up(
-                        user, request=request, was_guest=False,
-                        signup_context=signup_context,
-                    )
-                    auth_status = AuthStatus.REGISTERED
-                    record_signup_attribution(user, attribution)
+                    # CASE: Unauthenticated user
+                    if existing_user:
+                        # LOGGED_IN: Existing account. A number that account
+                        # never proved is taken over by this proof.
+                        user = existing_user
+                        claim_by_proof(user, "is_phone_verified")
+                        auth_status = AuthStatus.LOGGED_IN
+                    else:
+                        # REGISTERED: New account — the creation site, and
+                        # therefore where the registration gate lives (#86).
+                        if not registration_open("phone"):
+                            return _registration_closed_verify_response()
+                        release_contact("phone", phone)
+                        user = create_account(
+                            request=request,
+                            phone=phone, auth_type="phone", is_phone_verified=True,
+                        )
+                        notify_user_signed_up(
+                            user, request=request, was_guest=False,
+                            signup_context=signup_context,
+                        )
+                        auth_status = AuthStatus.REGISTERED
+                        record_signup_attribution(user, attribution)
 
             # An existing account's second factor is not waived because the
             # first one was a code instead of a password (OTP_LOGIN_STEP_UP).
@@ -1435,10 +1430,11 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
         request_user = request.user if request.user.is_authenticated else None
         try:
-            user, auth_status = self._resolve_oauth_user(
-                provider, user_data, request_user=request_user, request=request,
-                signup_context=signup_context,
-            )
+            with contact_transaction(("email", user_data.email)):
+                user, auth_status = self._resolve_oauth_user(
+                    provider, user_data, request_user=request_user, request=request,
+                    signup_context=signup_context,
+                )
         except OAuthEmailNotVerified:
             return StapelErrorResponse(400, ERR_400_OAUTH_FAILED)
         except RegistrationClosed:
@@ -1643,10 +1639,11 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             )
             request_user = None
         try:
-            user, auth_status = self._resolve_oauth_user(
-                provider, user_data, request_user=request_user, request=request,
-                signup_context=state_data.get("signup_context"),
-            )
+            with contact_transaction(("email", user_data.email)):
+                user, auth_status = self._resolve_oauth_user(
+                    provider, user_data, request_user=request_user, request=request,
+                    signup_context=state_data.get("signup_context"),
+                )
         except OAuthEmailNotVerified:
             return StapelErrorResponse(400, ERR_400_OAUTH_FAILED)
         except RegistrationClosed:
@@ -1814,7 +1811,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             # Addresses are compared case-insensitively: Victim@x and victim@x
             # are one mailbox, and an exact match would let the first one
             # through as a "new" identity beside the real account.
-            existing = User.objects.filter(email__iexact=email).first()
+            existing = account_for_proof("email", email) if email_verified else (
+                users_by_contact("email", email).first()
+            )
             if existing is not None:
                 if email_verified:
                     return claim(
@@ -1846,6 +1845,8 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             # Promoting the guest row creates a real account just as surely
             # as case 4 does — same gate (#86).
             require_registration_open("oauth")
+            if email:
+                release_contact("email", email, keep=guest)
             guest.email = email
             guest.oauth_provider = provider
             guest.oauth_id = oauth_id
@@ -1862,6 +1863,8 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         # protect here: the caller had to hold a valid provider token for
         # this identity to get this far, so the refusal is named.
         require_registration_open("oauth")
+        if email:
+            release_contact("email", email)
         user = create_account(
             announce=lambda created: self._publish_user_registered(created, request=request),
             email=email,
@@ -2142,6 +2145,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
     phone_instant_verify_old=extend_schema(tags=["Phone Change"]),
     phone_instant_request_new=extend_schema(tags=["Phone Change"]),
     phone_instant_verify_new=extend_schema(tags=["Phone Change"]),
+    phone_delayed_request_new=extend_schema(tags=["Phone Change"]),
     phone_delayed_initiate=extend_schema(tags=["Phone Change"]),
     phone_delayed_status=extend_schema(tags=["Phone Change"]),
     phone_delayed_cancel=extend_schema(tags=["Phone Change"]),
@@ -2149,6 +2153,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
     email_instant_verify_old=extend_schema(tags=["Email Change"]),
     email_instant_request_new=extend_schema(tags=["Email Change"]),
     email_instant_verify_new=extend_schema(tags=["Email Change"]),
+    email_delayed_request_new=extend_schema(tags=["Email Change"]),
     email_delayed_initiate=extend_schema(tags=["Email Change"]),
     email_delayed_status=extend_schema(tags=["Email Change"]),
     email_delayed_cancel=extend_schema(tags=["Email Change"]),
@@ -2171,18 +2176,21 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
     instant_verify_old_request_serializer_class = InstantChangeVerifyOldSerializer
     instant_request_new_request_serializer_class = InstantChangeRequestNewSerializer
     instant_verify_new_request_serializer_class = InstantChangeVerifyNewSerializer
+    delayed_request_new_request_serializer_class = DelayedChangeRequestNewSerializer
     delayed_initiate_request_serializer_class = DelayedChangeInitiateSerializer
     delayed_cancel_request_serializer_class = DelayedChangeCancelSerializer
     phone_instant_request_old_request_serializer_class = InstantChangeRequestOldSerializer
     phone_instant_verify_old_request_serializer_class = InstantChangeVerifyOldSerializer
     phone_instant_request_new_request_serializer_class = InstantChangeRequestNewSerializer
     phone_instant_verify_new_request_serializer_class = InstantChangeVerifyNewSerializer
+    phone_delayed_request_new_request_serializer_class = DelayedChangeRequestNewSerializer
     phone_delayed_initiate_request_serializer_class = DelayedChangeInitiateSerializer
     phone_delayed_cancel_request_serializer_class = DelayedChangeCancelSerializer
     email_instant_request_old_request_serializer_class = InstantChangeRequestOldSerializer
     email_instant_verify_old_request_serializer_class = InstantChangeVerifyOldSerializer
     email_instant_request_new_request_serializer_class = InstantChangeRequestNewSerializer
     email_instant_verify_new_request_serializer_class = InstantChangeVerifyNewSerializer
+    email_delayed_request_new_request_serializer_class = DelayedChangeRequestNewSerializer
     email_delayed_initiate_request_serializer_class = DelayedChangeInitiateSerializer
     email_delayed_cancel_request_serializer_class = DelayedChangeCancelSerializer
     instant_request_old_response_serializer_class = InstantRequestOldResponseSerializer
@@ -2209,6 +2217,8 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             return StapelErrorResponse(409, ERR_400_NOT_AVAILABLE)
         if error == "no_current_value":
             return StapelErrorResponse(400, ERR_400_NO_CURRENT_VALUE)
+        if error == "proof_required":
+            return StapelErrorResponse(400, ERR_400_NEW_VALUE_PROOF_REQUIRED)
         if error in ("invalid_change_token", "value_mismatch"):
             return StapelErrorResponse(400, ERR_400_INVALID_CHANGE_TOKEN)
         if error == "not_found":
@@ -2227,6 +2237,36 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             return StapelErrorResponse(500, ERR_500_SEND_FAILED)
 
         return StapelErrorResponse(400, ERR_400_BAD_REQUEST)
+
+    def _delayed_change_closed(self):
+        """The refusal to start a delayed change while its axis is off. The
+        URLconf does not mount those routes then; this covers a host that did."""
+        from stapel_auth.conf import auth_settings
+
+        if auth_settings.AUTH_DELAYED_CONTACT_CHANGE:
+            return None
+        return StapelErrorResponse(403, ERR_403_DELAYED_CHANGE_DISABLED)
+
+    def _delayed_request_new(self, request, kind, missing_key):
+        closed = self._delayed_change_closed()
+        if closed is not None:
+            return closed
+        serializer = self.get_delayed_request_new_request_serializer_class()(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        new_value = serializer.validated_data.get(kind)
+        if not new_value:
+            return StapelErrorResponse(400, missing_key)
+        from stapel_core.security import client_ip
+
+        result = AuthenticatorChangeService().request_new_delayed_otp(
+            request.user, kind, new_value,
+            device_id=serializer.validated_data.get("device_id"),
+            client_ip=client_ip(request) or None,
+        )
+        if result.get("success"):
+            dto = InstantRequestNewResponse(message=f"Verification code sent to new {kind}")
+            return StapelResponse(self.get_instant_request_new_response_serializer_class()(dto))
+        return self._service_error_to_response(result)
 
     # ── Phone Instant ────────────────────────────────────────
 
@@ -2481,11 +2521,51 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
     # ── Phone Delayed ────────────────────────────────────────
 
     @extend_schema(
+        description=(
+            "Send a code to the NEW phone. Pass it as `code` to "
+            "`change/delayed/initiate/`. Creates no change request."
+        ),
+        request=DelayedChangeRequestNewSerializer,
+        responses={
+            200: InstantRequestNewResponseSerializer,
+            400: StapelErrorSerializer,
+            403: StapelErrorSerializer,
+            409: StapelErrorSerializer,
+            422: StapelErrorSerializer,
+            429: StapelErrorSerializer,
+            500: StapelErrorSerializer,
+        },
+    )
+    @action(detail=False, methods=["post"], url_path="phone/change/delayed/request-new")
+    def phone_delayed_request_new(self, request):  # noqa: R007
+        return self._delayed_request_new(request, "phone", ERR_400_PHONE_REQUIRED)
+
+    @extend_schema(
+        description=(
+            "Schedule the change of the account's phone in 14 days. `code` is the "
+            "one `change/delayed/request-new/` sent to the new phone; without it "
+            "the answer is 400 `error.400.new_value_proof_required` and nothing "
+            "is created. The current phone is notified and the request can be "
+            "cancelled until it is applied. If the new phone belongs to another "
+            "account by then, the change is not applied."
+        ),
         request=DelayedChangeInitiateSerializer,
-        responses={201: DelayedInitiateResponseSerializer, 409: StapelErrorSerializer},
+        responses={
+            201: DelayedInitiateResponseSerializer,
+            400: StapelErrorSerializer,
+            403: StapelErrorSerializer,
+            409: StapelErrorSerializer,
+            422: StapelErrorSerializer,
+            503: StapelErrorSerializer,
+        },
     )
     @action(detail=False, methods=["post"], url_path="phone/change/delayed/initiate")
     def phone_delayed_initiate(self, request):  # noqa: R007
+        closed = self._delayed_change_closed()
+        if closed is not None:
+            return closed
+        if isinstance(request.data, dict) and not request.data.get("code"):
+            return StapelErrorResponse(400, ERR_400_NEW_VALUE_PROOF_REQUIRED)
         serializer = self.get_delayed_initiate_request_serializer_class()(
             data=request.data
         )
@@ -2503,6 +2583,7 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             request.user,
             "phone",
             new_value,
+            code=serializer.validated_data["code"],
             device_id=serializer.validated_data.get("device_id", ""),
             ip=ip or None,
             user_agent=request.headers.get("user-agent", ""),
@@ -2560,11 +2641,51 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
     # ── Email Delayed ────────────────────────────────────────
 
     @extend_schema(
+        description=(
+            "Send a code to the NEW email. Pass it as `code` to "
+            "`change/delayed/initiate/`. Creates no change request."
+        ),
+        request=DelayedChangeRequestNewSerializer,
+        responses={
+            200: InstantRequestNewResponseSerializer,
+            400: StapelErrorSerializer,
+            403: StapelErrorSerializer,
+            409: StapelErrorSerializer,
+            422: StapelErrorSerializer,
+            429: StapelErrorSerializer,
+            500: StapelErrorSerializer,
+        },
+    )
+    @action(detail=False, methods=["post"], url_path="email/change/delayed/request-new")
+    def email_delayed_request_new(self, request):  # noqa: R007
+        return self._delayed_request_new(request, "email", ERR_400_EMAIL_REQUIRED)
+
+    @extend_schema(
+        description=(
+            "Schedule the change of the account's email in 14 days. `code` is the "
+            "one `change/delayed/request-new/` sent to the new email; without it "
+            "the answer is 400 `error.400.new_value_proof_required` and nothing "
+            "is created. The current email is notified and the request can be "
+            "cancelled until it is applied. If the new email belongs to another "
+            "account by then, the change is not applied."
+        ),
         request=DelayedChangeInitiateSerializer,
-        responses={201: DelayedInitiateResponseSerializer, 409: StapelErrorSerializer},
+        responses={
+            201: DelayedInitiateResponseSerializer,
+            400: StapelErrorSerializer,
+            403: StapelErrorSerializer,
+            409: StapelErrorSerializer,
+            422: StapelErrorSerializer,
+            503: StapelErrorSerializer,
+        },
     )
     @action(detail=False, methods=["post"], url_path="email/change/delayed/initiate")
     def email_delayed_initiate(self, request):  # noqa: R007
+        closed = self._delayed_change_closed()
+        if closed is not None:
+            return closed
+        if isinstance(request.data, dict) and not request.data.get("code"):
+            return StapelErrorResponse(400, ERR_400_NEW_VALUE_PROOF_REQUIRED)
         serializer = self.get_delayed_initiate_request_serializer_class()(
             data=request.data
         )
@@ -2582,6 +2703,7 @@ class AuthenticatorChangeViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             request.user,
             "email",
             new_value,
+            code=serializer.validated_data["code"],
             device_id=serializer.validated_data.get("device_id", ""),
             ip=ip or None,
             user_agent=request.headers.get("user-agent", ""),

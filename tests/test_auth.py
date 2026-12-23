@@ -1591,6 +1591,7 @@ class EmailRequestEdgeCaseTests(APITestCase):
             email="taken@example.com",
             username="taken",
             password="testpass123",
+            is_email_verified=True,
         )
 
         # Create and authenticate different user
@@ -2643,6 +2644,7 @@ class AuthenticatorChangeServiceTests(TestCase):
             change_type="phone",
             old_value="+12025551000",
             new_value="+13125552222",
+            new_value_proved_at=timezone.now(),
             scheduled_at=timezone.now() + timedelta(days=14),
         )
         self.assertFalse(self.service.is_value_available("+13125552222", "phone"))
@@ -2750,11 +2752,13 @@ class AuthenticatorChangeServiceTests(TestCase):
         )
         self.assertEqual(result["error"], "value_mismatch")
 
+    def _initiate_delayed(self, value, **extra):
+        self.service.request_new_delayed_otp(self.user, "phone", value)
+        return self.service.initiate_delayed(self.user, "phone", value, code="0000", **extra)
+
     def test_initiate_delayed_success(self):
         """Delayed initiation should create pending request with scheduled_at"""
-        result = self.service.initiate_delayed(
-            self.user,
-            "phone",
+        result = self._initiate_delayed(
             "+13125557777",
             device_id="dev-1",
             ip="1.2.3.4",
@@ -2773,12 +2777,12 @@ class AuthenticatorChangeServiceTests(TestCase):
     def test_initiate_delayed_unavailable_value(self):
         """Delayed initiation with taken value should fail"""
         User.objects.create_user(username="taken2", phone="+13125558888")
-        result = self.service.initiate_delayed(self.user, "phone", "+13125558888")
+        result = self._initiate_delayed("+13125558888")
         self.assertEqual(result["error"], "not_available")
 
     def test_get_pending_status_exists(self):
         """get_pending_status should return info for pending request"""
-        self.service.initiate_delayed(self.user, "phone", "+13125559999")
+        self._initiate_delayed("+13125559999")
         info = self.service.get_pending_status(self.user, "phone")
         self.assertIsNotNone(info)
         self.assertIn("change_request_id", info)
@@ -2792,7 +2796,7 @@ class AuthenticatorChangeServiceTests(TestCase):
 
     def test_cancel_pending_success(self):
         """cancel_pending should mark request as cancelled"""
-        result = self.service.initiate_delayed(self.user, "phone", "+13125550001")
+        result = self._initiate_delayed("+13125550001")
         cancel_result = self.service.cancel_pending(
             self.user,
             "phone",
@@ -2811,8 +2815,8 @@ class AuthenticatorChangeServiceTests(TestCase):
 
     def test_initiate_delayed_cancels_previous(self):
         """New delayed request should cancel existing pending one"""
-        result1 = self.service.initiate_delayed(self.user, "phone", "+13125550002")
-        result2 = self.service.initiate_delayed(self.user, "phone", "+13125550003")
+        result1 = self._initiate_delayed("+13125550002")
+        result2 = self._initiate_delayed("+13125550003")
         self.assertTrue(result2.get("success"))
 
         req1 = AuthenticatorChangeRequest.objects.get(id=result1["change_request_id"])
@@ -3024,13 +3028,14 @@ class PhoneDelayedChangeViewTests(APITestCase):
         )
         self.client.force_authenticate(user=self.user)
 
-    def test_initiate_success(self):
-        response = self.client.post(
-            reverse("phone_delayed_initiate"),
-            {
-                "phone": "+13125550100",
-            },
+    def _initiate(self, value):
+        self.client.post(reverse("phone_delayed_request_new"), {"phone": value})
+        return self.client.post(
+            reverse("phone_delayed_initiate"), {"phone": value, "code": "0000"}
         )
+
+    def test_initiate_success(self):
+        response = self._initiate("+13125550100")
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data["status"], "PENDING")
         self.assertIn("change_request_id", response.data)
@@ -3039,16 +3044,11 @@ class PhoneDelayedChangeViewTests(APITestCase):
 
     def test_initiate_taken_phone(self):
         User.objects.create_user(username="taken3", phone="+13125550200")
-        response = self.client.post(
-            reverse("phone_delayed_initiate"),
-            {
-                "phone": "+13125550200",
-            },
-        )
+        response = self._initiate("+13125550200")
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
 
     def test_status_with_pending(self):
-        self.client.post(reverse("phone_delayed_initiate"), {"phone": "+13125550300"})
+        self._initiate("+13125550300")
         response = self.client.get(reverse("phone_delayed_status"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(response.data["has_pending_change"])
@@ -3060,9 +3060,7 @@ class PhoneDelayedChangeViewTests(APITestCase):
         self.assertFalse(response.data["has_pending_change"])
 
     def test_cancel_success(self):
-        resp = self.client.post(
-            reverse("phone_delayed_initiate"), {"phone": "+13125550400"}
-        )
+        resp = self._initiate("+13125550400")
         req_id = resp.data["change_request_id"]
 
         response = self.client.post(
@@ -3117,23 +3115,19 @@ class EmailDelayedChangeViewTests(APITestCase):
         )
         self.client.force_authenticate(user=self.user)
 
-    def test_initiate_success(self):
-        response = self.client.post(
-            reverse("email_delayed_initiate"),
-            {
-                "email": "newdelayed@example.com",
-            },
+    def _initiate(self, value):
+        self.client.post(reverse("email_delayed_request_new"), {"email": value})
+        return self.client.post(
+            reverse("email_delayed_initiate"), {"email": value, "code": "0000"}
         )
+
+    def test_initiate_success(self):
+        response = self._initiate("newdelayed@example.com")
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data["status"], "PENDING")
 
     def test_status_and_cancel(self):
-        resp = self.client.post(
-            reverse("email_delayed_initiate"),
-            {
-                "email": "cancelme@example.com",
-            },
-        )
+        resp = self._initiate("cancelme@example.com")
         req_id = resp.data["change_request_id"]
 
         # Status
@@ -3198,6 +3192,7 @@ class ReservationCheckTests(APITestCase):
             old_value="usera@example.com",
             new_value="reserved@example.com",
             scheduled_at=timezone.now() + timedelta(days=14),
+            new_value_proved_at=timezone.now(),
         )
 
         # an unauthenticated caller tries to register on the reserved email
@@ -3225,6 +3220,7 @@ class ReservationCheckTests(APITestCase):
             old_value="+12025551400",
             new_value="+13125550600",
             scheduled_at=timezone.now() + timedelta(days=14),
+            new_value_proved_at=timezone.now(),
         )
 
         response = self.client.post(
@@ -3248,6 +3244,7 @@ class ReservationCheckTests(APITestCase):
             old_value="usera@example.com",
             new_value="freed@example.com",
             scheduled_at=timezone.now() + timedelta(days=14),
+            new_value_proved_at=timezone.now(),
         )
         req.status = AuthenticatorChangeStatus.CANCELLED
         req.save()
@@ -3289,6 +3286,7 @@ class CeleryTaskTests(TestCase):
             old_value="+12025551500",
             new_value="+13125550700",
             scheduled_at=timezone.now() + timedelta(days=13),
+            new_value_proved_at=timezone.now(),
         )
         # Backdate created_at to 2 days ago
         AuthenticatorChangeRequest.objects.filter(id=req.id).update(
@@ -3312,6 +3310,7 @@ class CeleryTaskTests(TestCase):
             old_value="taskuser@example.com",
             new_value="newtask@example.com",
             scheduled_at=timezone.now() + timedelta(days=7),
+            new_value_proved_at=timezone.now(),
             notification_day_1_sent=True,
         )
         AuthenticatorChangeRequest.objects.filter(id=req.id).update(
@@ -3334,6 +3333,7 @@ class CeleryTaskTests(TestCase):
             old_value="+12025551500",
             new_value="+13125550800",
             scheduled_at=timezone.now() - timedelta(hours=1),
+            new_value_proved_at=timezone.now(),
         )
 
         count = execute_pending_changes()
@@ -3357,6 +3357,7 @@ class CeleryTaskTests(TestCase):
             old_value="+12025551500",
             new_value="+13125550900",
             scheduled_at=timezone.now() + timedelta(days=10),
+            new_value_proved_at=timezone.now(),
         )
 
         count = execute_pending_changes()
@@ -3375,6 +3376,7 @@ class CeleryTaskTests(TestCase):
             old_value="+12025551500",
             new_value="+13125551000",
             scheduled_at=timezone.now() - timedelta(days=20),
+            new_value_proved_at=timezone.now(),
         )
         AuthenticatorChangeRequest.objects.filter(id=req.id).update(
             created_at=timezone.now() - timedelta(days=35),
@@ -3396,6 +3398,7 @@ class CeleryTaskTests(TestCase):
             old_value="+12025551500",
             new_value="+13125551100",
             scheduled_at=timezone.now() + timedelta(days=10),
+            new_value_proved_at=timezone.now(),
         )
 
         count = cleanup_expired_requests()
@@ -3547,6 +3550,7 @@ class ChangeSerializerTests(TestCase):
         serializer = DelayedChangeInitiateSerializer(
             data={
                 "email": "test@example.com",
+                "code": "123456",
             }
         )
         self.assertTrue(serializer.is_valid())

@@ -1,6 +1,6 @@
 # Errors — English
 
-`148` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
+`150` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
 
 | Code | Status | Params | Remediation | Text |
 |---|---|---|---|---|
@@ -41,6 +41,7 @@
 | `error.400.invalid_redirect_url` | 400 | — | `fix_input` | redirect_url must be a relative path starting with /  — absolute URLs are not allowed. |
 | `error.400.last_auth_method` | 400 | — | `fix_input` | Cannot remove the last authentication method. |
 | `error.400.magic_link_invalid` | 400 | — | `retry` | Magic link is invalid or has expired. |
+| `error.400.new_value_proof_required` | 400 | — | `fix_input` | Confirm the new phone number or email with the code we sent to it. |
 | `error.400.no_current_value` | 400 | — | `fix_input` | No current value on this account. |
 | `error.400.no_password` | 400 | — | `fix_input` | No password is set. Use set password first. |
 | `error.400.no_verified_contact` | 400 | — | `verify` | No verified email or phone on this account. |
@@ -85,6 +86,7 @@
 | `error.401.user_not_found` | 401 | — | `reauthenticate` | User not found |
 | `error.402.payment_required` | 402 | — | `retry` | Payment required |
 | `error.403.change_requires_current` | 403 | — | `verify` | Changing a verified email or phone needs a code sent to the current one. Start the change flow instead. |
+| `error.403.delayed_change_disabled` | 403 | — | `retry` | Changing a phone number or email without access to the current one is not available here. |
 | `error.403.delegation_scope` | 403 | — | `bug` | This delegated access does not cover this request |
 | `error.403.first_party_session_required` | 403 | — | `reauthenticate` | Connected applications can be managed only from your own signed-in session, not by a connected application. |
 | `error.403.forbidden` | 403 | — | `retry` | You do not have permission to perform this action |

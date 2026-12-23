@@ -83,7 +83,7 @@ class FlatAdminRegistrationTests(TestCase):
 
 
 class AdminUserCreateSerializerTests(TestCase):
-    """admin/serializers.py: validate() + _normalize_phone branches."""
+    """admin/serializers.py: validate() + normalize_phone branches."""
 
     def _serializer(self, **data):
         from stapel_auth.admin.serializers import AdminUserCreateRequestSerializer
@@ -112,9 +112,9 @@ class AdminUserCreateSerializerTests(TestCase):
         self.assertIn("invalid_phone", str(ser.errors))
 
     def test_normalize_phone_helper_direct(self):
-        from stapel_auth.admin.serializers import _normalize_phone
+        from stapel_auth.admin.serializers import normalize_phone
 
-        self.assertEqual(_normalize_phone("+14155552671"), "+14155552671")
+        self.assertEqual(normalize_phone("+14155552671"), "+14155552671")
 
 
 class ServiceAPIKeyViewSetTests(APITestCase):

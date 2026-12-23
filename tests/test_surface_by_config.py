@@ -40,6 +40,8 @@ CLOSED_BY_DEFAULT = [
     "service-keys", "admin-users/", "admin/audit/", "staff-roles/",
     "oauth2/introspect/", ".well-known/jwks.json", ".well-known/openid-configuration",
     "connections/", "connections/00000000-0000-4000-8000-000000000000/",
+    "email/change/delayed/request-new/", "email/change/delayed/initiate/",
+    "phone/change/delayed/request-new/", "phone/change/delayed/initiate/",
 ]
 
 
@@ -121,6 +123,22 @@ def test_one_flag_opens_exactly_its_own_door(flag, route):
     # admin broker's three routes) — never an unrelated door.
     unrelated = [r for r in others if _group(r) != _group(route)]
     assert unrelated == []
+
+
+def test_the_delayed_contact_change_needs_its_axis_and_the_channels_door():
+    phone, email, totp = (f"{k}/change/delayed/initiate/" for k in ("phone", "email", "totp"))
+    urlconf = _urlconf_under({"AUTH_DELAYED_CONTACT_CHANGE": True})
+    assert _resolves(urlconf, email) and not _resolves(urlconf, phone)
+    urlconf = _urlconf_under({"AUTH_DELAYED_CONTACT_CHANGE": True, "AUTH_PHONE_LOGIN": True})
+    assert _resolves(urlconf, email) and _resolves(urlconf, phone)
+    # The instant change and the TOTP recovery do not ride this axis.
+    urlconf = _urlconf_under({"AUTH_PHONE_LOGIN": True})
+    assert not _resolves(urlconf, email) and not _resolves(urlconf, phone)
+    assert _resolves(urlconf, "phone/change/instant/request-old/") and _resolves(urlconf, totp)
+    # A request made while the axis was on stays visible and can be cancelled.
+    for kind in ("phone", "email"):
+        assert _resolves(urlconf, f"{kind}/change/delayed/status/")
+        assert _resolves(urlconf, f"{kind}/change/delayed/cancel/")
 
 
 def test_email_off_unmounts_the_email_block():

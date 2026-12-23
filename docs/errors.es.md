@@ -1,6 +1,6 @@
 # Errors — Español
 
-`148` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
+`150` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
 
 | Código | Estado | Parámetros | Acción | Texto |
 |---|---|---|---|---|
@@ -41,6 +41,7 @@
 | `error.400.invalid_redirect_url` | 400 | — | `fix_input` | redirect_url debe ser una ruta relativa que empiece por / — no se permiten URL absolutas. |
 | `error.400.last_auth_method` | 400 | — | `fix_input` | No se puede eliminar el último método de autenticación. |
 | `error.400.magic_link_invalid` | 400 | — | `retry` | El enlace mágico no es válido o ha caducado. |
+| `error.400.new_value_proof_required` | 400 | — | `fix_input` | Confirma el nuevo número de teléfono o correo electrónico con el código que te enviamos. |
 | `error.400.no_current_value` | 400 | — | `fix_input` | No hay ningún valor actual en esta cuenta. |
 | `error.400.no_password` | 400 | — | `fix_input` | No hay ninguna contraseña establecida. Primero establece una contraseña. |
 | `error.400.no_verified_contact` | 400 | — | `verify` | No hay ningún correo electrónico ni teléfono verificado en esta cuenta. |
@@ -85,6 +86,7 @@
 | `error.401.user_not_found` | 401 | — | `reauthenticate` | Usuario no encontrado |
 | `error.402.payment_required` | 402 | — | `retry` | Se requiere pago |
 | `error.403.change_requires_current` | 403 | — | `verify` | Para cambiar un correo o un teléfono verificados hace falta un código enviado al actual. Usa el flujo de cambio. |
+| `error.403.delayed_change_disabled` | 403 | — | `retry` | Aquí no se puede cambiar el número de teléfono o el correo electrónico sin acceso a los actuales. |
 | `error.403.delegation_scope` | 403 | — | `bug` | El acceso delegado no cubre esta solicitud |
 | `error.403.first_party_session_required` | 403 | — | `reauthenticate` | Las aplicaciones conectadas solo se pueden gestionar desde tu propia sesión iniciada, no desde una aplicación conectada. |
 | `error.403.forbidden` | 403 | — | `retry` | No tienes permiso para realizar esta acción |

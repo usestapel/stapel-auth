@@ -9,7 +9,7 @@
     "/auth/api/v1/admin-users/": {
       "post": {
         "operationId": "auth_api_v1_admin_users_create",
-        "description": "Create a user account without OTP, bypassing normal registration flow. Requires service API key or admin (staff) credentials.\n\n**Permissions:** `IsStaffOrServiceAPIKey, DenyEnrollOnly`",
+        "description": "Create a user account without OTP, bypassing normal registration flow. Requires service API key or admin (staff) credentials. `mark_verified` (default true) is the operator's assertion that the person holds the given email and phone; nothing checks it. An email or phone another account holds answers 409.\n\n**Permissions:** `IsStaffOrServiceAPIKey, DenyEnrollOnly`",
         "tags": [
           "Admin"
         ],
@@ -75,6 +75,20 @@
             "x-stapel-errors": [
               "error.403.forbidden",
               "error.403.mfa_enrollment_required"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.409.email_taken",
+              "error.409.phone_taken"
             ]
           }
         }
@@ -1028,6 +1042,7 @@
               "error.400.code_expired",
               "error.400.invalid_change_token",
               "error.400.invalid_code",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available"
             ]
@@ -1103,7 +1118,7 @@
     "/auth/api/v1/email/change/delayed/initiate/": {
       "post": {
         "operationId": "auth_api_v1_email_change_delayed_initiate_create",
-        "description": "ViewSet for authenticator (phone/email) change flows.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser`",
+        "description": "Schedule the change of the account's email in 14 days. `code` is the one `change/delayed/request-new/` sent to the new email; without it the answer is 400 `error.400.new_value_proof_required` and nothing is created. The current email is notified and the request can be cancelled until it is applied. If the new email belongs to another account by then, the change is not applied.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser`",
         "tags": [
           "Email Change"
         ],
@@ -1124,7 +1139,8 @@
                 "$ref": "#/components/schemas/DelayedChangeInitiate"
               }
             }
-          }
+          },
+          "required": true
         },
         "security": [
           {
@@ -1156,16 +1172,6 @@
             },
             "description": ""
           },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StapelError"
-                }
-              }
-            },
-            "description": ""
-          },
           "400": {
             "content": {
               "application/json": {
@@ -1174,7 +1180,7 @@
                 }
               }
             },
-            "description": "Bad Request",
+            "description": "",
             "x-stapel-errors": [
               "error.400.bad_request",
               "error.400.code_expired",
@@ -1184,6 +1190,7 @@
               "error.400.invalid_code",
               "error.400.invalid_phone",
               "error.400.invalid_phone_format",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available",
               "error.400.phone_too_long"
@@ -1197,9 +1204,46 @@
                 }
               }
             },
-            "description": "Forbidden",
+            "description": "",
             "x-stapel-errors": [
+              "error.403.delayed_change_disabled",
               "error.403.mfa_enrollment_required"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": ""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.422.blocked"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.503.verification_unavailable"
             ]
           },
           "404": {
@@ -1213,19 +1257,6 @@
             "description": "Not Found",
             "x-stapel-errors": [
               "error.404.change_not_found"
-            ]
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StapelError"
-                }
-              }
-            },
-            "description": "Unprocessable Entity",
-            "x-stapel-errors": [
-              "error.422.blocked"
             ]
           },
           "429": {
@@ -1252,6 +1283,161 @@
             "description": "Internal Server Error",
             "x-stapel-errors": [
               "error.500.send_failed"
+            ]
+          }
+        }
+      }
+    },
+    "/auth/api/v1/email/change/delayed/request-new/": {
+      "post": {
+        "operationId": "auth_api_v1_email_change_delayed_request_new_create",
+        "description": "Send a code to the NEW email. Pass it as `code` to `change/delayed/initiate/`. Creates no change request.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser`",
+        "tags": [
+          "Email Change"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelayedChangeRequestNew"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/DelayedChangeRequestNew"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/DelayedChangeRequestNew"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "JWTCookieAuth": []
+          },
+          {
+            "JWTBearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstantRequestNewResponse"
+                },
+                "examples": {
+                  "InstantRequestNewResponse": {
+                    "value": {
+                      "message": "Verification code sent to new address"
+                    }
+                  }
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.400.bad_request",
+              "error.400.code_expired",
+              "error.400.email_or_phone_required",
+              "error.400.email_required",
+              "error.400.invalid_change_token",
+              "error.400.invalid_code",
+              "error.400.invalid_phone",
+              "error.400.invalid_phone_format",
+              "error.400.new_value_proof_required",
+              "error.400.no_current_value",
+              "error.400.not_available",
+              "error.400.phone_too_long"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.403.delayed_change_disabled",
+              "error.403.mfa_enrollment_required"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": ""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.422.blocked"
+            ]
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.429.rate_limit"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.500.send_failed"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-stapel-errors": [
+              "error.404.change_not_found"
             ]
           },
           "503": {
@@ -1406,6 +1592,7 @@
               "error.400.invalid_code",
               "error.400.invalid_phone",
               "error.400.invalid_phone_format",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available",
               "error.400.phone_too_long"
@@ -1559,6 +1746,7 @@
               "error.400.code_expired",
               "error.400.invalid_change_token",
               "error.400.invalid_code",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available"
             ]
@@ -1741,6 +1929,7 @@
               "error.400.invalid_code",
               "error.400.invalid_phone",
               "error.400.invalid_phone_format",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available",
               "error.400.phone_too_long"
@@ -1910,6 +2099,7 @@
               "error.400.code_expired",
               "error.400.invalid_change_token",
               "error.400.invalid_code",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available"
             ]
@@ -5267,6 +5457,21 @@
               "error.403.password_change_required"
             ]
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.409.email_taken",
+              "error.409.phone_taken",
+              "error.409.username_taken"
+            ]
+          },
           "401": {
             "content": {
               "application/json": {
@@ -5278,21 +5483,6 @@
             "description": "Unauthorized",
             "x-stapel-errors": [
               "error.401.account_disabled"
-            ]
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StapelError"
-                }
-              }
-            },
-            "description": "Conflict",
-            "x-stapel-errors": [
-              "error.409.email_taken",
-              "error.409.phone_taken",
-              "error.409.username_taken"
             ]
           }
         },
@@ -6091,6 +6281,7 @@
               "error.400.code_expired",
               "error.400.invalid_change_token",
               "error.400.invalid_code",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available"
             ]
@@ -6166,7 +6357,7 @@
     "/auth/api/v1/phone/change/delayed/initiate/": {
       "post": {
         "operationId": "auth_api_v1_phone_change_delayed_initiate_create",
-        "description": "ViewSet for authenticator (phone/email) change flows.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser`",
+        "description": "Schedule the change of the account's phone in 14 days. `code` is the one `change/delayed/request-new/` sent to the new phone; without it the answer is 400 `error.400.new_value_proof_required` and nothing is created. The current phone is notified and the request can be cancelled until it is applied. If the new phone belongs to another account by then, the change is not applied.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser`",
         "tags": [
           "Phone Change"
         ],
@@ -6187,7 +6378,8 @@
                 "$ref": "#/components/schemas/DelayedChangeInitiate"
               }
             }
-          }
+          },
+          "required": true
         },
         "security": [
           {
@@ -6219,16 +6411,6 @@
             },
             "description": ""
           },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StapelError"
-                }
-              }
-            },
-            "description": ""
-          },
           "400": {
             "content": {
               "application/json": {
@@ -6237,7 +6419,7 @@
                 }
               }
             },
-            "description": "Bad Request",
+            "description": "",
             "x-stapel-errors": [
               "error.400.bad_request",
               "error.400.code_expired",
@@ -6246,6 +6428,7 @@
               "error.400.invalid_code",
               "error.400.invalid_phone",
               "error.400.invalid_phone_format",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available",
               "error.400.phone_required",
@@ -6260,9 +6443,46 @@
                 }
               }
             },
-            "description": "Forbidden",
+            "description": "",
             "x-stapel-errors": [
+              "error.403.delayed_change_disabled",
               "error.403.mfa_enrollment_required"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": ""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.422.blocked"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.503.verification_unavailable"
             ]
           },
           "404": {
@@ -6276,19 +6496,6 @@
             "description": "Not Found",
             "x-stapel-errors": [
               "error.404.change_not_found"
-            ]
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StapelError"
-                }
-              }
-            },
-            "description": "Unprocessable Entity",
-            "x-stapel-errors": [
-              "error.422.blocked"
             ]
           },
           "429": {
@@ -6315,6 +6522,161 @@
             "description": "Internal Server Error",
             "x-stapel-errors": [
               "error.500.send_failed"
+            ]
+          }
+        }
+      }
+    },
+    "/auth/api/v1/phone/change/delayed/request-new/": {
+      "post": {
+        "operationId": "auth_api_v1_phone_change_delayed_request_new_create",
+        "description": "Send a code to the NEW phone. Pass it as `code` to `change/delayed/initiate/`. Creates no change request.\n\n**Permissions:** `IsAuthenticated, DenyEnrollOnly, IsNotAnonymousUser`",
+        "tags": [
+          "Phone Change"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelayedChangeRequestNew"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/DelayedChangeRequestNew"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/DelayedChangeRequestNew"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "JWTCookieAuth": []
+          },
+          {
+            "JWTBearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstantRequestNewResponse"
+                },
+                "examples": {
+                  "InstantRequestNewResponse": {
+                    "value": {
+                      "message": "Verification code sent to new address"
+                    }
+                  }
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.400.bad_request",
+              "error.400.code_expired",
+              "error.400.email_or_phone_required",
+              "error.400.invalid_change_token",
+              "error.400.invalid_code",
+              "error.400.invalid_phone",
+              "error.400.invalid_phone_format",
+              "error.400.new_value_proof_required",
+              "error.400.no_current_value",
+              "error.400.not_available",
+              "error.400.phone_required",
+              "error.400.phone_too_long"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.403.delayed_change_disabled",
+              "error.403.mfa_enrollment_required"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": ""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.422.blocked"
+            ]
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.429.rate_limit"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.500.send_failed"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-stapel-errors": [
+              "error.404.change_not_found"
             ]
           },
           "503": {
@@ -6468,6 +6830,7 @@
               "error.400.invalid_code",
               "error.400.invalid_phone",
               "error.400.invalid_phone_format",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available",
               "error.400.phone_required",
@@ -6622,6 +6985,7 @@
               "error.400.code_expired",
               "error.400.invalid_change_token",
               "error.400.invalid_code",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available"
             ]
@@ -6803,6 +7167,7 @@
               "error.400.invalid_code",
               "error.400.invalid_phone",
               "error.400.invalid_phone_format",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available",
               "error.400.phone_required",
@@ -6973,6 +7338,7 @@
               "error.400.code_expired",
               "error.400.invalid_change_token",
               "error.400.invalid_code",
+              "error.400.new_value_proof_required",
               "error.400.no_current_value",
               "error.400.not_available"
             ]
@@ -11882,10 +12248,19 @@
               }
             ],
             "description": "Whether this deployment serves third-party applications as an OAuth authorization server (OAuthServerCapabilities)"
+          },
+          "contact_change": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContactChangeCapabilities"
+              }
+            ],
+            "description": "Which ways of replacing a phone or e-mail are offered (ContactChangeCapabilities)"
           }
         },
         "required": [
           "admin",
+          "contact_change",
           "login",
           "methods",
           "mfa",
@@ -12379,6 +12754,20 @@
           "name"
         ]
       },
+      "ContactChangeCapabilities": {
+        "type": "object",
+        "description": "How a signed-in account may replace its phone or e-mail here.",
+        "properties": {
+          "delayed": {
+            "type": "boolean",
+            "description": "True when the delayed (14-day) change is offered, for an account that cannot receive a code at its current contact (AUTH_DELAYED_CONTACT_CHANGE); starting it needs the code sent to the new value. A client that finds no such key treats it as false",
+            "example": false
+          }
+        },
+        "required": [
+          "delayed"
+        ]
+      },
       "DataOwnerHealthDTO": {
         "type": "object",
         "description": "Whether a declared data owner is answering probes.",
@@ -12468,6 +12857,31 @@
       "DelayedChangeInitiate": {
         "type": "object",
         "description": "Initiate a delayed (14-day) authenticator change.",
+        "properties": {
+          "phone": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "code": {
+            "type": "string",
+            "description": "The code sent to the new value by change/delayed/request-new/. Without it: 400 error.400.new_value_proof_required, nothing is created.",
+            "maxLength": 8
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 255
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "DelayedChangeRequestNew": {
+        "type": "object",
+        "description": "Request the code that proves the new value of a delayed change.",
         "properties": {
           "phone": {
             "type": "string"

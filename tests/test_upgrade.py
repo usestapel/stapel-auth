@@ -460,6 +460,8 @@ _EXPECTED_URLS = {
     'email_instant_verify_old': 'email/change/instant/verify-old/',
     'email_instant_request_new': 'email/change/instant/request-new/',
     'email_instant_verify_new': 'email/change/instant/verify-new/',
+    'phone_delayed_request_new': 'phone/change/delayed/request-new/',
+    'email_delayed_request_new': 'email/change/delayed/request-new/',
     'phone_delayed_initiate': 'phone/change/delayed/initiate/',
     'phone_delayed_status': 'phone/change/delayed/status/',
     'phone_delayed_cancel': 'phone/change/delayed/cancel/',

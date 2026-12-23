@@ -434,7 +434,7 @@ EMITTED_BY_CALLER = {
 NOT_SELF_SERVE = {
     "otp/views.py::AuthViewSet.anonymous": "guest enrolment",
     "functions.py::provision_user": "org provisioning",
-    "login_grant/services.py::LoginGrantService.exchange": "invitation grant",
+    "login_grant/services.py::LoginGrantService._resolve": "invitation grant",
     "sso_service.py::SSOUserService._provision": "enterprise SSO",
     "admin/views.py::AdminUserViewSet.create_user": "staff-created",
 }

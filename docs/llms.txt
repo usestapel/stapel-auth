@@ -2,7 +2,7 @@
 
 User authentication and account access: sign-up and sign-in with email or phone one-time codes, passwords, social (OAuth) accounts, corporate SSO (SAML/OIDC), magic links, QR hand-off and passkeys; guest (anonymous) access; two-factor authentication and step-up verification; session and device management with a security audit trail.
 
-Contract: axes 38 · surface 24 · extension points 8 · operations 125 · error codes 148 · flows 4.
+Contract: axes 39 · surface 24 · extension points 8 · operations 127 · error codes 150 · flows 4.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -13,14 +13,17 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
 - AUTH_ANONYMOUS [bool, default false] — Guest access without an account
   Visitors get a temporary anonymous account (e.g. to browse or fill a cart) that can later be upgraded to a full account; guest data merges on upgrade.
   gates 4 operation(s); kept mounted by AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
+- AUTH_DELAYED_CONTACT_CHANGE [bool, default false] — Replacing a lost phone or email after 14 days
+  A signed-in user who can no longer receive codes at the current phone or email can schedule a change. They confirm the new one with a code; it applies in 14 days, the current contact is told and the change can be cancelled until then. Off by default. Needs the periodic tasks.
+  gates 4 operation(s)
 - AUTH_EMAIL_LOGIN [bool, default true] — Sign-in with an email code
   Existing users sign in by receiving a one-time code by email.
-  gates 12 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_REGISTRATION, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
+  gates 11 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_REGISTRATION, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
 - AUTH_EMAIL_PLACEMENT [enum, default "main"] — Where the email sign-in method appears
   Controls whether the email one-time-code method renders inline in the primary sign-in tabs, behind the "more" menu, or in the bottom button row. Purely presentational.
 - AUTH_EMAIL_REGISTRATION [bool, default true] — Sign-up with an email address
   New users can create an account by confirming their email with a one-time code.
-  gates 12 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_LOGIN, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
+  gates 11 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_LOGIN, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
 - AUTH_LEGACY_TOKEN_LOGIN [bool, default false] — Sign-in through the legacy token endpoint
   Deprecated alias of password sign-in for clients pinned to the old token-pair response. Off by default; needs password sign-in on as well.
   gates 4 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
@@ -67,12 +70,12 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   gates 9 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
 - AUTH_PHONE_LOGIN [bool, default false] — Sign-in with a phone number
   Existing users sign in by receiving a one-time SMS code.
-  gates 12 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_REGISTRATION, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
+  gates 11 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_REGISTRATION, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
 - AUTH_PHONE_PLACEMENT [enum, default "main"] — Where the phone sign-in method appears
   Controls whether the phone one-time-code method renders inline in the primary sign-in tabs, behind the "more" menu, or in the bottom button row. Purely presentational.
 - AUTH_PHONE_REGISTRATION [bool, default false] — Sign-up with a phone number
   New users can create an account by confirming their phone number with a one-time SMS code.
-  gates 12 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
+  gates 11 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_QR_LOGIN, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
 - AUTH_QR_LOGIN [bool, default false] — Sign-in by QR code from another device
   A signed-in device shows a QR code; scanning it signs the user in on the new device.
   gates 8 operation(s); kept mounted by AUTH_ANONYMOUS, AUTH_EMAIL_LOGIN, AUTH_EMAIL_REGISTRATION, AUTH_LEGACY_TOKEN_LOGIN, AUTH_LOGIN_GRANT, AUTH_MAGIC_LINK_LOGIN, AUTH_OAUTH_LOGIN, AUTH_OAUTH_REGISTRATION, AUTH_PASSKEY_LOGIN, AUTH_PASSWORD_LOGIN, AUTH_PASSWORD_REGISTRATION, AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION, AUTH_SSO_LOGIN, AUTH_SSO_REGISTRATION
@@ -205,7 +208,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - stapel-gdpr (optional) — default REREGISTRATION_MODEL target (lazy dotted path); co-mounted under /auth/api/ in the contract harness
 - stapel-notifications (optional) — delivers the OTP / magic-link / security emails and SMS this module requests via notification.requested
 
-## HTTP operations (125) — call by operationId, never by a typed path
+## HTTP operations (127) — call by operationId, never by a typed path
 Paths are relative to `/auth/api/v1/`.
 ### API Keys
 - POST /service-keys — auth_api_v1_service_keys_create
@@ -234,6 +237,7 @@ Paths are relative to `/auth/api/v1/`.
 ### Email Change
 - POST /email/change/delayed/cancel/ — auth_api_v1_email_change_delayed_cancel_create
 - POST /email/change/delayed/initiate/ — auth_api_v1_email_change_delayed_initiate_create
+- POST /email/change/delayed/request-new/ — auth_api_v1_email_change_delayed_request_new_create
 - GET /email/change/delayed/status/ — auth_api_v1_email_change_delayed_status_retrieve
 - POST /email/change/instant/request-new/ — auth_api_v1_email_change_instant_request_new_create
 - POST /email/change/instant/request-old/ — auth_api_v1_email_change_instant_request_old_create
@@ -292,6 +296,7 @@ Paths are relative to `/auth/api/v1/`.
 ### Phone Change
 - POST /phone/change/delayed/cancel/ — auth_api_v1_phone_change_delayed_cancel_create
 - POST /phone/change/delayed/initiate/ — auth_api_v1_phone_change_delayed_initiate_create
+- POST /phone/change/delayed/request-new/ — auth_api_v1_phone_change_delayed_request_new_create
 - GET /phone/change/delayed/status/ — auth_api_v1_phone_change_delayed_status_retrieve
 - POST /phone/change/instant/request-new/ — auth_api_v1_phone_change_instant_request_new_create
 - POST /phone/change/instant/request-old/ — auth_api_v1_phone_change_instant_request_old_create
@@ -357,7 +362,7 @@ Paths are relative to `/auth/api/v1/`.
 - GET /verification/{challenge_id}/ — auth_api_v1_verification_retrieve
 - GET /jwt/status/ — jwt_status
 
-## Error codes (148) — the StapelError envelope
+## Error codes (150) — the StapelError envelope
 Render `t(code, params)`; branch UX on the remediation. Localized text lives in docs/errors.<lang>.md, not here.
 - error.400.attribution_invalid [400] fix_input {captured_at}
 - error.400.bad_request [400] fix_input
@@ -396,6 +401,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.400.invalid_redirect_url [400] fix_input
 - error.400.last_auth_method [400] fix_input
 - error.400.magic_link_invalid [400] retry
+- error.400.new_value_proof_required [400] fix_input
 - error.400.no_current_value [400] fix_input
 - error.400.no_password [400] fix_input
 - error.400.no_verified_contact [400] verify
@@ -440,6 +446,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.401.user_not_found [401] reauthenticate
 - error.402.payment_required [402] retry
 - error.403.change_requires_current [403] verify
+- error.403.delayed_change_disabled [403] retry
 - error.403.delegation_scope [403] bug
 - error.403.first_party_session_required [403] reauthenticate
 - error.403.forbidden [403] retry
