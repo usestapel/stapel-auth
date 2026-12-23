@@ -278,11 +278,11 @@ Upgrading from 0.37.0. No setting was renamed or removed. In order, then the
    `sweep_expired_sessions` is new ([0.54.0]).
 9. Re-registration hashes written by an earlier release no longer match
    ([0.41.0]). Releases before 0.41.0 wrote them without a scheme when an account
-   was erased, up to two per person. stapel-gdpr's database check `gdpr.E004`
-   fails on such rows and `migrate` runs it, so a service can fail to start after
-   a completed account closure. Run stapel-gdpr's command
-   `manage.py gdpr_purge_unverified_hashes` before the upgrade, and once more
-   after it, when no process of the earlier release is left.
+   was erased, up to two per person. Run `manage.py gdpr_purge_unverified_hashes`
+   (stapel-gdpr) with the new release before `migrate` (step 2), otherwise
+   `migrate` fails with `gdpr.E004`. If old instances are still serving at that
+   moment (rolling deploy), run it again after the last one has stopped. A purge
+   run earlier on the old release does not replace this.
 
 Upgrading from 0.55.x. The entries below have the detail; in order:
 
