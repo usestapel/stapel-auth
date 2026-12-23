@@ -42,6 +42,17 @@ Added for clients
   and do not read it. `GET capabilities/` has `contact_proof.current_account:
   true`; an older server has no such key and ignores the field (what a client
   does then: MODULE.md, "Anchors and proof").
+- `AuthResponse.credentials_removed` (optional array out of `"password"`,
+  `"passkeys"`, `"totp"`, `"oauth"`): present only when this sign-in proved a
+  contact that the account had never confirmed and removed the credentials set
+  on it before. By the rule in (6) that is `["password"]`. The earlier sessions
+  ended too. Say so and offer to set a new password. The redirects at the end of
+  an OAuth or SSO sign-in and of a sign-in link carry
+  `credentials_removed=password`. Status codes are unchanged.
+- **Client version.** The typed client for this contract is the next
+  `@stapel/auth-react` release, generated for 0.58. An older one keeps working
+  and does not show the new fields. `TOTP_REQUIRED` on a sign-in by code (since
+  0.48.0) needs `@stapel/auth-react` 0.26.0 or later.
 
 Changed
 1. **Delayed change, off by default.** `GET capabilities/` has
@@ -133,6 +144,21 @@ Changed
     use no code. A sign-in screen shown over a live session has to send
     `for_current_account: false`, or sign out first, to open another account by
     code.
+18. **A sign-in link reads the refresh cookie too.** Followed in a browser whose
+    access has expired and whose session is live, the account's own link goes
+    to its target and changes nothing on the account; another account's link
+    redirects with `error=account_conflict` and stays usable. Before, a browser
+    in that state could be taken for signed out.
+19. **Of two identical password changes sent at once one succeeds**: 200, and 401
+    `error.401.invalid_credentials` for the second, whose old password is no
+    longer the account's. Both used to answer 200.
+20. **`merge_anonymous_into` raises `SessionIssuanceDenied`** when the guest is
+    gone, was registered or was deactivated meanwhile, and writes only the
+    verified flag of the surviving account (and what a handover changes): host
+    code that set other attributes on that instance before the call saves them
+    itself.
+21. **`login_denied` is also audited** when the registration of a guest or a forced
+    password change is refused because the account changed or is inactive.
 
 A login grant with `verified_email` counts as proof of the e-mail. A magic link
 proves the address it was sent to and is refused if the account's address has
@@ -155,6 +181,27 @@ Known limits
   row included, stays taken for them.
 
 Fixed
+- Whether a proof may take an account over is asked again once its row is locked.
+  An account that confirmed a phone, enrolled TOTP or became staff while the
+  proof waited keeps its credentials; the proof answers 401
+  `error.401.invalid_credentials` (a redirect with `error=invalid_link` from a
+  sign-in link and an OAuth callback) and works when it is repeated.
+- An upgrade of a stored password hash, which a sign-in does when the hasher's
+  parameters changed, is written only over the hash that was checked. It could
+  overwrite a password changed, or an erasure done, in the same moment. This
+  covers this package's password doors; the check inside Django's own
+  `authenticate()` (the legacy token route, the admin sign-in) is the user
+  model's, in stapel-core.
+- Two staff roles assigned or revoked at the same moment are both on
+  `staff_roles`, and a role is not assigned to an account that stopped being
+  staff meanwhile.
+- An account stored with an empty password (some imports) could not confirm a
+  contact or sign in by proof: the answer was 401. The empty value is now stored
+  as an unusable password.
+- Two requests of one guest, one that merges it into an account and one that takes
+  a contact off that account, no longer deadlock.
+- `reactivate_user` returns `False` for an erased account and leaves it erased.
+  `deactivate_user` and `reactivate_user` decide on the stored row.
 - A token issued before a change of the account no longer writes its older
   `email` or `phone` over the stored one, which kept its verified flag. On the
   service that owns the accounts a save whose `update_fields` names a contact
@@ -226,6 +273,7 @@ Added
   `self_merged_ledger_rows` the merge records whose account is its own
   survivor. No phone or e-mail in its output; `--json` adds account ids, whether
   each contact was proved, and for a self-merge its time and door.
+  `would_lose_credentials_at_first_proof` is the number to look at first.
 - `RELEASED_LOGIN_RETENTION_DAYS` (180), purged by `cleanup_expired_requests`.
 - Events `user.account_claimed` `{user_id, kind, claimed_at}` (an account passed
   to the person who proved its contact) and `user.contact_released`
@@ -375,6 +423,29 @@ release.
    task nothing is ever applied.
 5. Remove the edge block.
 
+**Upgrading from below 0.49: count the unconfirmed e-mails first.** Until 0.49 a
+password registration and other doors left accounts whose e-mail nobody
+confirmed. An account whose e-mail is not marked verified and whose only way in
+is a password loses that password and its sessions the first time the e-mail is
+proved while signed out (by a code, a sign-in link, a provider or SSO); the
+answer says `credentials_removed`. An unverified phone removes no credentials:
+the account loses the phone. An account that also has a passkey, TOTP, a linked
+provider or a verified phone keeps all of them and loses the e-mail. Before the
+upgrade is announced:
+
+1. Count them: `manage.py auth_contact_change_audit`,
+   `would_lose_credentials_at_first_proof` (`--json` for ids).
+2. Mark verified only the contacts you have evidence for, one account at a time
+   and through the model (MODULE.md, "Marking contacts you know to be genuine").
+   Never with a blanket `update()`.
+3. The others verify while signed in, which keeps everything, or set a new
+   password by reset after their first sign-in by code.
+
+Nothing is removed from an account with TOTP, and none of its sessions ends,
+before its second factor is confirmed: such an account is never taken over. If
+its contact was never proved, the prover gets an account of their own and this
+one loses the contact.
+
 Upgrading from 0.37.0. No setting was renamed or removed. In order, then the
 0.55.x list below (its steps 3 to 7 apply as well):
 
@@ -442,7 +513,7 @@ What an existing deployment will see. "Audit" is the count of
 | 3 | Applied only after its last warning | A change may be applied a day or more later than announced; never, without `send_change_notifications` | none |
 | 4 | Only a proved request reserves its value | A registration that answered "taken" because of an unproved request succeeds | none |
 | 5 | Proving a phone another account typed in | The person gets an account of their own; the other account is told at its verified e-mail, if it has one, loses the phone and still opens as before. An account nobody can sign in to passes to the person instead | `would_lose_phone`, `would_be_handed_over_phone`, `refused_phone_inactive`; shared now: `unverified_phone_held_by_verified`, `unverified_phone_held_by_unverified` |
-| 6 | Proving an e-mail another account typed in | An account with no way in but that password, or with none at all, passes to the person: its password and sessions end, and a guest row becomes a registered account. Any other account loses the e-mail | `would_be_handed_over_email` (`..._no_other_way_in`, `..._password_only`), `would_lose_email`, `guests_holding_contact`, `refused_email_inactive`; shared now: `unverified_email_held_by_verified`, `unverified_email_held_by_unverified` |
+| 6 | Proving an e-mail another account typed in | An account with no way in but that password, or with none at all, passes to the person: its password and sessions end, and a guest row becomes a registered account. Any other account loses the e-mail | `would_be_handed_over_email` (`..._no_other_way_in`, `..._password_only`), `would_lose_credentials_at_first_proof`, `would_lose_email`, `guests_holding_contact`, `refused_email_inactive`; shared now: `unverified_email_held_by_verified`, `unverified_email_held_by_unverified` |
 | 7 | Privileged accounts are never handed over | An administrator with an unverified contact who signs in by code lands in a new, ordinary account; verify the contact first | `privileged_with_unverified_contact` |
 | 8 | Nor are members without an SSO identity | A member added by hand who signs in by e-mail code gets a separate account outside the organisation | `memberships_without_sso_subject` |
 | 9 | Nor are issued accounts | An issued member who signs in by e-mail code gets a separate account; username and password still open the issued one | `issued_logins_with_unverified_email` |
@@ -454,6 +525,8 @@ What an existing deployment will see. "Audit" is the count of
 | 15 | Names and contacts in use | 409 instead of 500; generated usernames | none |
 | 16 | No mock code for a contact of a staff account | On a stage with mock codes, such a contact needs a real one | none |
 | 17 | An expired access is not "signed out" when a contact is proved | A client that sends no `for_current_account` and refreshes on 401 confirms for its own account; one that does not refresh shows an error until it signs out. A bearer that does not authenticate is a 401. With no credential, a live access or a dead cookie nothing changes | none |
+| 18 | A sign-in link in a browser with an expired access | It goes on as the signed-in account, or reports a conflict | none |
+| 19-21 | Two password changes at once; a merge of a guest that is gone; `login_denied` | A second identical request gets 401; more `login_denied` rows | none |
 
 ## [0.57.2] — 2026-12-23
 

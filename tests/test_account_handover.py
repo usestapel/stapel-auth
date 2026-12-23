@@ -944,6 +944,74 @@ def test_the_audit_counts_who_would_lose_a_contact():
     assert imported not in report["would_lose_phone"] | report["would_lose_email"]
 
 
+def _rivals():
+    """name -> pk of accounts around the rule, and those that change hands."""
+    org = Organization.objects.create(name="Org", slug="org", domain="example.com")
+    rows = {
+        "plain": _row("plain", email="plain@example.com"),
+        "with phone": _row("with-phone", email="with-phone@example.com", phone="+13125550171"),
+        "member": _row("member", email="member@example.com"),
+        "outside": _row("outside", email="outside@other.example"),
+        "no password": _row("no-password", password=None, email="no-password@example.com"),
+        "proved": _row("proved", email="proved@example.com", is_email_verified=True),
+        "proved phone": _row("p", email="p@example.com", phone="+13125550172", is_phone_verified=True),
+        "phone only": _row("phone-only", phone="+13125550173"),
+        "totp": _row("totp", email="totp@example.com"),
+        "passkey": _row("passkey", email="passkey@example.com"),
+        "staff": _row("staff", email="staff@example.com", is_staff=True),
+        "issued": _row("issued", email="issued@example.com", auth_type="login"),
+        "inactive": _row("inactive", email="inactive@example.com", is_active=False),
+        "beside": _row("beside", email="shared@example.com"),
+        "holder": _row("holder", email="Shared@example.com", is_email_verified=True),
+    }
+    for name in ("member", "outside"):
+        OrgMembership.objects.create(user_id=rows[name], org=org)
+    TOTPDevice.objects.create(user_id=rows["totp"], secret="S" * 32, is_active=True)
+    PasskeyCredential.objects.create(user_id=rows["passkey"], credential_id=b"c", public_key=b"p", sign_count=0)
+    return org, rows
+
+
+def test_the_audit_counts_who_would_lose_credentials():
+    _, rows = _rivals()
+    assert _audit()["would_lose_credentials_at_first_proof"] == {
+        rows[name] for name in ("plain", "with phone", "member")
+    }
+
+
+def test_the_count_of_lost_credentials_is_what_the_proofs_do():
+    """The members by their organisation's SSO, everybody else by a code."""
+    org, rows = _rivals()
+    counted = _audit()["would_lose_credentials_at_first_proof"]
+    before = dict(User.objects.values_list("pk", "password"))
+    for number, email in enumerate(["member@example.com", "outside@other.example"]):
+        _sso(org, email=email, subject=f"s-{number}")
+    # The mock code does not open staff; that row's rule has its own test.
+    emails = User.objects.filter(is_active=True, is_staff=False).exclude(email=None).values_list("email", flat=True)
+    for email in sorted({email.lower() for email in emails}):
+        cache.clear()  # one send limit per client
+        _otp("email", email)
+    for phone in ("+13125550171", "+13125550173"):
+        _otp("phone", phone)
+    lost = {
+        str(pk) for pk, password in User.objects.values_list("pk", "password")
+        if before.get(pk) and not before[pk].startswith("!") and password != before[pk]
+    }
+    assert lost == counted
+
+
+def test_an_account_marked_as_the_module_docs_say_keeps_its_password():
+    from django.db import transaction
+
+    pk = _row("own", email=EMAIL)
+    with transaction.atomic():
+        user = User.objects.select_for_update().get(pk=pk)
+        user.is_email_verified = True
+        user.save(update_fields=["is_email_verified"])
+    assert not _audit()["would_lose_credentials_at_first_proof"]
+    assert "credentials_removed" not in _otp("email", EMAIL).data
+    assert User.objects.get(pk=pk).check_password(PASSWORD)
+
+
 def test_the_audit_counts_privileged_accounts():
     staff = _row("staff", email=EMAIL, is_staff=True)
     _row("proved-staff", email=OTHER["email"], is_email_verified=True, is_staff=True)

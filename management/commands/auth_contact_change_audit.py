@@ -11,6 +11,16 @@ Delayed changes written before the new value had to be proved [2]:
 * ``completed_unproven`` - applied back then: the account shows a verified
   value that was not confirmed. Nothing reverts them; an operator decides.
 
+Accounts that would lose credentials at the first proof [6]:
+
+* ``would_lose_credentials_at_first_proof`` - active accounts whose password
+  and sessions end when their unverified e-mail is proved while signed out: by
+  a code, a link or a provider, or by the SSO of an organisation that made them
+  a member and has the e-mail's domain. Not counted: an account whose e-mail
+  another account has proved (it loses the e-mail instead), and one with TOTP,
+  a passkey, a linked provider or a verified phone (the same). A proof of a
+  phone removes no credentials;
+
 Unverified contacts (phone [5], e-mail [6]):
 
 * ``unverified_{phone,email}_held_by_verified`` / ``..._held_by_unverified`` -
@@ -74,6 +84,7 @@ CHUNK = 500
 
 #: Report name -> the key its ids are listed under with ``--json``.
 GROUPS = {
+    "would_lose_credentials_at_first_proof": "accounts",
     "pending_unproven": "requests",
     "completed_unproven": "requests",
     "unverified_phone_held_by_verified": "accounts",
@@ -107,7 +118,7 @@ GROUPS = {
 class Command(BaseCommand):
     help = (
         "Count the rows each contact-rule change touches (no writes, no phone or e-mail in the "
-        "output). CHANGELOG numbers: [2] *_unproven; [5] *_phone*; [6] *_email*, "
+        "output). CHANGELOG numbers: [2] *_unproven; [5] *_phone*; [6] would_lose_credentials_*, *_email*, "
         "guests_*, erased_accounts, self_merged_ledger_rows; *_inactive: would_lose_* released and "
         "left, refused_* refused until an operator acts; [7] privileged_*; [8] memberships_*; [9] issued_logins_*; [10] [11] "
         "organizations_*, sso_members_*; [13] sign_in_names_*, usernames_*."
@@ -276,6 +287,12 @@ class Command(BaseCommand):
                     if kind == "email":
                         why = "password_only" if usable else "no_other_way_in"
                         self._add(f"would_be_handed_over_email_{why}", **row)
+            if (
+                user.is_active and usable and "email" in kinds
+                and not holders["email"][self._key("email", user.email)][0]
+                and self._changes_hands_by_email(user)
+            ):
+                self._add("would_lose_credentials_at_first_proof", **row)
             if _is_privileged(user):
                 self._add("privileged_with_unverified_contact", **row)
             if user.auth_type == "login" and "email" in kinds:
@@ -284,6 +301,20 @@ class Command(BaseCommand):
                 self._add("sign_in_names_to_release", **row)
             if named:
                 self._add("usernames_equal_to_unverified_contact", **row)
+
+    @staticmethod
+    def _changes_hands_by_email(user):
+        """By any proof, or by the SSO of an organisation it is a member of."""
+        from stapel_auth.accounts import accepts_proof, domain_vouches
+        from stapel_auth.models import OrgMembership
+
+        if accepts_proof(user, "email"):
+            return True
+        members = OrgMembership.objects.filter(user=user, sso_subject_id="").select_related("org")
+        return any(
+            domain_vouches(member.org, user.email) and accepts_proof(user, "email", vouched_by=member.org)
+            for member in members
+        )
 
     @staticmethod
     def _key(kind, value):
