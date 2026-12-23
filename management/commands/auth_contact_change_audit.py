@@ -18,6 +18,12 @@ Unverified contacts (phone [5], e-mail [6]):
 * ``would_lose_{phone,email}`` - the account loses the contact when it is
   proved signed out: the person gets a new account unless they sign in first.
   This is what the change costs an honest user;
+* ``would_be_handed_over_{phone,email}`` - the account passes to whoever proves
+  the contact signed out, same row, sessions ended. For an e-mail it is the sum
+  of ``..._no_other_way_in`` and ``..._password_only`` (that password ends); an
+  account with a password loses a phone instead;
+* ``guests_holding_contact`` - guest rows with a phone or an e-mail, proved or
+  not. A guest that proves it becomes a registered account on the same row;
 * ``privileged_with_unverified_contact`` [7], ``memberships_without_sso_subject``
   [8] and ``issued_logins_with_unverified_email`` [9] - the reasons for it that
   an administrator can remove by verifying the contact.
@@ -36,6 +42,12 @@ Sign-in names [13]:
   ``RELEASED_LOGIN_RETENTION_DAYS``;
 * ``usernames_equal_to_unverified_contact`` - their username is replaced by a
   generated one when they lose that contact.
+
+Merge ledger:
+
+* ``self_merged_ledger_rows`` - ``auth_user_merge`` rows whose account is its
+  own survivor, written by earlier releases when a guest confirmed the contact
+  it already held: that account was deleted.
 
 Prints counts. ``--json`` adds ids, never a phone, an e-mail or a username.
 Accounts are read in chunks; the ``would_lose_*`` rule asks a few queries per
@@ -58,6 +70,11 @@ GROUPS = {
     "unverified_email_held_by_verified": "accounts",
     "unverified_email_held_by_unverified": "accounts",
     "would_lose_email": "accounts",
+    "would_be_handed_over_phone": "accounts",
+    "would_be_handed_over_email": "accounts",
+    "would_be_handed_over_email_no_other_way_in": "accounts",
+    "would_be_handed_over_email_password_only": "accounts",
+    "guests_holding_contact": "accounts",
     "privileged_with_unverified_contact": "accounts",
     "memberships_without_sso_subject": "members",
     "issued_logins_with_unverified_email": "accounts",
@@ -65,14 +82,15 @@ GROUPS = {
     "sso_members_unverified_outside_domain": "members",
     "sign_in_names_to_release": "accounts",
     "usernames_equal_to_unverified_contact": "accounts",
+    "self_merged_ledger_rows": "merges",
 }
 
 
 class Command(BaseCommand):
     help = (
         "Count the rows each contact-rule change touches (no writes, no phone or e-mail in the "
-        "output). CHANGELOG numbers: [2] *_unproven; [5] *_phone_*, would_lose_phone; [6] *_email_*, "
-        "would_lose_email; [7] privileged_*; [8] memberships_*; [9] issued_logins_*; [10] [11] "
+        "output). CHANGELOG numbers: [2] *_unproven; [5] *_phone*; [6] *_email*, "
+        "guests_holding_contact, self_merged_ledger_rows; [7] privileged_*; [8] memberships_*; [9] issued_logins_*; [10] [11] "
         "organizations_*, sso_members_*; [13] sign_in_names_*, usernames_*."
     )
 
@@ -86,6 +104,8 @@ class Command(BaseCommand):
         self._organizations()
         self._memberships()
         self._accounts()
+        self._guests()
+        self._ledger()
         if not options["json"]:
             for name in GROUPS:
                 self.stdout.write(f"{name}: {self.counts[name]}")
@@ -138,11 +158,44 @@ class Command(BaseCommand):
             elif not domain_vouches(member.org, member.user.email):
                 self._add("sso_members_unverified_outside_domain", **row)
 
+    def _guests(self):
+        from django.contrib.auth import get_user_model
+        from django.db.models import Q
+
+        from stapel_auth.accounts import VERIFIED_FLAGS
+
+        rows = get_user_model().objects.filter(
+            ~Q(email__isnull=True) & ~Q(email="") | ~Q(phone__isnull=True) & ~Q(phone=""),
+            is_anonymous=True,
+        ).order_by("pk")
+        for user in rows.iterator(chunk_size=CHUNK):
+            self._add("guests_holding_contact", user_id=str(user.pk), contacts={
+                kind: "verified" if getattr(user, flag) else "unverified"
+                for kind, flag in VERIFIED_FLAGS.items() if getattr(user, kind)
+            })
+
+    def _ledger(self):
+        from django.db.models import F
+
+        from stapel_auth.models import UserMerge
+
+        for row in UserMerge.objects.filter(merged_id=F("survivor_id")).order_by("merged_at", "pk"):
+            self._add(
+                "self_merged_ledger_rows", user_id=str(row.merged_id),
+                merged_at=row.merged_at.isoformat(), source=row.source,
+            )
+
     def _accounts(self):
         from django.contrib.auth import get_user_model
         from django.db.models import Q
 
-        from stapel_auth.accounts import VERIFIED_FLAGS, _is_privileged, accepts_proof, is_username_of
+        from stapel_auth.accounts import (
+            VERIFIED_FLAGS,
+            _entered_only_by_sso,
+            _is_privileged,
+            accepts_proof,
+            is_username_of,
+        )
 
         unverified = {
             kind: ~Q(**{f"{kind}__isnull": True}) & ~Q(**{kind: ""}) & Q(**{flag: False})
@@ -168,6 +221,11 @@ class Command(BaseCommand):
                 if not accepts_proof(user, kind):
                     lost.add(kind)
                     self._add(f"would_lose_{kind}", **row)
+                elif not _entered_only_by_sso(user, kind):
+                    self._add(f"would_be_handed_over_{kind}", **row)
+                    if kind == "email":
+                        why = "password_only" if usable else "no_other_way_in"
+                        self._add(f"would_be_handed_over_email_{why}", **row)
             if _is_privileged(user):
                 self._add("privileged_with_unverified_contact", **row)
             if user.auth_type == "login" and "email" in kinds:

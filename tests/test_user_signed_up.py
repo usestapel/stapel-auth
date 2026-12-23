@@ -418,6 +418,7 @@ _CREATE = {"create", "create_user", "create_superuser", "get_or_create", "update
 
 #: Self-serve doors: each must call ``notify_user_signed_up`` itself.
 DOORS = {
+    "accounts.py::claim_by_proof",
     "otp/views.py::AuthViewSet.email_verify",
     "otp/views.py::AuthViewSet.phone_verify",
     "otp/views.py::AuthViewSet._resolve_oauth_user",

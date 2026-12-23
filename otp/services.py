@@ -96,7 +96,13 @@ def promote_anonymous_session(user, *, auth_type: str) -> None:
 
 
 def merge_anonymous_into(
-    guest_id, survivor, verified_flag: str | None = None, *, source: str | None = None
+    guest_id,
+    survivor,
+    verified_flag: str | None = None,
+    *,
+    source: str | None = None,
+    request=None,
+    signup_context=None,
 ):
     """Fold a guest account into the existing account it just proved it owns.
 
@@ -119,7 +125,11 @@ def merge_anonymous_into(
     distinguishes nothing. An OAuth identity match and an emailed six-digit
     code are very different claims to have to defend later.
 
-    Returns the surviving user.
+    *request* and *signup_context* are for the ``user.signed_up`` of a
+    survivor that was itself a guest until this proof (``claim_by_proof``).
+
+    Returns the surviving user. Raises ``ValueError``, having written nothing,
+    when the guest IS the survivor: that row is promoted, never merged.
 
     **The ledger.** A :class:`~stapel_auth.models.UserMerge` row is written in
     THIS transaction. The event is the instruction; the row is the record. A
@@ -136,6 +146,9 @@ def merge_anonymous_into(
     from stapel_auth.events import EVENT_USER_MERGED
     from stapel_auth.models import MergeSource, UserMerge
 
+    if str(guest_id) == str(survivor.pk):
+        raise ValueError("an account cannot be merged into itself")
+
     # Atomic on purpose: the announcement, the ledger row and the deletion
     # commit together, so a crash can never drop the guest row without
     # telling anyone — and never leave a record of a merge that did not
@@ -145,7 +158,10 @@ def merge_anonymous_into(
         if verified_flag:
             from stapel_auth.accounts import claim_by_proof
 
-            claim_by_proof(survivor, verified_flag, save=False)
+            claim_by_proof(
+                survivor, verified_flag, save=False,
+                request=request, signup_context=signup_context,
+            )
         # Save BEFORE the emit: any projection event the observer raises for
         # the survivor lands in the outbox first, so a consumer learns of this
         # account before being told to reassign rows onto it.

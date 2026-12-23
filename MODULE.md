@@ -299,6 +299,10 @@ The code protects whoever holds the new value; the delay and the notices protect
 | `would_lose_phone` | 5 | accounts that lose the phone when it is proved signed out |
 | `unverified_email_held_by_verified`, `..._by_unverified` | 6 | the same for e-mails |
 | `would_lose_email` | 6 | the same for e-mails |
+| `would_be_handed_over_phone` | 5 | accounts nobody can sign in to, which pass to whoever proves the phone |
+| `would_be_handed_over_email` | 6 | accounts that pass to whoever proves the e-mail: `..._no_other_way_in` plus `..._password_only` |
+| `guests_holding_contact` | 6 | guest rows with a contact; `--json` says verified or not |
+| `self_merged_ledger_rows` | 6 | `UserMerge` rows with one id on both sides: accounts removed by earlier releases |
 | `privileged_with_unverified_contact` | 7 | administrators to verify before they sign in by code |
 | `memberships_without_sso_subject` | 8 | members never seen by SSO, with an unverified e-mail |
 | `issued_logins_with_unverified_email` | 9 | issued accounts with an unverified e-mail |
@@ -702,6 +706,7 @@ The sibling invariant of the session gate above, and the same shape: **one place
 | `POST /admin-users/` | Service API key or staff only |
 | `LoginGrantService.exchange(create_if_missing=True)` | The grant is minted server-side by a trusted issuer (workspaces invites), never by the person signing in; `AUTH_LOGIN_GRANT` is off by default |
 | `POST /anonymous/` | A guest session is not an account — its own `AUTH_ANONYMOUS` axis. *Promoting* a guest into a real account IS registration and IS gated |
+| A guest row that already holds the proven contact | It signs in to a row that exists: promoted in place, signed in or signed out (`accounts.claim_by_proof`), so closing registration keeps nobody out of their own data |
 
 **The oracle.** Refusing only *unknown* addresses turns the OTP endpoints into an account-existence oracle, so the tradeoff is a setting (`AUTH_REGISTRATION_CLOSED_BEHAVIOR`), not a rewrite: `silent` (default) answers everyone identically and never delivers the stranger's code — the record, the cooldown and the block state are all created exactly as for a member, so even the 429 is not a side channel; `request` refuses at `*/request/` (usable, fully enumerable); `verify` sends the code and refuses at `*/verify/` (enumerable *and* mails strangers). OAuth and SSO refuse a fresh identity outright — there is nothing to enumerate when the caller must already control the provider account.
 
@@ -723,6 +728,8 @@ To close sign-up on a deployment: set the four/five `AUTH_*_REGISTRATION` axes t
   | A password is the only way in | the row loses the phone and keeps the rest; the prover gets an account of their own | handed over clean: `accounts.claim_by_proof` ends or removes everything `HANDOVER` marks `revoke` |
   | SSO is the only way in | the row loses the phone and keeps the rest; the prover gets an account of their own | inside the organisation's domain: signs in to it, nothing removed. Outside it, or when the organisation has no domain: the row loses the e-mail and still opens through SSO; the prover gets an account of their own |
   | Any other way in | the row loses the phone and keeps the rest; the prover gets an account of their own | the row loses the e-mail and keeps the rest; the prover gets an account of their own |
+
+  A guest row that passes to the prover, or that its own guest session confirms, becomes a registered account on the same id and emits `user.signed_up`. `merge_anonymous_into` refuses to merge an account into itself.
 
   "An account of their own" is a registration and answers to the `AUTH_*_REGISTRATION` axis. A row that loses a contact it signed in by keeps opening with that name and its password: `ReleasedLogin` holds a keyed digest of the name, never the name, and a username equal to the contact becomes a generated one. The digest is tried last, after usernames and e-mails, so whoever holds the contact now comes first; it is not used by a password reset; a wrong password answers the same, after the same single hash check, whether or not such a row exists. It ends with a new contact of that kind, a new username, a handover, an erasure, or after `RELEASED_LOGIN_RETENTION_DAYS`. Rotating `SECRET_KEY` ends it too: the digest is keyed with it. **Verifying one's own contact while signed in keeps the account whole**: offer that step right after a password registration, or a person who comes back signed out lands in a new, empty account. There is no merge of two full accounts.
 - An organisation without a domain vouches for no mailbox. One earlier rule remains for it: a guest who signs in through its SSO is promoted with a verified e-mail unless the IdP answers `email_verified: false`. A strict mode follows in a later release; setting the domain is strict today.
@@ -760,7 +767,9 @@ To close sign-up on a deployment: set the four/five `AUTH_*_REGISTRATION` axes t
 | `PasswordViewSet.register` | only with an e-mail or a phone | with an e-mail or a phone; password-only only under `AUTH_PASSWORD_DEANONYMIZES` |
 | `PasswordService.change_via_otp` | — | yes, emitted by `PasswordViewSet.change_otp_verify` (it holds the request) |
 
-**Never emits:** `POST /anonymous/`, `auth.provision_user`, login grants, enterprise SSO (JIT create and guest promotion), `POST /admin-users/`, and every `LOGGED_IN` / `MERGED` / `MODIFIED` answer (a guest adding a password included). `tests/test_user_signed_up.py::TestDoorInventory` walks the package's AST: any function that creates a user or calls `promote_anonymous_session` must be a listed door that emits, or sit in `NOT_SELF_SERVE` with its reason — a new door fails there.
+`accounts.claim_by_proof` emits for a guest row that already holds the contact being proved, whichever door took the proof (codes, magic link, OAuth, login grant, SSO). The row can be old: consumers are idempotent by `user_id`.
+
+**Never emits:** `POST /anonymous/`, `auth.provision_user`, accounts created by a login grant, enterprise SSO (JIT create and promotion of a guest session), `POST /admin-users/`, and a `LOGGED_IN` / `MERGED` / `MODIFIED` answer for an account that was registered already (a guest adding a password included). `tests/test_user_signed_up.py::TestDoorInventory` walks the package's AST: any function that creates a user or calls `promote_anonymous_session` must be a listed door that emits, or sit in `NOT_SELF_SERVE` with its reason — a new door fails there.
 
 **Signup context — `signup_context.py`.** Each door above accepts an optional `signup_context` object (`POST /email/verify/`, `/phone/verify/`, `/oauth/login/`, `/password/register/`, `/password/change/otp/verify/` in the body; `GET /oauth/{provider}/authorize/` as one JSON-encoded `signup_context` query parameter parked in the flow state) and `notify_user_signed_up(..., signup_context=...)` copies it verbatim into the fact (absent when none or empty). Untrusted input with fixed bounds: at most 16 keys of `[A-Za-z0-9_.:-]` (≤64 chars), scalar values only (string ≤256, bool, finite number within ±2^53, null), ≤2048 bytes as compact JSON. A body field outside them refuses the request with `error.400.signup_context_invalid` before anything is created (OAuth: before the provider is asked); on the redirect query a malformed one is dropped with a WARNING, as the attribution is. Auth gives the keys no meaning — no referral semantics live here — and stores nothing: a login, merge or a later door carries nothing. `tests/test_signup_context.py` holds every door to passing it on.
 

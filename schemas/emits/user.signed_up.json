@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "user.signed_up",
-  "description": "An account completed a self-serve sign-up: a fresh account or a guest promoted on the same row now holds a sign-in identity. Emitted once per account, ever. Not emitted for guest enrolment, org provisioning, login grants, enterprise SSO or staff-created accounts.",
+  "description": "An account completed a self-serve sign-up: a fresh account or a guest promoted on the same row now holds a sign-in identity. Emitted once per account, ever. The row may have been created long ago as a guest: apply it idempotently by user_id. Not emitted for guest enrolment, org provisioning, staff-created accounts, or accounts created by a login grant or enterprise SSO.",
   "type": "object",
   "required": ["user_id", "auth_type", "registered_at", "was_guest", "is_staff", "ad_consent", "consent_source"],
   "properties": {

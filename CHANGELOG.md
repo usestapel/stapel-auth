@@ -153,6 +153,14 @@ Fixed
   contact with `save(update_fields=["email"])` has to name `is_email_verified`
   as well** (`phone`: `is_phone_verified`), or save the whole row. Services that
   mirror accounts (`JWT_CREATE_USERS_FROM_TOKEN`) go on syncing.
+- A signed-in guest that confirms the e-mail or phone its own row already holds
+  becomes a registered account on that row (`REGISTERED`, same id). It was treated
+  as another account holding the contact, and the row was removed.
+  `merge_anonymous_into` raises `ValueError` when both ids are one account.
+- A guest row that is handed over to whoever proves its contact is a registered
+  account from then on, through every door that takes a proof. It stayed a guest,
+  and a later proof of a contact of another account could merge it away.
+  `user.signed_up` is emitted for it, once per row.
 - A token issued to a guest no longer turns the account it became back into a
   guest. As a guest, a registered account could be merged into another one and
   removed.
@@ -178,7 +186,10 @@ Added
 - `manage.py auth_contact_change_audit [--json]` (read-only): one count per
   behaviour change that touches existing rows. `would_lose_phone` and
   `would_lose_email` are the accounts that lose the contact if their owner proves
-  it signed out. No phone or e-mail in its output; `--json` adds ids.
+  it signed out, `would_be_handed_over_phone` and `would_be_handed_over_email` those
+  that pass to whoever proves it. `guests_holding_contact` lists guest rows with a
+  contact, `self_merged_ledger_rows` the merge records whose account is its own
+  survivor. No phone or e-mail in its output; `--json` adds ids.
 - `RELEASED_LOGIN_RETENTION_DAYS` (180), purged by `cleanup_expired_requests`.
 - Events `user.account_claimed` `{user_id, kind, claimed_at}` (an account passed
   to the person who proved its contact) and `user.contact_released`
@@ -259,6 +270,25 @@ Upgrading
   `sso_members_unverified_outside_domain`.
 - Ask the people behind `would_lose_phone` and `would_lose_email` to verify the
   contact while signed in.
+- **`user.signed_up` can now arrive for a row created long ago as a guest.**
+  Subscribers that create a profile, a space, a welcome mail or credits have to be
+  idempotent by user id.
+- Guests that hold an address or a number (`guests_holding_contact`): when the
+  person proves it, signed in or not, the same row becomes a registered account and
+  its data stays. This signs in to an existing row, so it works with registration
+  closed; a guest that holds no such contact still needs `AUTH_EMAIL_REGISTRATION` /
+  `AUTH_PHONE_REGISTRATION`, as before. A guest listed with a `verified` contact was
+  handed over by an earlier release and is promoted by its next proof of that
+  contact; until then, a proof of another account's contact in its guest session
+  still merges it into that account. Upgrade every instance before you ask such
+  people to confirm.
+- `self_merged_ledger_rows` above 0: each row is an account an earlier release
+  removed when a guest confirmed the contact it already held. The record has its id,
+  the time and the door, not its contacts. The account and what `auth` kept with it
+  come back only from a backup; rows of other services keep its id.
+- The database does not enforce unique e-mails. When several accounts carry the
+  address that is proved, the verified one is taken, then the oldest;
+  `auth_email_duplicates` lists them.
 - Subscribe to `user.account_claimed` where MODULE.md asks for it. Until
   then, what the earlier party set up there outlives a handover.
 
@@ -344,8 +374,8 @@ What an existing deployment will see. "Audit" is the count of
 | 2 | It proves the new value | Requests made before the upgrade are rejected with a notice; those applied earlier are only listed | `pending_unproven`, `completed_unproven` |
 | 3 | Applied only after its last warning | A change may be applied a day or more later than announced; never, without `send_change_notifications` | none |
 | 4 | Only a proved request reserves its value | A registration that answered "taken" because of an unproved request succeeds | none |
-| 5 | Proving a phone another account typed in | The person gets an account of their own; the other account is told at its verified e-mail, if it has one, loses the phone and still opens as before | `would_lose_phone`; shared now: `unverified_phone_held_by_verified`, `unverified_phone_held_by_unverified` |
-| 6 | Proving an e-mail another account typed in | A password-only account passes to the person: its password and sessions end. Any other account loses the e-mail | `would_lose_email`; shared now: `unverified_email_held_by_verified`, `unverified_email_held_by_unverified` |
+| 5 | Proving a phone another account typed in | The person gets an account of their own; the other account is told at its verified e-mail, if it has one, loses the phone and still opens as before. An account nobody can sign in to passes to the person instead | `would_lose_phone`, `would_be_handed_over_phone`; shared now: `unverified_phone_held_by_verified`, `unverified_phone_held_by_unverified` |
+| 6 | Proving an e-mail another account typed in | An account with no way in but that password, or with none at all, passes to the person: its password and sessions end, and a guest row becomes a registered account. Any other account loses the e-mail | `would_be_handed_over_email` (`..._no_other_way_in`, `..._password_only`), `would_lose_email`, `guests_holding_contact`; shared now: `unverified_email_held_by_verified`, `unverified_email_held_by_unverified` |
 | 7 | Privileged accounts are never handed over | An administrator with an unverified contact who signs in by code lands in a new, ordinary account; verify the contact first | `privileged_with_unverified_contact` |
 | 8 | Nor are members without an SSO identity | A member added by hand who signs in by e-mail code gets a separate account outside the organisation | `memberships_without_sso_subject` |
 | 9 | Nor are issued accounts | An issued member who signs in by e-mail code gets a separate account; username and password still open the issued one | `issued_logins_with_unverified_email` |

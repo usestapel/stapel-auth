@@ -7,11 +7,13 @@ same row announces nothing there. ``user.signed_up`` is that answer — emitted
 when a self-serve door leaves an account holding a sign-in identity (an
 e-mail, a phone, an OAuth identity, or a password where
 ``AUTH_PASSWORD_DEANONYMIZES`` makes one an identity), whether the row is new
-or a promoted guest.
+or a promoted guest. A guest row that is handed over to whoever proved the
+contact it held (``accounts.claim_by_proof``) is the second case, through any
+door that takes a proof, a login grant or SSO included.
 
 Not a sign-up: the guest enrolment itself, org provisioning
 (``auth.provision_user``), login grants, enterprise SSO, staff-created
-accounts, and every LOGGED_IN / MERGED / MODIFIED answer.
+accounts, and a LOGGED_IN / MERGED / MODIFIED answer for a registered account.
 ``tests/test_user_signed_up.py`` holds the door list against the code.
 
 Signup context: a door passes the request's validated ``signup_context``

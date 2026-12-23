@@ -645,7 +645,9 @@ def _drop_third_party_tokens(user) -> None:
         model._base_manager.filter(user=user).delete()
 
 
-def claim_by_proof(user, verified_flag: str, *, save: bool = True) -> bool:
+def claim_by_proof(
+    user, verified_flag: str, *, save: bool = True, request=None, signup_context=None
+) -> bool:
     """An anchor (``is_email_verified`` / ``is_phone_verified``) of an
     EXISTING account was just proven by a code, a link or a provider.
 
@@ -664,20 +666,38 @@ def claim_by_proof(user, verified_flag: str, *, save: bool = True) -> bool:
     A proven anchor is left as it is, and an account whose only way in is an
     organisation with this mailbox in its domain just gets the flag: it is the
     same person.
+
+    A guest row that holds the proven contact becomes a registered account
+    here, whichever door the proof came through, and announces
+    ``user.signed_up`` (once per row, ``UserSignup``). It signs in to a row
+    that exists, so no ``AUTH_*_REGISTRATION`` axis is asked. *request* and
+    *signup_context* go into that event.
     """
     from django.contrib.auth import get_user_model
     from django.db import router, transaction
 
-    if getattr(user, verified_flag, False):
+    proved = getattr(user, verified_flag, False)
+    guest = bool(getattr(user, "is_anonymous", False))
+    if proved and not guest:
         return False
     kind = "phone" if verified_flag == VERIFIED_FLAGS["phone"] else "email"
     with transaction.atomic(using=router.db_for_write(get_user_model())):
-        took_over = not _entered_only_by_sso(user, kind)
+        took_over = not proved and not _entered_only_by_sso(user, kind)
         if took_over:
             _hand_over(user, kind)
         setattr(user, verified_flag, True)
+        if guest:
+            from stapel_auth.otp.services import promote_anonymous_session
+
+            promote_anonymous_session(user, auth_type=kind)
         if save:
             user.save()
+        if guest:
+            from stapel_auth.signup import notify_user_signed_up
+
+            notify_user_signed_up(
+                user, request=request, was_guest=True, signup_context=signup_context
+            )
     return took_over
 
 

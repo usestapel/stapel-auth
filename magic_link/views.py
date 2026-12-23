@@ -130,7 +130,7 @@ class MagicLinkViewSet(SerializerSeamsMixin, ViewSet):
             user.refresh_from_db()
             if not same_mailbox(user.email, sent_to) or not accepts_proof(user, "email"):
                 return redirect(f"{frontend_url}/login?error=invalid_link")
-            claim_by_proof(user, "is_email_verified")
+            claim_by_proof(user, "is_email_verified", request=request)
         AuditService.log("magic_link_used", user=user, request=request)
         redirect_url = data.get("redirect_url") or "/"
 

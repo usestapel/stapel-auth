@@ -81,8 +81,10 @@ class UserSignedUpPayload:
     guests included, and workspaces provision on it. This one fires once per
     account, ever, when a SELF-SERVE door leaves it holding a sign-in
     identity — a fresh account or a guest promoted on the same row
-    (``stapel_auth.signup``). Org provisioning, login grants, enterprise SSO
-    and staff-created accounts never emit it.
+    (``stapel_auth.signup``), also when that guest row was created long ago
+    and is handed over to whoever proved its contact. Org provisioning, an
+    account created by a login grant or by enterprise SSO, and staff-created
+    accounts never emit it. Apply it idempotently by ``user_id``.
 
     Fields:
         user_id: UUID of the account.

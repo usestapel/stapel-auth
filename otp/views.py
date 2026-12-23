@@ -872,20 +872,24 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
                 elif request_user and request_user.is_anonymous:
                     # CASE: Anonymous user
-                    if existing_user:
+                    if existing_user and existing_user.pk != request_user.pk:
                         # MERGED: Email already exists - fold the guest into it.
                         user = merge_anonymous_into(
                             request_user.id,
                             existing_user,
                             "is_email_verified",
                             source=MergeSource.EMAIL_OTP,
+                            request=request,
+                            signup_context=signup_context,
                         )
                         auth_status = AuthStatus.MERGED
                     else:
                         # REGISTERED: Convert anonymous to registered user.
                         # Promotion IS registration — the guest row becomes a real
                         # account — so it answers to the same gate (#86).
-                        if not registration_open("email"):
+                        # A guest that holds this email already is signing in
+                        # to its own row, signed out or not: no gate.
+                        if not existing_user and not registration_open("email"):
                             return _registration_closed_verify_response()
                         release_contact("email", email, keep=request_user)
                         request_user.email = email
@@ -906,7 +910,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         # LOGGED_IN: Existing account. An address that account
                         # never proved is taken over by this proof.
                         user = existing_user
-                        claim_by_proof(user, "is_email_verified")
+                        claim_by_proof(
+                            user, "is_email_verified",
+                            request=request, signup_context=signup_context,
+                        )
                         auth_status = AuthStatus.LOGGED_IN
                     else:
                         # REGISTERED: New account — the creation site, and
@@ -1274,19 +1281,23 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
                 elif request_user and request_user.is_anonymous:
                     # CASE: Anonymous user
-                    if existing_user:
+                    if existing_user and existing_user.pk != request_user.pk:
                         # MERGED: Phone already exists - fold the guest into it.
                         user = merge_anonymous_into(
                             request_user.id,
                             existing_user,
                             "is_phone_verified",
                             source=MergeSource.PHONE_OTP,
+                            request=request,
+                            signup_context=signup_context,
                         )
                         auth_status = AuthStatus.MERGED
                     else:
                         # REGISTERED: Convert anonymous to registered user —
                         # promotion is registration, so it takes the gate (#86).
-                        if not registration_open("phone"):
+                        # A guest that holds this phone already is signing in
+                        # to its own row, signed out or not: no gate.
+                        if not existing_user and not registration_open("phone"):
                             return _registration_closed_verify_response()
                         release_contact("phone", phone, keep=request_user)
                         request_user.phone = phone
@@ -1307,7 +1318,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         # LOGGED_IN: Existing account. A number that account
                         # never proved is taken over by this proof.
                         user = existing_user
-                        claim_by_proof(user, "is_phone_verified")
+                        claim_by_proof(
+                            user, "is_phone_verified",
+                            request=request, signup_context=signup_context,
+                        )
                         auth_status = AuthStatus.LOGGED_IN
                     else:
                         # REGISTERED: New account — the creation site, and
@@ -1877,11 +1891,15 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             """Hand *survivor* back, taking the guest's rows along if there is one."""
             if guest is None or str(guest.id) == str(survivor.id):
                 if verified_flag:
-                    claim_by_proof(survivor, verified_flag)
+                    claim_by_proof(
+                        survivor, verified_flag,
+                        request=request, signup_context=signup_context,
+                    )
                 return survivor, AuthStatus.LOGGED_IN
             return (
                 merge_anonymous_into(
-                    guest.id, survivor, verified_flag, source=source
+                    guest.id, survivor, verified_flag, source=source,
+                    request=request, signup_context=signup_context,
                 ),
                 AuthStatus.MERGED,
             )
