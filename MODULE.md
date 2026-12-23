@@ -302,6 +302,8 @@ The code protects whoever holds the new value; the delay and the notices protect
 | `would_be_handed_over_phone` | 5 | accounts nobody can sign in to, which pass to whoever proves the phone |
 | `would_be_handed_over_email` | 6 | accounts that pass to whoever proves the e-mail: `..._no_other_way_in` plus `..._password_only` |
 | `guests_holding_contact` | 6 | guest rows with a contact; `--json` says verified or not |
+| `would_lose_*_inactive`, `would_be_handed_over_*_inactive`, `guests_holding_contact_inactive` | 5, 6 | the inactive accounts in those counts: a proof does not sign in to them |
+| `erased_accounts` | 6 | rows an erasure left (`...@deleted.invalid`, inactive): in no other count, nothing to do |
 | `self_merged_ledger_rows` | 6 | `UserMerge` rows with one id on both sides: accounts removed by earlier releases |
 | `privileged_with_unverified_contact` | 7 | administrators to verify before they sign in by code |
 | `memberships_without_sso_subject` | 8 | members never seen by SSO, with an unverified e-mail |

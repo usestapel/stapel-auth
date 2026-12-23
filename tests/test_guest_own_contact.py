@@ -272,6 +272,12 @@ def test_the_audit_counts_who_is_handed_over_and_which_guests_hold_a_contact():
     guest = _row("guest", email="d@example.com", is_anonymous=True)
     proved_guest = _row("proved", phone="+13125550113", is_phone_verified=True, is_anonymous=True)
     _row("bare-guest", is_anonymous=True)
+    inactive = _row("inactive", email="e@example.com", is_anonymous=True, is_active=False)
+    inactive_staff = _row("old-staff", email="f@example.com", is_staff=True, is_active=False)
+    from stapel_core.gdpr.identity import anonymize_identity
+
+    erased = User.objects.get(pk=_row("erased", email="g@example.com", is_anonymous=True))
+    anonymize_identity(erased)
     kept = User.objects.get(pk=bare)
     UserMerge.objects.create(merged_id=kept.pk, survivor_id=kept.pk, source=MergeSource.EMAIL_OTP)
     UserMerge.objects.create(merged_id=guest, survivor_id=kept.pk)
@@ -283,12 +289,18 @@ def test_the_audit_counts_who_is_handed_over_and_which_guests_hold_a_contact():
     def ids(name):
         return {row["user_id"] for row in report[name]["accounts"]}
 
-    assert ids("would_be_handed_over_email") == {bare, with_password, guest}
-    assert ids("would_be_handed_over_email_no_other_way_in") == {bare, guest}
+    assert ids("would_be_handed_over_email") == {bare, with_password, guest, inactive}
+    assert ids("would_be_handed_over_email_no_other_way_in") == {bare, guest, inactive}
     assert ids("would_be_handed_over_email_password_only") == {with_password}
     assert ids("would_be_handed_over_phone") == {by_phone}
     guests = {row["user_id"]: row["contacts"] for row in report["guests_holding_contact"]["accounts"]}
-    assert guests == {guest: {"email": "unverified"}, proved_guest: {"phone": "verified"}}
+    unverified = {"email": "unverified"}
+    assert guests == {guest: unverified, inactive: unverified, proved_guest: {"phone": "verified"}}
+    assert ids("guests_holding_contact_inactive") == {inactive}
+    assert ids("would_be_handed_over_email_inactive") == {inactive}
+    assert ids("would_lose_email_inactive") == {inactive_staff}
+    assert ids("would_be_handed_over_phone_inactive") == set()
+    assert ids("erased_accounts") == {str(erased.pk)}
     [merge] = report["self_merged_ledger_rows"]["merges"]
     assert (merge["user_id"], merge["source"]) == (bare, MergeSource.EMAIL_OTP)
     assert "@" not in out.getvalue() and "+1312" not in out.getvalue()

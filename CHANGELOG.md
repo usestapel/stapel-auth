@@ -188,7 +188,8 @@ Added
   `would_lose_email` are the accounts that lose the contact if their owner proves
   it signed out, `would_be_handed_over_phone` and `would_be_handed_over_email` those
   that pass to whoever proves it. `guests_holding_contact` lists guest rows with a
-  contact, `self_merged_ledger_rows` the merge records whose account is its own
+  contact, `..._inactive` the inactive ones among them, `erased_accounts` the rows
+  an erasure left (in no other count), `self_merged_ledger_rows` the merge records whose account is its own
   survivor. No phone or e-mail in its output; `--json` adds ids.
 - `RELEASED_LOGIN_RETENTION_DAYS` (180), purged by `cleanup_expired_requests`.
 - Events `user.account_claimed` `{user_id, kind, claimed_at}` (an account passed
