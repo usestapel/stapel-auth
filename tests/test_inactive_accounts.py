@@ -670,12 +670,14 @@ def test_a_proof_writes_only_what_it_decides():
 # ── ... and while the caller's own account is written ────────────────────────
 
 
+INITIAL = APIView.initial
+
+
 def _post(client, url, body, before, form=False):
     """Answer *url*, with *before* run once the caller is authenticated."""
-    initial = APIView.initial
 
     def authenticated(view, request, *args, **kwargs):
-        initial(view, request, *args, **kwargs)
+        INITIAL(view, request, *args, **kwargs)
         before()
 
     how = {} if form else {"format": "json"}
@@ -849,6 +851,274 @@ def test_a_release_does_not_write_back_the_row_that_loses_the_contact(kind, chan
         assert not changed and not ReleasedLogin.objects.exists()
     else:
         assert after[kind] is None and changed == {kind, "updated_at"}
+
+
+STALE = ("json", 401, "error.401.invalid_credentials")
+STALE_REDIRECT = ("redirect", 302, "error=invalid_link")
+OTHER_PASSWORD = "Second-pass-456!"
+
+
+@pytest.mark.parametrize("name", OWN_ROW)
+def test_a_password_changed_meanwhile_stays_changed(name):
+    door, expected = OWN_ROW[name]
+    row, present = door()
+    seen = []
+
+    def meanwhile():
+        user = User.objects.get(pk=row.pk)
+        user.set_password(OTHER_PASSWORD)
+        user.save(update_fields=["password"])
+        seen.append(User.objects.filter(pk=row.pk).values().get())
+
+    resp = present(meanwhile)
+    _assert_refused(resp, STALE_REDIRECT if expected is REDIRECT else STALE)
+    assert [User.objects.filter(pk=row.pk).values().get()] == seen
+    assert User.objects.get(pk=row.pk).check_password(OTHER_PASSWORD)
+
+
+@pytest.mark.parametrize("name", OWN_ROW)
+def test_other_columns_changed_meanwhile_stay_changed(name):
+    row, present = OWN_ROW[name][0]()
+    User.objects.filter(pk=row.pk).update(is_staff=True, bio="before")
+    resp = present(lambda: User.objects.filter(pk=row.pk).update(is_staff=False, bio="after"))
+    assert resp.status_code in (200, 201, 302), resp.content
+    assert "error=" not in resp.headers.get("Location", "")
+    row.refresh_from_db()
+    assert (row.is_staff, row.bio) == (False, "after")
+
+
+@pytest.mark.parametrize("caller", ["member", "guest"])
+def test_an_account_handed_over_meanwhile_is_not_taken_back(caller):
+    """A row with an unproved e-mail and a password adds a phone while the
+    owner of that e-mail proves it."""
+    client = APIClient() if caller == "member" else _guest()[0]
+    made = client.post(
+        reverse("password_register"), {"email": EMAIL, "password": PASSWORD}, format="json"
+    )
+    assert made.status_code in (200, 201), made.content
+    row = User.objects.get()
+    if caller == "guest":
+        User.objects.filter(pk=row.pk).update(is_anonymous=True)
+    client.post(reverse("phone_request"), {"phone": PHONE}, format="json")
+    owner, seen = _code("email")(APIClient(), None), []
+
+    def meanwhile():
+        with patch.object(APIView, "initial", INITIAL):
+            proved = owner()
+        assert (proved.status_code, proved.data["user"]["id"]) == (200, str(row.pk))
+        seen.append(User.objects.filter(pk=row.pk).values().get())
+
+    resp = _post(client, reverse("phone_verify"), {"phone": PHONE, "code": CODE}, meanwhile)
+    _assert_refused(resp, STALE)
+    [stored] = seen
+    assert stored["is_email_verified"] and stored["phone"] is None
+    assert User.objects.filter(pk=row.pk).values().get() == stored
+    assert not User.objects.get(pk=row.pk).has_usable_password()
+
+
+# ── a password written while the account changes ─────────────────────────────
+
+
+def _reset_door(kind):
+    def door():
+        row = _row(
+            "own", active=True, password=PASSWORD,
+            **{kind: CONTACT[kind], accounts.VERIFIED_FLAGS[kind]: True},
+        )
+        fire = _reset(kind)(APIClient(), None)
+        from stapel_auth.sessions import guard
+
+        real = guard.account_disabled_error
+
+        def present(before):
+            def judged(user):
+                answer = real(user)
+                if user.pk == row.pk and pending:
+                    pending.pop()()
+                return answer
+
+            pending = [before]
+            with patch.object(guard, "account_disabled_error", judged):
+                return fire()
+        return row, present
+    return door
+
+
+def _change_door(route, body, prepare=lambda client: None):
+    def door():
+        client = APIClient()
+        assert _code("email")(client, None)().status_code == 200
+        row = User.objects.get()
+        signed = User.objects.get(pk=row.pk)
+        signed.set_password(PASSWORD)
+        signed.save(update_fields=["password"])
+        prepare(client)
+        return row, lambda before: _post(client, reverse(route), body, before)
+    return door
+
+
+def _forced_door():
+    from stapel_auth.password.services import FirstLoginPolicyService as Policy
+
+    row = _row("own", active=True, password=PASSWORD, password_change_required=True)
+    token = Policy.create_challenge(row, Policy.REQUIRES_PASSWORD_CHANGE)
+    real = Policy.resolve_challenge
+
+    def present(before):
+        def resolved(*args):
+            user = real(*args)
+            before()
+            return user
+
+        with patch.object(Policy, "resolve_challenge", resolved):
+            return APIClient().post(
+                reverse("password_forced_change"),
+                {"challenge_token": token, "new_password": "Another-pass-123!"}, format="json",
+            )
+    return row, present
+
+
+PASSWORD_DOORS = {
+    "reset by e-mail": _reset_door("email"),
+    "reset by phone": _reset_door("phone"),
+    "change with the old one": _change_door(
+        "password_change", {"old_password": PASSWORD, "new_password": "Another-pass-123!"}
+    ),
+    "change by code": _change_door(
+        "password_change_otp_verify",
+        {"method": "email", "code": CODE, "new_password": "Another-pass-123!"},
+        lambda client: client.post(
+            reverse("password_change_otp_request"), {"method": "email"}, format="json"
+        ),
+    ),
+    "forced change": _forced_door,
+}
+
+
+def _repassword(pk):
+    user = User.objects.get(pk=pk)
+    user.set_password(OTHER_PASSWORD)
+    user.save(update_fields=["password"])
+
+
+@pytest.mark.parametrize("change", [_deactivate, _erase, _repassword])
+@pytest.mark.parametrize("name", PASSWORD_DOORS)
+def test_a_password_is_not_written_to_an_account_that_changed_meanwhile(name, change):
+    row, present = PASSWORD_DOORS[name]()
+    seen = []
+
+    def meanwhile():
+        change(row.pk)
+        seen.append(User.objects.filter(pk=row.pk).values().get())
+
+    _assert_refused(present(meanwhile), STALE if change is _repassword else JSON)
+    assert [User.objects.filter(pk=row.pk).values().get()] == seen
+
+
+@pytest.mark.parametrize("name", PASSWORD_DOORS)
+def test_the_same_password_door_serves_an_unchanged_account(name):
+    row, present = PASSWORD_DOORS[name]()
+    resp = present(lambda: None)
+    assert resp.status_code == 200, resp.content
+    assert User.objects.get(pk=row.pk).check_password("Another-pass-123!")
+
+
+def test_a_finished_enrolment_does_not_hide_a_changed_password():
+    from stapel_auth.password.services import FirstLoginPolicyService
+
+    signing_in = _row("own", active=True, password=PASSWORD, mfa_enrollment_required=True)
+    checked = signing_in.password
+    _repassword(signing_in.pk)
+    with patch("stapel_core.verification.strong_factors", return_value=["totp"]):
+        assert FirstLoginPolicyService.required_intermediate(signing_in) is None
+    assert signing_in.password == checked
+    stored = User.objects.get(pk=signing_in.pk)
+    assert not stored.mfa_enrollment_required and stored.check_password(OTHER_PASSWORD)
+
+
+# ── an organisation's sign-in to an account that changes ─────────────────────
+
+
+@pytest.mark.parametrize("change", [_deactivate, _erase])
+@pytest.mark.parametrize("path", ["linked by address", "known identity", "lost the race"])
+def test_an_organisation_writes_nothing_to_an_account_that_changed_meanwhile(path, change):
+    from django.db import IntegrityError
+
+    from stapel_auth.models import OrgMembership
+    from stapel_auth.sessions import services
+    from stapel_auth.sso_service import SSOUserService
+
+    row = _row("own", active=True, email=EMAIL, is_email_verified=True)
+    present = _sso(APIClient(), None)
+    org = Organization.objects.get()
+    patches = []
+    if path != "linked by address":
+        OrgMembership.objects.create(user=row, org=org, sso_subject_id="s-1")
+    if path == "lost the race":
+        manager, looked = type(OrgMembership.objects), []
+        find = manager.get
+
+        def get(rows, *args, **kwargs):
+            if rows.model is OrgMembership and not looked:
+                looked.append(True)
+                raise OrgMembership.DoesNotExist
+            return find(rows, *args, **kwargs)
+
+        patches = [
+            patch.object(SSOUserService, "_provision", side_effect=IntegrityError("taken")),
+            patch.object(manager, "get", get),
+        ]
+    before = set(OrgMembership.objects.values_list("pk", flat=True))
+    real, seen = services.lock_user, []
+
+    def lock_user(user_id):
+        if not seen:
+            seen.append(True)
+            change(row.pk)
+        return real(user_id)
+
+    with patch.object(services, "lock_user", lock_user):
+        for each in patches:
+            each.start()
+        try:
+            resp = present()
+        finally:
+            for each in patches:
+                each.stop()
+    _assert_refused(resp, REDIRECT)
+    row.refresh_from_db()
+    assert seen and (row.first_name, row.last_name) == ("", "")
+    assert set(OrgMembership.objects.values_list("pk", flat=True)) == before
+    assert not UserSession.objects.exists()
+
+
+# ── a guest that changes while it is folded into an account ──────────────────
+
+
+def _register(pk):
+    User.objects.filter(pk=pk).update(is_anonymous=False)
+
+
+@pytest.mark.parametrize("change", [_deactivate, _erase, _register])
+@pytest.mark.parametrize("name", ["email code", "phone code", "oauth login"])
+def test_a_guest_that_changed_meanwhile_is_not_folded_into_an_account(name, change):
+    client, guest = _guest()
+    kind = DOORS[name][1]
+    holder = _row("holder", active=True, **{kind: CONTACT[kind], accounts.VERIFIED_FLAGS[kind]: True})
+    before = User.objects.filter(pk=holder.pk).values().get()
+    present, seen = DOORS[name][0](client, holder), []
+
+    def authenticated(view, request, *args, **kwargs):
+        INITIAL(view, request, *args, **kwargs)
+        change(guest.pk)
+        seen.append(User.objects.filter(pk=guest.pk).values().get())
+
+    with patch.object(APIView, "initial", authenticated):
+        resp = present()
+    _assert_refused(resp, STALE if change is _register else JSON)
+    assert [User.objects.filter(pk=guest.pk).values().get()] == seen
+    assert User.objects.filter(pk=holder.pk).values().get() == before
+    assert not UserMerge.objects.exists() and not _events("user.merged")
 
 
 # ── the operator's way out ───────────────────────────────────────────────────

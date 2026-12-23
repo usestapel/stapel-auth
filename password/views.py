@@ -404,6 +404,7 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         # and flips the local session to registered.
         from stapel_core.django.jwt.utils import set_jwt_cookies
 
+        from django.contrib.auth import get_user_model
         from django.db import router, transaction
 
         from stapel_auth.hint_cookie import keep_new_session_cookies, set_auth_hint_cookie
@@ -425,7 +426,7 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         # be refreshed, and a per-device revoke reaches its access token.
         # The OTP code verified in this request is the credential.
         # Under the user's lock, against the stored password, like any other.
-        with transaction.atomic(using=router.db_for_write(type(user))):
+        with transaction.atomic(using=router.db_for_write(get_user_model())):
             denied = stale_credential_error(user, lock_user(user.pk))
             if denied is None:
                 access_token, refresh_token = create_tokens_for_user(
@@ -640,15 +641,21 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         phone = data.get("phone")
         username = data.get("username")
 
+        from django.contrib.auth.hashers import make_password
+
         from stapel_auth.accounts import (
+            PROMOTED,
             contact_reserved,
             contact_transaction,
             create_account,
             lock_active,
+            save_account,
             users_by_contact,
         )
 
-        with contact_transaction(("email", email), ("phone", phone)):
+        with audited_refusal(request, SessionPath.PASSWORD_REGISTER), contact_transaction(
+            ("email", email), ("phone", phone)
+        ):
             # Nothing is proved here, so any holder is in the way, and so is a
             # pending change that proved the value.
             if email and (users_by_contact("email", email).exists() or contact_reserved("email", email)):
@@ -678,15 +685,19 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 was_guest = True
                 user = request.user
                 lock_active(user)
+                changed = ["password"]
                 # Unverified for the same reason as the fresh-account branch below.
                 if email:
                     user.email = email
                     user.is_email_verified = False
+                    changed += ["email", "is_email_verified"]
                 if phone:
                     user.phone = phone
                     user.is_phone_verified = False
+                    changed += ["phone", "is_phone_verified"]
                 if username:
                     user.username = username
+                    changed.append("username")
                 user.set_password(data["password"])
                 if email or phone:
                     # THE IDENTITY MODEL: a verified anchor (email/phone) was
@@ -715,7 +726,9 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                     # not promote it. `auth_status` reflects that: MODIFIED
                     # (credential added), not REGISTERED.
                     auth_status = AuthStatus.MODIFIED
-                user.save()
+                if signed_up:
+                    changed += PROMOTED
+                save_account(user, *changed)
             else:
                 if not (username or default_username or email):
                     return StapelErrorResponse(409, ERR_409_USERNAME_TAKEN)
@@ -729,9 +742,8 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                     username=username or default_username or "",
                     is_email_verified=False,
                     is_phone_verified=False,
+                    password=make_password(data["password"]),
                 )
-                user.set_password(data["password"])
-                user.save(update_fields=["password"])
                 # A password-only account holds no sign-in identity: not a sign-up.
                 signed_up = bool(email or phone)
 
@@ -782,6 +794,10 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
     def forced_change(self, request):  # noqa: R007
         from stapel_core.django.jwt.utils import set_jwt_cookies
 
+        from django.contrib.auth import get_user_model
+        from django.db import router, transaction
+
+        from stapel_auth.accounts import lock_active, save_account
         from stapel_auth.errors import ERR_400_FIRST_LOGIN_CHALLENGE_INVALID
         from stapel_auth.hint_cookie import set_auth_hint_cookie
         from stapel_auth.sessions.services import AuditService
@@ -798,9 +814,14 @@ class PasswordViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         if user is None:
             return StapelErrorResponse(400, ERR_400_FIRST_LOGIN_CHALLENGE_INVALID)
 
-        user.set_password(serializer.validated_data["new_password"])
-        user.password_change_required = False
-        user.save(update_fields=["password", "password_change_required"])
+        with (
+            audited_refusal(request, SessionPath.FORCED_PASSWORD_CHANGE),
+            transaction.atomic(using=router.db_for_write(get_user_model())),
+        ):
+            lock_active(user)
+            user.set_password(serializer.validated_data["new_password"])
+            user.password_change_required = False
+            save_account(user, "password", "password_change_required")
         FirstLoginPolicyService.burn_challenge(token)
         AuditService.log("forced_password_change", user=user, request=request)
 

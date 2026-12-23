@@ -217,38 +217,32 @@ class MaterializeFieldTests(TestCase):
         assign_staff_role(user, "editor")  # would raise if it tried to save the field
         self.assertEqual(staff_roles_for(user), ["editor"])
 
-    def _field_user(self, current):
+    def _materialize(self, stored, roles):
+        """The row after ``_materialize_field``, and the saves it took."""
         from unittest import mock
 
-        user = mock.Mock()
-        user.staff_roles = current
-        user._meta.get_field.return_value = object()  # field exists
-        return user
+        from stapel_auth.staff_roles import _materialize_field
+
+        user = _make_user(is_staff=True, staff_roles=stored)
+        saved, save = [], type(user).save
+
+        def recorded(instance, *args, **kwargs):
+            saved.append(set(kwargs["update_fields"]))
+            return save(instance, *args, **kwargs)
+
+        with mock.patch("stapel_auth.staff_roles.staff_roles_for", return_value=roles), \
+             mock.patch.object(type(user), "save", recorded):
+            _materialize_field(user)
+        user.refresh_from_db()
+        return user.staff_roles, saved
 
     def test_writes_field_when_out_of_sync(self):
-        from unittest import mock
-
-        from stapel_auth.staff_roles import _materialize_field
-
-        user = self._field_user(current=["old"])
-        with mock.patch(
-            "stapel_auth.staff_roles.staff_roles_for", return_value=["editor"]
-        ):
-            _materialize_field(user)
-        self.assertEqual(user.staff_roles, ["editor"])
-        user.save.assert_called_once_with(update_fields=["staff_roles"])
+        self.assertEqual(
+            self._materialize(["old"], ["editor"]), (["editor"], [{"staff_roles", "updated_at"}])
+        )
 
     def test_skips_save_when_already_in_sync(self):
-        from unittest import mock
-
-        from stapel_auth.staff_roles import _materialize_field
-
-        user = self._field_user(current=["editor"])
-        with mock.patch(
-            "stapel_auth.staff_roles.staff_roles_for", return_value=["editor"]
-        ):
-            _materialize_field(user)
-        user.save.assert_not_called()
+        self.assertEqual(self._materialize(["editor"], ["editor"]), (["editor"], []))
 
 
 class RoleReadersTests(TestCase):

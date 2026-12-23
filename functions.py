@@ -346,6 +346,8 @@ def provision_user(payload: dict) -> dict:
         ERR_400_USERNAME_NAMESPACE_INVALID,
         ERR_409_USERNAME_TAKEN,
     )
+    from django.contrib.auth.hashers import make_password
+
     from stapel_auth.accounts import (
         contact_reserved,
         contact_transaction,
@@ -413,9 +415,8 @@ def provision_user(payload: dict) -> dict:
                 # happens to be, which is how "setting one clears the
                 # other" survives a refactor unnoticed.
                 **FirstLoginPolicyService.flag_kwargs(policies),
+                password=make_password(password),
             )
-            user.set_password(password)
-            user.save(update_fields=["password"])
     except IntegrityError:
         # Lost the race on the unique username — same structured failure.
         return {"error": ERR_409_USERNAME_TAKEN}
@@ -536,6 +537,9 @@ def admin_reset_password(payload: dict) -> dict:
     from django.core.exceptions import ValidationError
     from stapel_core.django.api.errors import ERR_400_BAD_REQUEST, ERR_404_NOT_FOUND
 
+    from django.db import router, transaction
+
+    from stapel_auth.accounts import is_erased, lock_row, save_account
     from stapel_auth.errors import ERR_403_PRIVILEGED_ACCOUNT
     from stapel_auth.models import AuthEventType
     from stapel_auth.password.services import FirstLoginPolicyService, PasswordService
@@ -578,9 +582,15 @@ def admin_reset_password(payload: dict) -> dict:
             return {"error": ERR_400_BAD_REQUEST}
 
     revoked = SessionService.get_active(user).count()
-    user.set_password(password)
-    user.save(update_fields=["password"])
-    applied = FirstLoginPolicyService.apply(user, policies)
+    with transaction.atomic(using=router.db_for_write(User)):
+        # An operator may reset an inactive account, not what an erasure left.
+        if not lock_row(user) or is_erased(user):
+            return {"error": ERR_404_NOT_FOUND}
+        if user.is_staff or user.is_superuser:
+            return {"error": ERR_403_PRIVILEGED_ACCOUNT}
+        user.set_password(password)
+        save_account(user, "password")
+        applied = FirstLoginPolicyService.apply(user, policies)
     PasswordService._revoke_all_sessions(user)
     AuditService.log(
         AuthEventType.PASSWORD_RESET,

@@ -98,10 +98,12 @@ def _materialize_field(user) -> None:
         user._meta.get_field("staff_roles")
     except FieldDoesNotExist:
         return
+    from stapel_auth.accounts import lock_row, save_account
+
     roles = staff_roles_for(user)
-    if list(user.staff_roles or []) != roles:
+    if lock_row(user) and list(user.staff_roles or []) != roles:
         user.staff_roles = roles
-        user.save(update_fields=["staff_roles"])
+        save_account(user, "staff_roles")
 
 
 def staff_roles_for(user) -> list[str]:

@@ -109,6 +109,7 @@ class AdminUserViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         mark_verified = data.get("mark_verified", True)
         send_welcome = data.get("send_welcome", False)
 
+        from django.contrib.auth.hashers import make_password
         from stapel_core.django.errors import StapelErrorResponse
 
         from stapel_auth.accounts import (
@@ -155,16 +156,9 @@ class AdminUserViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 username=username,
                 is_email_verified=mark_verified and bool(email),
                 is_phone_verified=mark_verified and bool(phone),
+                first_name=display_name or "",
+                password=make_password(password or None),
             )
-        written = []
-        if display_name:
-            user.first_name = display_name
-            written.append("first_name")
-        if password:
-            user.set_password(password)
-            written.append("password")
-        if written:
-            user.save(update_fields=written)
 
         if send_welcome:
             try:

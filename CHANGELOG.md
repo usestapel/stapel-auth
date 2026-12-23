@@ -177,12 +177,16 @@ Fixed
   or SSO); it now comes before anything is written, and the `login_denied` audit row and
   the login attempt are added after it, at the doors that wrote them. A password reset is refused the same
   way before the password changes.
-- A deactivation or erasure committed while a request is being served is no longer
-  written back. Every door that changes the caller's own account (adding or changing a
-  contact, a guest that registers by code, password, OAuth or SSO) and every proof
-  takes the account's row lock and reads again whether it is active: an account
-  deactivated meanwhile is refused and stays inactive. A released contact changes only
-  its own fields of the row that loses it.
+- A deactivation, an erasure or another change of an account committed while a request
+  is being served is no longer written back. Whatever writes a stored account takes its
+  row lock, reads the whole row again and saves only the fields it changes
+  (`accounts.lock_active`, `lock_row`, `save_account`). A door that changes the
+  caller's own account, a proof that changes an account, a password change or reset
+  and an SSO sign-in refuse an account that was deactivated meanwhile, and one whose
+  password was changed meanwhile (`error.401.invalid_credentials`).
+- A guest that was deactivated, erased or registered meanwhile is not merged into
+  another account, and its row stays.
+- `auth.admin_reset_password` answers `error.404.not_found` for an erased account.
 - `execute_pending_changes` does not apply a due phone or e-mail change to an account
   that is inactive by then: the request becomes `failed`, with an audit row
   `contact_change_rejected` (`reason: account_inactive`).
@@ -335,6 +339,14 @@ Upgrading
 - A guest account in that grace period with an unproved contact loses the contact to
   whoever proves it, who gets a new account; the closing account goes on to its
   erasure as requested.
+- A request whose account got another password while it was served answers 401
+  `error.401.invalid_credentials` (a redirect with `error=invalid_link` after OAuth or
+  SSO): the client signs in again.
+- The row lock needs a database with `SELECT ... FOR UPDATE`. SQLite has none: there
+  the row is only read again.
+- An account created by an operator, by `auth.provision_user`, by a login grant or by
+  password registration is stored in one insert: a `post_save` receiver of the host
+  sees one save where it saw two.
 - `self_merged_ledger_rows` above 0: each row is an account an earlier release
   removed when a guest confirmed the contact it already held. The record has its id,
   the time and the door. Its e-mail, phone and username can still be in the

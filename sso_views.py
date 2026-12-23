@@ -28,6 +28,7 @@ from .errors import (
 )
 from .models import Organization, SSOConfig
 from .registration import RegistrationClosed
+from .sessions.guard import SessionIssuanceDenied, denial_redirect_url
 from .sso_service import OIDCService, SAMLService, SSOUserService
 from stapel_auth.permissions import DenyEnrollOnly
 
@@ -268,6 +269,10 @@ class SAMLACSView(APIView):
         try:
             request_user = request.user if request.user.is_authenticated else None
             user, _ = SSOUserService.get_or_create_user(org, attrs, request_user=request_user)
+        except SessionIssuanceDenied as denied:
+            return HttpResponseRedirect(
+                denial_redirect_url(denied, frontend_url=_frontend_url(request))
+            )
         except ValueError as e:
             logger.warning(f"SAML JIT provisioning failed [{slug}]: {e}")
             return HttpResponseRedirect(
@@ -363,6 +368,10 @@ class OIDCCallbackView(APIView):
         try:
             request_user = request.user if request.user.is_authenticated else None
             user, _ = SSOUserService.get_or_create_user(org, attrs, request_user=request_user)
+        except SessionIssuanceDenied as denied:
+            return HttpResponseRedirect(
+                denial_redirect_url(denied, frontend_url=_frontend_url(request))
+            )
         except ValueError as e:
             logger.warning(f"OIDC JIT provisioning failed [{slug}]: {e}")
             return HttpResponseRedirect(

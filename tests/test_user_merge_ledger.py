@@ -31,6 +31,7 @@ from stapel_auth.otp.services import (
     PhoneVerificationService,
     merge_anonymous_into,
 )
+from stapel_auth.sessions.guard import SessionIssuanceDenied
 
 User = get_user_model()
 
@@ -78,8 +79,9 @@ class LedgerUnitTests(APITestCase):
         """`merged_id` is unique: an id can only be absorbed once."""
         guest_id = self.guest.id
         merge_anonymous_into(guest_id, self.survivor, source=MergeSource.EMAIL_OTP)
-        # A retry that somehow reached the service twice.
-        merge_anonymous_into(guest_id, self.survivor, source=MergeSource.EMAIL_OTP)
+        # A retry that somehow reached the service twice: the guest is gone.
+        with self.assertRaises(SessionIssuanceDenied):
+            merge_anonymous_into(guest_id, self.survivor, source=MergeSource.EMAIL_OTP)
 
         self.assertEqual(UserMerge.objects.filter(merged_id=guest_id).count(), 1)
 
@@ -93,12 +95,11 @@ class LedgerUnitTests(APITestCase):
         """
         guest_id = self.guest.id
 
-        def _boom():
+        def _boom(rows):
+            self.assertTrue(UserMerge.objects.filter(merged_id=guest_id).exists())
             raise RuntimeError("the delete failed")
 
-        with mock.patch(
-            "django.contrib.auth.get_user_model", side_effect=_boom
-        ):
+        with mock.patch("django.db.models.query.QuerySet.delete", _boom):
             with self.assertRaises(RuntimeError):
                 merge_anonymous_into(
                     guest_id, self.survivor, source=MergeSource.EMAIL_OTP

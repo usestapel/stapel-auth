@@ -524,17 +524,63 @@ def _refuse_inactive(user) -> None:
         raise denied
 
 
-def lock_active(user) -> None:
-    """Take *user*'s row lock inside the caller's transaction and refuse an
-    account that was deactivated or removed since *user* was read."""
+def lock_row(user) -> bool:
+    """Take *user*'s row lock inside the caller's transaction and read the
+    whole row into *user* again. False when the row is gone.
+
+    A function that changes a stored account does this first and only then
+    changes *user*: what was set on the instance before is read over.
+    """
+    from stapel_auth.sessions.services import lock_user
+
+    if lock_user(user.pk) is None:
+        return False
+    _read_again(user)
+    return True
+
+
+def _read_again(user) -> None:
+    from django.contrib.auth import get_user_model
+    from django.db import router
+
+    user.refresh_from_db(using=router.db_for_write(get_user_model()))
+
+
+def lock_active(user, *, holds: str | None = None) -> None:
+    """:func:`lock_row` for a door a person comes through: refuses an account
+    that stopped being what the request was admitted for since it was read.
+
+    Raises the ``account_disabled`` denial for an inactive account, and
+    ``invalid_credentials`` for one that is gone, has another password, is no
+    guest any more, or whose contact of the kind *holds* (the one a proof
+    found the row by) is another.
+    """
     from stapel_auth.sessions.guard import stale_credential_error
     from stapel_auth.sessions.services import lock_user
 
     stored = lock_user(user.pk)
+    stale = stale_credential_error(user, None)
     if stored is None:
-        raise stale_credential_error(user, None)
-    user.is_active = stored["is_active"]
+        raise stale
+    stale.user = user
+    if stored["is_active"] and stored["password"] != user.password:
+        raise stale  # *user* keeps the password it was admitted with
+    guest = getattr(user, "is_anonymous", False)
+    held = getattr(user, holds) if holds else None
+    _read_again(user)
     _refuse_inactive(user)
+    if (guest and not user.is_anonymous) or (holds and getattr(user, holds) != held):
+        raise stale
+
+
+def save_account(user, *fields: str) -> None:
+    """Save *fields* of a stored account, and ``updated_at``, and no others."""
+    names = {field.name for field in user._meta.concrete_fields}
+    user.save(update_fields=sorted((set(fields) | {"updated_at"}) & names))
+
+
+#: What ``otp.services.promote_anonymous_session`` sets.
+PROMOTED = ("is_anonymous", "auth_type", "username")
 
 
 def _keeps_against_proof(user, kind: str) -> bool:
@@ -602,11 +648,9 @@ def release_contact(kind: str, value: str, *, keep=None, only=None) -> int:
 
     from stapel_auth.events import EVENT_USER_CONTACT_RELEASED
     from stapel_auth.models import AuthEventType, ReleasedLogin
-    from stapel_auth.sessions.services import AuditService, lock_user
+    from stapel_auth.sessions.services import AuditService
 
     using = router.db_for_write(get_user_model())
-    rows = get_user_model()._base_manager.using(using)
-    columns = {field.name for field in get_user_model()._meta.concrete_fields}
     released = 0
     for user in users_by_contact(kind, value):
         if keep is not None and user.pk == keep.pk:
@@ -616,19 +660,17 @@ def release_contact(kind: str, value: str, *, keep=None, only=None) -> int:
         held = getattr(user, kind)
         with transaction.atomic(using=using):
             # The row as it is now: it may have been erased since it was read.
-            lock_user(user.pk)
-            user = rows.filter(pk=user.pk, **{kind: held}).first()
-            if user is None:
+            if not lock_row(user) or getattr(user, kind) != held:
                 continue
             setattr(user, kind, None)
-            fields = {kind, VERIFIED_FLAGS[kind], "updated_at"}
+            fields = {kind, VERIFIED_FLAGS[kind]}
             named = is_username_of(user, held)
             if named:
                 user.username = f"user_{uuid.uuid4().hex[:12]}"
                 fields.add("username")
             setattr(user, _RELEASING, True)
             try:
-                user.save(update_fields=sorted(fields & columns))
+                save_account(user, *fields)
             finally:
                 delattr(user, _RELEASING)
             # An e-mail always signs in; a phone only as the username.
@@ -739,7 +781,7 @@ def _drop_third_party_tokens(user) -> None:
 
 
 def claim_by_proof(
-    user, verified_flag: str, *, save: bool = True, request=None, signup_context=None
+    user, verified_flag: str, *, request=None, signup_context=None
 ) -> bool:
     """An anchor (``is_email_verified`` / ``is_phone_verified``) of an
     EXISTING account was just proven by a code, a link or a provider.
@@ -779,7 +821,8 @@ def claim_by_proof(
         return False
     kind = "phone" if verified_flag == VERIFIED_FLAGS["phone"] else "email"
     with transaction.atomic(using=router.db_for_write(get_user_model())):
-        lock_active(user)
+        lock_active(user, holds=kind)
+        proved = getattr(user, verified_flag, False)
         changed = {verified_flag}
         other = "email" if kind == "phone" else "phone"
         had_other = getattr(user, other)
@@ -794,11 +837,8 @@ def claim_by_proof(
             from stapel_auth.otp.services import promote_anonymous_session
 
             promote_anonymous_session(user, auth_type=kind)
-            changed |= {"is_anonymous", "auth_type", "username"}
-        if save:
-            # Only what the proof decides: *user* was read before the lock.
-            names = {field.name for field in user._meta.concrete_fields}
-            user.save(update_fields=sorted((changed | {"updated_at"}) & names))
+            changed |= set(PROMOTED)
+        save_account(user, *changed)
         if guest:
             from stapel_auth.signup import notify_user_signed_up
 
@@ -894,6 +934,8 @@ __all__ = [
     "holder_for_proof",
     "is_erased",
     "lock_active",
+    "lock_row",
+    "save_account",
     "mark_released",
     "only_mailbox",
     "release_contact",

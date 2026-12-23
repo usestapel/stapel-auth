@@ -112,23 +112,28 @@ class FirstLoginPolicyService:
 
         Returns the policies actually raised by this call.
         """
+        from django.contrib.auth import get_user_model
+        from django.db import router, transaction
         from stapel_core.verification import strong_factors
 
+        from stapel_auth.accounts import lock_row, save_account
+
         raised: list[str] = []
-        for policy in cls.POLICIES:
-            if policy not in (policies or ()):
-                continue
-            if policy == cls.REQUIRES_MFA_ENROLL and strong_factors(user):
-                continue
-            flag = cls.POLICY_FLAGS[policy]
-            if getattr(user, flag, False):
-                continue  # already outstanding — nothing to raise
-            setattr(user, flag, True)
-            raised.append(policy)
-        if raised:
-            user.save(
-                update_fields=[cls.POLICY_FLAGS[policy] for policy in raised]
-            )
+        with transaction.atomic(using=router.db_for_write(get_user_model())):
+            if not lock_row(user):
+                return raised
+            for policy in cls.POLICIES:
+                if policy not in (policies or ()):
+                    continue
+                if policy == cls.REQUIRES_MFA_ENROLL and strong_factors(user):
+                    continue
+                flag = cls.POLICY_FLAGS[policy]
+                if getattr(user, flag, False):
+                    continue  # already outstanding — nothing to raise
+                setattr(user, flag, True)
+                raised.append(policy)
+            if raised:
+                save_account(user, *(cls.POLICY_FLAGS[policy] for policy in raised))
         return raised
 
     @staticmethod
@@ -151,8 +156,9 @@ class FirstLoginPolicyService:
             from stapel_core.verification import strong_factors
 
             if strong_factors(user):
-                user.mfa_enrollment_required = False
-                user.save(update_fields=["mfa_enrollment_required"])
+                from stapel_auth.mfa.services import clear_enrollment_demand
+
+                clear_enrollment_demand(user)
                 return None
             return cls.REQUIRES_MFA_ENROLL
         return None
@@ -354,10 +360,17 @@ class PasswordService:
         The default spares nothing, because a service-level caller with no
         request behind it cannot vouch for any session.
         """
+        from django.contrib.auth import get_user_model
+        from django.db import router, transaction
+
+        from stapel_auth.accounts import lock_active, save_account
+
         if not user.check_password(old_password):
             return False
-        user.set_password(new_password)
-        user.save(update_fields=["password"])
+        with transaction.atomic(using=router.db_for_write(get_user_model())):
+            lock_active(user)
+            user.set_password(new_password)
+            save_account(user, "password")
         PasswordService._revoke_all_sessions(user, except_jti=keep_session_jti)
         return True
 
@@ -408,23 +421,24 @@ class PasswordService:
             ERR_400_NO_VERIFIED_CONTACT,
         )
 
-        was_anonymous = False
+        from django.contrib.auth import get_user_model
+        from django.db import router, transaction
+
+        from stapel_auth.accounts import PROMOTED, lock_active, save_account
+
+        kind = None  # the contact the code proves
         if method == PasswordMethodType.EMAIL:
             if not user.email or not user.is_email_verified:
                 raise StapelServiceError(400, ERR_400_NO_VERIFIED_CONTACT)
             result = EmailVerificationService().verify_code(user.email, code)
             cls._raise_for_otp_result(result)
-            if user.is_anonymous:
-                was_anonymous = True
-                promote_anonymous_session(user, auth_type="email")
+            kind = "email"
         elif method == PasswordMethodType.PHONE:
             if not user.phone or not user.is_phone_verified:
                 raise StapelServiceError(400, ERR_400_NO_VERIFIED_CONTACT)
             result = PhoneVerificationService().verify_code(user.phone, code)
             cls._raise_for_otp_result(result)
-            if user.is_anonymous:
-                was_anonymous = True
-                promote_anonymous_session(user, auth_type="phone")
+            kind = "phone"
         elif method == PasswordMethodType.TOTP:
             if not TOTPService.is_enabled(user):
                 raise StapelServiceError(400, ERR_400_INVALID_METHOD)
@@ -432,11 +446,14 @@ class PasswordService:
                 raise StapelServiceError(400, ERR_400_INVALID_CODE)
         else:
             raise StapelServiceError(400, ERR_400_INVALID_METHOD)
-        user.set_password(new_password)
-        update_fields = ["password"]
-        if was_anonymous:
-            update_fields += ["is_anonymous", "auth_type", "username"]
-        user.save(update_fields=update_fields)
+        with transaction.atomic(using=router.db_for_write(get_user_model())):
+            lock_active(user, holds=kind)
+            fields = ["password"]
+            if kind and user.is_anonymous:
+                promote_anonymous_session(user, auth_type=kind)
+                fields += PROMOTED
+            user.set_password(new_password)
+            save_account(user, *fields)
         cls._revoke_all_sessions(user)
         return user
 
@@ -479,7 +496,15 @@ class PasswordService:
     @classmethod
     def reset_verify(cls, *, email=None, phone=None, code: str, new_password: str):
         """Verify OTP and reset password. Returns User. Raises StapelServiceError."""
-        from stapel_auth.accounts import users_by_email, users_by_phone
+        from django.contrib.auth import get_user_model
+        from django.db import router, transaction
+
+        from stapel_auth.accounts import (
+            lock_active,
+            save_account,
+            users_by_email,
+            users_by_phone,
+        )
         from stapel_auth.errors import ERR_404_USER_FOR_RESET
         from stapel_auth.sessions.guard import account_disabled_error
 
@@ -498,7 +523,9 @@ class PasswordService:
         denied = account_disabled_error(user)
         if denied is not None:
             raise denied
-        user.set_password(new_password)
-        user.save(update_fields=["password"])
+        with transaction.atomic(using=router.db_for_write(get_user_model())):
+            lock_active(user, holds="email" if email else "phone")
+            user.set_password(new_password)
+            save_account(user, "password")
         cls._revoke_all_sessions(user)
         return user

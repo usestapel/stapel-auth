@@ -213,6 +213,8 @@ class LoginGrantService:
             return user, False
         if not data.get('create_if_missing'):
             return None
+        from django.contrib.auth.hashers import make_password
+
         from stapel_auth.accounts import create_account, mark_released
 
         released = release_contact('email', email) if proved else 0
@@ -221,10 +223,9 @@ class LoginGrantService:
             email=email,
             auth_type='email',
             is_email_verified=proved,
+            password=make_password(None),
         )
         mark_released(user, released)
-        user.set_unusable_password()
-        user.save(update_fields=['password'])
         return user, True
 
 

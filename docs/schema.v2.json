@@ -4808,6 +4808,20 @@
               "error.400.wrong_password"
             ]
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-stapel-errors": [
+              "error.401.account_disabled",
+              "error.401.invalid_credentials"
+            ]
+          },
           "403": {
             "content": {
               "application/json": {
@@ -13357,7 +13371,7 @@
           },
           "outcome": {
             "type": "string",
-            "description": "What the report may say — pending, complete, or incomplete. Never complete while an owner is unanswered or completeness was waived",
+            "description": "What the report may say — pending, complete, or incomplete. Never complete while an owner is unanswered or completeness was waived; incomplete also when an account closure completed while the issuer was not confirmed",
             "example": "incomplete"
           },
           "completed_at": {

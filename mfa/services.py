@@ -77,6 +77,24 @@ def _emit_mfa_transition(user, event: str, factor: str) -> None:
     )
 
 
+def clear_enrollment_demand(user) -> None:
+    """The account has a strong factor: the first-login step is done."""
+    from django.contrib.auth import get_user_model
+    from django.db import router, transaction
+
+    from stapel_auth.accounts import lock_row, save_account
+
+    User = get_user_model()
+    # Its own copy of the row: a sign-in that calls this still has to compare
+    # the password it checked with the stored one.
+    row = User._base_manager.filter(pk=user.pk).first()
+    with transaction.atomic(using=router.db_for_write(User)):
+        if row is not None and lock_row(row) and row.mfa_enrollment_required:
+            row.mfa_enrollment_required = False
+            save_account(row, "mfa_enrollment_required")
+    user.mfa_enrollment_required = False
+
+
 def _after_strong_factor_activation(user, factor: str, had_strong: bool) -> None:
     """Post-activation bookkeeping, inside the caller's atomic block.
 
@@ -88,8 +106,7 @@ def _after_strong_factor_activation(user, factor: str, had_strong: bool) -> None
     from stapel_auth.events import EVENT_USER_MFA_ENABLED
 
     if getattr(user, "mfa_enrollment_required", False):
-        user.mfa_enrollment_required = False
-        user.save(update_fields=["mfa_enrollment_required"])
+        clear_enrollment_demand(user)
     if not had_strong and _has_strong_mfa(user):
         _emit_mfa_transition(user, EVENT_USER_MFA_ENABLED, factor)
 

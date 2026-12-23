@@ -95,6 +95,22 @@ def promote_anonymous_session(user, *, auth_type: str) -> None:
     user.upgrade_username_from_anonymous()
 
 
+def _refuse_changed_guest(guest_id) -> None:
+    """Take the guest's row lock and refuse one that is gone, inactive or
+    registered by now: such a row is not folded into another account."""
+    from django.contrib.auth import get_user_model
+
+    from stapel_auth.accounts import lock_row
+    from stapel_auth.sessions.guard import account_disabled_error, stale_credential_error
+
+    guest = get_user_model()(pk=guest_id)
+    if not lock_row(guest) or (guest.is_active and not guest.is_anonymous):
+        raise stale_credential_error(guest, None)
+    denied = account_disabled_error(guest)
+    if denied is not None:
+        raise denied
+
+
 def merge_anonymous_into(
     guest_id,
     survivor,
@@ -130,7 +146,8 @@ def merge_anonymous_into(
 
     Returns the surviving user. Raises ``ValueError``, having written nothing,
     when the guest IS the survivor: that row is promoted, never merged. Raises
-    the ``account_disabled`` denial, likewise, when the survivor is inactive.
+    the ``account_disabled`` denial, likewise, when either row is inactive, and
+    ``invalid_credentials`` when the guest is gone or registered by now.
 
     **The ledger.** A :class:`~stapel_auth.models.UserMerge` row is written in
     THIS transaction. The event is the instruction; the row is the record. A
@@ -162,20 +179,18 @@ def merge_anonymous_into(
     # happen, which would be worse than no record because it would be
     # trusted.
     with transaction.atomic():
-        from stapel_auth.accounts import lock_active
+        from stapel_auth.accounts import VERIFIED_FLAGS, claim_by_proof, lock_active
 
-        lock_active(survivor)
+        holds = next((k for k, flag in VERIFIED_FLAGS.items() if flag == verified_flag), None)
+        lock_active(survivor, holds=holds)
+        _refuse_changed_guest(guest_id)
         if verified_flag:
-            from stapel_auth.accounts import claim_by_proof
-
+            # Saved BEFORE the emit: any projection event the observer raises
+            # for the survivor lands in the outbox first, so a consumer learns
+            # of this account before being told to reassign rows onto it.
             claim_by_proof(
-                survivor, verified_flag, save=False,
-                request=request, signup_context=signup_context,
+                survivor, verified_flag, request=request, signup_context=signup_context,
             )
-        # Save BEFORE the emit: any projection event the observer raises for
-        # the survivor lands in the outbox first, so a consumer learns of this
-        # account before being told to reassign rows onto it.
-        survivor.save()
         emit(  # emit-check: ok — this block IS the atomic that performs the deletion below
             EVENT_USER_MERGED,
             {
@@ -205,9 +220,6 @@ def merge_anonymous_into(
         # inseparable.
         from django.contrib.auth import get_user_model
 
-        from stapel_auth.sessions.services import lock_user
-
-        lock_user(guest_id)  # before its sessions, which the delete removes first
         get_user_model().objects.filter(id=guest_id).delete()
     return survivor
 
@@ -1088,19 +1100,22 @@ class AuthenticatorChangeService:
         to be — a hand-rolled, best-effort publish right after the save —
         and this was the only place in the library that made it, which is
         why a notification service's contact mirror held nothing but the
-        accounts that had changed an address. ``user.save()`` below is now
+        accounts that had changed an address. The save below is now
         itself the trigger: the observer in
         :mod:`stapel_auth.contact_projection` sees the write and emits
         through the transactional outbox, here and on the ten registration
         paths that were silent.
         """
+        from stapel_auth.accounts import VERIFIED_FLAGS, lock_active, save_account
+
+        lock_active(user)
         if change_type == 'phone':
             user.phone = new_value
             user.is_phone_verified = True
         else:
             user.email = new_value
             user.is_email_verified = True
-        user.save()
+        save_account(user, change_type, VERIFIED_FLAGS[change_type])
 
     @staticmethod
     def _invalidate_all_tokens(user):

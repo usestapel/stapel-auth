@@ -114,6 +114,7 @@ from stapel_auth.sessions.serializers import (
 from stapel_auth.signup import notify_user_signed_up
 from stapel_auth.signup_context import signup_context_from_body, signup_context_from_query
 from stapel_auth.accounts import (
+    PROMOTED,
     account_for_proof,
     holder_for_proof,
     claim_by_proof,
@@ -124,6 +125,7 @@ from stapel_auth.accounts import (
     lock_active,
     mark_released,
     release_contact,
+    save_account,
     users_by_contact,
     was_released_elsewhere,
 )
@@ -859,6 +861,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
                 if request_user and not request_user.is_anonymous:
                     # CASE: Authenticated non-anonymous user adding/changing email
+                    lock_active(request_user)
                     if contact_taken("email", email, exclude=request_user):
                         # Email belongs to another account - should not happen (checked in request)
                         return StapelErrorResponse(409, ERR_409_EMAIL_TAKEN)
@@ -873,11 +876,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         return StapelErrorResponse(403, ERR_403_CHANGE_REQUIRES_CURRENT)
 
                     # Update current user's email
-                    lock_active(request_user)
                     release_contact("email", email, keep=request_user)
                     request_user.email = email
                     request_user.is_email_verified = True
-                    request_user.save()
+                    save_account(request_user, "email", "is_email_verified")
                     user = request_user
                     auth_status = AuthStatus.MODIFIED
 
@@ -909,7 +911,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         request_user.email = email
                         request_user.is_email_verified = True
                         promote_anonymous_session(request_user, auth_type="email")
-                        request_user.save()
+                        save_account(request_user, "email", "is_email_verified", *PROMOTED)
                         notify_user_signed_up(
                             request_user, request=request, was_guest=True,
                             signup_context=signup_context,
@@ -1278,6 +1280,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
                 if request_user and not request_user.is_anonymous:
                     # CASE: Authenticated non-anonymous user adding/changing phone
+                    lock_active(request_user)
                     if contact_taken("phone", phone, exclude=request_user):
                         # Phone belongs to another account - should not happen (checked in request)
                         return StapelErrorResponse(409, ERR_409_PHONE_TAKEN)
@@ -1292,11 +1295,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         return StapelErrorResponse(403, ERR_403_CHANGE_REQUIRES_CURRENT)
 
                     # Update current user's phone
-                    lock_active(request_user)
                     release_contact("phone", phone, keep=request_user)
                     request_user.phone = phone
                     request_user.is_phone_verified = True
-                    request_user.save()
+                    save_account(request_user, "phone", "is_phone_verified")
                     user = request_user
                     auth_status = AuthStatus.MODIFIED
 
@@ -1327,7 +1329,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         request_user.phone = phone
                         request_user.is_phone_verified = True
                         promote_anonymous_session(request_user, auth_type="phone")
-                        request_user.save()
+                        save_account(request_user, "phone", "is_phone_verified", *PROMOTED)
                         notify_user_signed_up(
                             request_user, request=request, was_guest=True,
                             signup_context=signup_context,
@@ -2007,7 +2009,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             guest.avatar = avatar
             guest.is_email_verified = email_verified
             promote_anonymous_session(guest, auth_type="oauth")
-            guest.save()
+            save_account(
+                guest, "email", "is_email_verified", "oauth_provider", "oauth_id", "avatar", *PROMOTED
+            )
             notify_user_signed_up(
                 guest, request=request, was_guest=True, signup_context=signup_context
             )

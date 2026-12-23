@@ -521,15 +521,34 @@ def _single_user_for(email: str, *, proved: bool = False):
 
 def _sync_names_from_idp(user, attrs: dict) -> None:
     """Fill in a name the IdP knows and this account does not."""
-    changed = False
-    if attrs.get('first_name') and not user.first_name:
-        user.first_name = attrs['first_name']
-        changed = True
-    if attrs.get('last_name') and not user.last_name:
-        user.last_name = attrs['last_name']
-        changed = True
-    if changed:
-        user.save(update_fields=['first_name', 'last_name'])
+    from django.contrib.auth import get_user_model
+    from django.db import router, transaction
+
+    from .accounts import lock_active, save_account
+
+    with transaction.atomic(using=router.db_for_write(get_user_model())):
+        lock_active(user)
+        missing = [
+            name for name in ('first_name', 'last_name')
+            if attrs.get(name) and not getattr(user, name)
+        ]
+        for name in missing:
+            setattr(user, name, attrs[name])
+        if missing:
+            save_account(user, *missing)
+
+
+def _returning(user, attrs: dict):
+    """The answer for an account the identity already names. An inactive one
+    is handed back unchanged: the view refuses it."""
+    from .sessions.guard import SessionIssuanceDenied
+
+    try:
+        _sync_names_from_idp(user, attrs)
+    except SessionIssuanceDenied as denied:
+        if denied.stale:
+            raise
+    return user, False
 
 
 class SSOUserService:
@@ -587,11 +606,8 @@ class SSOUserService:
                 )
             except OrgMembership.DoesNotExist:
                 known = None
-            if known is not None and not known.user.is_active:
-                return known.user, False  # the view refuses it
             if known is not None:
-                _sync_names_from_idp(known.user, attrs)
-                return known.user, False
+                return _returning(known.user, attrs)
 
         # 2. No identity here yet: link to the one existing account this
         #    address names, if the org may claim it, or provision. Who holds
@@ -634,10 +650,10 @@ class SSOUserService:
                         membership.sso_subject_id = subject_id
                         membership.save(update_fields=['sso_subject_id'])
         except SessionIssuanceDenied as denied:
-            # Deactivated since it was read. Everything above is rolled back.
-            if denied.user is None:
+            # Changed since it was read. Everything above is rolled back.
+            if denied.stale:
                 raise
-            return denied.user, False  # the view refuses it
+            return denied.user, False  # inactive: the view refuses it
         except IntegrityError as conflict:
             if not subject_id:
                 raise
@@ -656,8 +672,7 @@ class SSOUserService:
                 "SSO first-login race on org=%s: the identity was already "
                 "committed, returning the winner's account.", org.slug,
             )
-            _sync_names_from_idp(winner.user, attrs)
-            return winner.user, False
+            return _returning(winner.user, attrs)
 
         return user, created
 
@@ -667,15 +682,19 @@ class SSOUserService:
         from .registration import require_registration_open
 
         from stapel_auth.accounts import (
+            PROMOTED,
             accepts_proof,
             claim_by_proof,
             lock_active,
             mark_released,
             release_contact,
+            save_account,
             yields_to_proof,
         )
 
         proved = _proves_mailbox(org, attrs)
+        if existing is not None:
+            lock_active(existing, holds='email')
         if existing is not None and proved and not accepts_proof(existing, 'email', vouched_by=org):
             # That row only claimed the address; this login gets its own.
             require_registration_open('sso')
@@ -694,6 +713,7 @@ class SSOUserService:
             lock_active(request_user)
             if proved:
                 release_contact('email', attrs['email'], keep=request_user)
+            changed = ['email', 'is_email_verified', *PROMOTED]
             request_user.email = attrs['email']
             # What an organisation without a domain still has: a guest it
             # promotes carries a verified address, unless its IdP denies it.
@@ -703,10 +723,12 @@ class SSOUserService:
             )
             if attrs.get('first_name'):
                 request_user.first_name = attrs['first_name']
+                changed.append('first_name')
             if attrs.get('last_name'):
                 request_user.last_name = attrs['last_name']
+                changed.append('last_name')
             promote_anonymous_session(request_user, auth_type='sso')
-            request_user.save()
+            save_account(request_user, *changed)
             return request_user, True
 
         from stapel_auth.accounts import create_account
