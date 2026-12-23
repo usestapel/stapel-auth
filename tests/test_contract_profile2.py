@@ -57,8 +57,8 @@ def test_sign_in_operations_are_public(v2, method, path):
     assert {} in v2["paths"][V1 + path][method]["security"]
 
 
-def test_inversion_profile1_marked_password_sign_in_auth_required(v1):
-    assert {} not in v1["paths"][V1 + "/password/login/"]["post"]["security"]
+def test_inversion_profile1_marked_oauth_sign_in_auth_required(v1):
+    assert {} not in v1["paths"][V1 + "/oauth/login/"]["post"]["security"]
 
 
 def test_the_contact_routes_declare_themselves_public_in_both_profiles(v1):
