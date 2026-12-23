@@ -17,7 +17,7 @@ from rest_framework.test import APIClient
 from stapel_auth import tasks
 from stapel_auth.models import AuthenticatorChangeRequest
 from stapel_auth.tests.test_account_handover import (
-    AUTH, CONTACT, EMAIL, OTHER, PHONE, _otp, _register,
+    AUTH, CONTACT, EMAIL, OTHER, PASSWORD, PHONE, _otp, _register,
 )
 
 User = get_user_model()
@@ -105,6 +105,34 @@ def test_a_new_row_is_stored_as_given(kind, verified):
     user.save()
     stored = User.objects.get(pk=user.pk)
     assert getattr(stored, kind) == CONTACT[kind] and getattr(stored, flag) is bool(verified)
+
+
+@pytest.mark.parametrize("make", ["create_user", "create_superuser"])
+@pytest.mark.parametrize("flags", [{}, {"is_email_verified": True, "is_phone_verified": True}])
+def test_the_managers_store_a_contact_as_given(make, flags):
+    user = getattr(User.objects, make)("made", EMAIL, PASSWORD, phone=PHONE, **flags)
+    stored = User.objects.get(pk=user.pk)
+    assert (stored.email, stored.phone) == (EMAIL, PHONE)
+    assert stored.is_email_verified == stored.is_phone_verified == bool(flags)
+
+
+@pytest.mark.parametrize("required", [[], ["email"]])
+def test_createsuperuser_makes_an_account_that_signs_in(monkeypatch, required):
+    """Django's command reads the fields of ``REQUIRED_FIELDS`` alone; the
+    stock user model has none, so there the e-mail variable is not read."""
+    from django.core.management import call_command
+
+    monkeypatch.setattr(User, "REQUIRED_FIELDS", required)
+    for name, value in (("USERNAME", "root"), ("EMAIL", EMAIL), ("PASSWORD", PASSWORD)):
+        monkeypatch.setenv(f"DJANGO_SUPERUSER_{name}", value)
+    call_command("createsuperuser", interactive=False, verbosity=0)
+    stored = User.objects.get(username="root")
+    assert stored.is_superuser and not stored.is_email_verified
+    assert stored.email == (EMAIL if required else None)
+    resp = APIClient().post(reverse("password_login"), {"login": "root", "password": PASSWORD})
+    assert resp.status_code == 200, resp.content
+    stored.refresh_from_db()
+    assert stored.email == (EMAIL if required else None)
 
 
 @KINDS

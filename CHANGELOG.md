@@ -213,6 +213,12 @@ Upgrading
   the same save. The guard applies to saves of an existing row that name a contact
   in `update_fields` without its verified flag; creating a row and full saves are
   unaffected.
+- The guard drops a contact coming from a token and a contact written to an
+  existing row without its verified flag; creating a row by an operator (manager,
+  constructor, `createsuperuser`) stores the contact it is given, unverified unless
+  the flag is set. As before, `createsuperuser` does not read
+  `DJANGO_SUPERUSER_EMAIL` while the user model's `REQUIRED_FIELDS` is empty, which
+  is stapel-core's default.
 - Pending phone/e-mail changes from earlier releases have no proof. The first
   run of `execute_pending_changes` rejects them and tells the account; the owner
   can start again while the axis is on.
