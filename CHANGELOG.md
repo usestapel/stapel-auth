@@ -219,6 +219,18 @@ Upgrading
   before, `createsuperuser` does not read
   `DJANGO_SUPERUSER_EMAIL` while the user model's `REQUIRED_FIELDS` is empty, which
   is stapel-core's default.
+- A host that signs people in through python-social-auth's own pipeline
+  (`social_core.pipeline.user.create_user`, `user_details`): this package has no
+  step for it. A new account gets the provider's e-mail, unverified. A later
+  sign-in does not touch the e-mail, not even an empty one: the pipeline protects
+  the field. With `SOCIAL_AUTH_NO_DEFAULT_PROTECTED_USER_FIELDS` on,
+  social-auth-app-django 8.3 names the e-mail in `update_fields`, so it is not
+  stored. Change 6 applies to these accounts: if the person signs in by e-mail
+  code, they get another account, and the earlier one loses the e-mail and still
+  opens through the provider; `would_lose_email` counts them. To avoid both, add a
+  step of your own after `user_details` that saves `email` and `is_email_verified`
+  together when the provider says the address is verified and no other account
+  holds it (`accounts.contact_taken`). The OAuth routes of this package do not use that pipeline.
 - Pending phone/e-mail changes from earlier releases have no proof. The first
   run of `execute_pending_changes` rejects them and tells the account; the owner
   can start again while the axis is on.
