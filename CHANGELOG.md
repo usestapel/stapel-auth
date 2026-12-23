@@ -302,7 +302,7 @@ What an existing deployment will see. "Audit" is the count of
 | 14 | Provisioning with an address in use | The issued account has no e-mail; look for the INFO line. Some refused first SSO logins now succeed | none |
 | 15 | Names and contacts in use | 409 instead of 500; generated usernames | none |
 | 16 | No mock code for a contact of a staff account | On a stage with mock codes, such a contact needs a real one | none |
-| 17 | An expired access is not "signed out" when a contact is proved | A client that sends no `for_current_account` and refreshes on 401 confirms for its own account; one that does not refresh shows an error until it signs out. A call with no credential, a live access or a dead cookie: unchanged | none |
+| 17 | An expired access is not "signed out" when a contact is proved | A client that sends no `for_current_account` and refreshes on 401 confirms for its own account; one that does not refresh shows an error until it signs out. A bearer that does not authenticate is a 401. With no credential, a live access or a dead cookie nothing changes | none |
 
 ## [0.57.1] — 2026-12-16
 
