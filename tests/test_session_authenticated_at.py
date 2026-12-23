@@ -321,7 +321,7 @@ SESSION_CREATORS = {
     "sessions/services.py::create": "the one ORM writer: resolve_authenticated_at(the required keyword)",
     "sessions/services.py::create_for_pair": "passes its own required keyword on",
     "sessions/views.py::_issue_session_tokens": "from the declared SessionPath (INTERACTIVE / DERIVED / none)",
-    "qr/views.py::qr_status": "inherited from the session that confirmed the login request",
+    "qr/views.py::_create_polled_session": "inherited from the session that confirmed the login request",
     "password/views.py::change_otp_verify": "INTERACTIVE_NOW: the OTP code verified in this request",
 }
 
