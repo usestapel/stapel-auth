@@ -284,8 +284,10 @@ Upgrading
   people to confirm.
 - `self_merged_ledger_rows` above 0: each row is an account an earlier release
   removed when a guest confirmed the contact it already held. The record has its id,
-  the time and the door, not its contacts. The account and what `auth` kept with it
-  come back only from a backup; rows of other services keep its id.
+  the time and the door. Its e-mail, phone and username can still be in the
+  `user.created` / `user.updated` events of the outbox, or in a service that mirrors
+  accounts. What `auth` kept with it (passkeys, linked sign-ins, memberships) comes
+  back only from a backup. Rows of other services keep its id.
 - The database does not enforce unique e-mails. When several accounts carry the
   address that is proved, the verified one is taken, then the oldest;
   `auth_email_duplicates` lists them.
