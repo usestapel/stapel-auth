@@ -6,9 +6,10 @@ registered in ``apps.ready()`` both reach. Two callers, one implementation —
 a monolith and a fleet erase the same rows the same way, and there is no
 second erasure to drift.
 """
+from django.contrib.auth import get_user_model
 from stapel_core.gdpr import GDPRProvider
 
-from .erasure import erase_subject, store_reregistration_hashes, user_identifiers
+from .erasure import erase_subject, login_attempts_of, store_reregistration_hashes, user_identifiers
 
 
 class AuthGDPRProvider(GDPRProvider):
@@ -16,9 +17,8 @@ class AuthGDPRProvider(GDPRProvider):
 
     def export(self, user_id: int) -> dict:
         from .models import (
-            AuthAuditLog, AuthenticatorChangeRequest, LoginAttempt,
-            OrgMembership, PasskeyCredential, ReleasedLogin, TOTPDevice,
-            UserSession,
+            AuthAuditLog, AuthenticatorChangeRequest, OrgMembership,
+            PasskeyCredential, ReleasedLogin, TOTPDevice, UserSession,
         )
         sessions = list(UserSession.objects.filter(user_id=user_id).values(
             'device_name', 'device_type', 'created_at', 'last_used_at', 'expires_at', 'is_revoked',
@@ -29,9 +29,8 @@ class AuthGDPRProvider(GDPRProvider):
         totp = list(TOTPDevice.objects.filter(user_id=user_id).values(
             'is_active', 'created_at', 'confirmed_at',
         ))
-        login_attempts = list(LoginAttempt.objects.filter(
-            identifier__in=self._user_identifiers(user_id),
-        ).values('attempt_type', 'ip_address', 'user_agent', 'created_at'))
+        user = get_user_model().objects.filter(pk=user_id).first()
+        login_attempts = list(login_attempts_of(user_id, user).values('attempt_type', 'ip_address', 'user_agent', 'created_at'))
         audit_logs = list(AuthAuditLog.objects.filter(user_id=user_id).values(
             'event_type', 'ip_address', 'created_at',
         ))

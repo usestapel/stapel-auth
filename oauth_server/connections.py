@@ -67,7 +67,7 @@ from django.utils import timezone
 
 from stapel_auth.sessions.services import lock_user
 
-from .models import Connection, DelegatedMint
+from .models import AuthorizationTransaction, Connection, DelegatedMint
 
 log = logging.getLogger(__name__)
 
@@ -856,11 +856,13 @@ def end_for_user(user_id, reason: str, *, approved_sid=None, actor=None) -> int:
 
 def erase_for_user(user_id) -> int:
     """Erasure: end every connection of the user (so what they minted is
-    blacklisted), then delete the rows with their mints and activity."""
+    blacklisted), then delete the rows with their mints and activity, and the
+    consent pages the user left open."""
     end_for_user(user_id, ACCOUNT_ERASED)
     with transaction.atomic(using=_db()):
         clear_activity_locked(user_id)
         deleted, _ = Connection.objects.filter(user_id=user_id).delete()
+        AuthorizationTransaction.objects.filter(user_id=user_id).delete()
     return deleted
 
 

@@ -60,7 +60,7 @@ def erase_subject(subject_type: str, subject_key, workspace_id=None) -> dict | N
     not one this module claims, so the caller owes no receipt (stapel-gdpr
     creates a part only for owners that claim the type).
 
-    Idempotent: every row is deleted by user id, so a redelivery matches
+    Idempotent: what was deleted is not found again, so a redelivery matches
     nothing and receipts its zeroes rather than pretending the work
     happened twice. ``workspace_id`` is accepted and ignored — an account
     request may carry it as a partition hint for owners that need one, and
@@ -88,18 +88,16 @@ def erase_subject(subject_type: str, subject_key, workspace_id=None) -> dict | N
     from stapel_auth.otp.services import email_code_store, phone_code_store
 
     from .models import (
-        AuthAuditLog, AuthenticatorChangeRequest, LinkedOAuthAccount,
-        LoginAttempt, OrgMembership, PasskeyCredential, RefreshTokenTracker,
-        ReleasedLogin, SignupAttribution, StaffRoleAssignment, TOTPDevice, UserSession,
-        VerificationPreference,
+        AuthenticatorChangeRequest, LinkedOAuthAccount, OrgMembership,
+        PasskeyCredential, RefreshTokenTracker, ReleasedLogin, SignupAttribution,
+        StaffRoleAssignment, TOTPDevice, UserSession, VerificationPreference,
     )
 
-    # Before anything is destroyed: the identifiers the login-attempt rows
-    # are keyed on, and the hashes that outlive the account.
+    # Before anything is destroyed: the identifiers pending codes are kept
+    # under, and the hashes that outlive the account.
     user = get_user_model().objects.filter(pk=key).first()
     email = (user.email or '') if user is not None else ''
     phone = str(getattr(user, 'phone', '') or '') if user is not None else ''
-    identifiers = [value for value in (email, phone) if value]
     store_reregistration_hashes(key)
     # Third-party connections end first, so every credential minted under
     # them is revoked or blacklisted before the rows go.
@@ -113,16 +111,19 @@ def erase_subject(subject_type: str, subject_key, workspace_id=None) -> dict | N
     if phone:
         phone_code_store.discard(phone)
 
+    # While the rows they are found by still exist: the change requests, the
+    # merge ledger, and the sessions (deleting one unlinks its audit rows).
+    login_attempts = _delete_rows(login_attempts_of(key, user))
+    audit_log = _delete_rows(audit_rows_of(key, user))
+
     counts = {
         'refresh_tokens':          _deleted(RefreshTokenTracker, user_id=key),
         'sessions':                _deleted(UserSession, user_id=key),
         'totp_devices':            _deleted(TOTPDevice, user_id=key),
         'passkeys':                _deleted(PasskeyCredential, user_id=key),
         'authenticator_changes':   _deleted(AuthenticatorChangeRequest, user_id=key),
-        'login_attempts': (
-            _deleted(LoginAttempt, identifier__in=identifiers) if identifiers else 0
-        ),
-        'audit_log':               _deleted(AuthAuditLog, user_id=key),
+        'login_attempts':          login_attempts,
+        'audit_log':               audit_log,
         'sso_memberships':         _deleted(OrgMembership, user_id=key),
         # Not touched before 0.25.0, and the reason a receipt for this owner
         # would have been a lie: the linked provider accounts are the
@@ -145,13 +146,55 @@ def erase_subject(subject_type: str, subject_key, workspace_id=None) -> dict | N
     return counts
 
 
-def user_identifiers(user_id) -> list[str]:
-    """The email/phone a subject's login attempts are keyed on.
+def login_attempts_of(key, user=None):
+    """The ``LoginAttempt`` rows of one account, as a queryset.
 
-    Read before the erasure, because ``LoginAttempt`` rows carry the
-    identifier that was typed and no user id at all — the whole point of a
-    table that must record attempts by people who never signed in.
+    The table has no user column: ``identifier`` is the contact that was typed,
+    or the account id at the doors that know the account and no contact (guest,
+    OAuth). So: the account's id, the ids of the guests merged into it, its
+    e-mail (in any letter case) and phone, and a contact it had before a
+    completed change, up to the time of that change (it may be somebody else's
+    since). *user* is the stored account, or None when its row is gone.
     """
+    from django.db.models import Q
+
+    from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus, LoginAttempt, UserMerge
+
+    ids = {str(key)}
+    if user is not None:
+        ids |= {str(user.pk), *map(str, UserMerge.absorbed_by(user.pk))}
+    found = Q(identifier__in=ids)
+    for contact in user_identifiers(key):
+        found |= Q(identifier__iexact=contact)
+    earlier = AuthenticatorChangeRequest.objects.filter(
+        user_id=key, change_type__in=('email', 'phone'),
+        status=AuthenticatorChangeStatus.COMPLETED, completed_at__isnull=False,
+    ).exclude(old_value='')
+    for contact, until in earlier.values_list('old_value', 'completed_at'):
+        found |= Q(identifier__iexact=contact, created_at__lte=until)
+    return LoginAttempt.objects.filter(found)
+
+
+def audit_rows_of(key, user=None):
+    """The ``AuthAuditLog`` rows of one account, as a queryset: its own, and
+    those of no account that belong to one of its sessions or name what was
+    typed at a refused sign-in (its e-mail, phone or username). Rows of another
+    account stay with that account."""
+    from django.db.models import Q
+
+    from .models import AuthAuditLog
+
+    nobody = Q(session__user_id=key)
+    typed = user_identifiers(key)
+    if user is not None and user.get_username():
+        typed.append(user.get_username())
+    for value in typed:
+        nobody |= Q(metadata__identifier__iexact=value)
+    return AuthAuditLog.objects.filter(Q(user_id=key) | Q(user__isnull=True) & nobody)
+
+
+def user_identifiers(user_id) -> list[str]:
+    """The email/phone the account holds now; ``[]`` for no such account."""
     from django.contrib.auth import get_user_model
 
     User = get_user_model()
@@ -258,9 +301,13 @@ def _deleted(model, **lookup) -> int:
     breakdown beside it is the honest number for this model, so a count
     never inflates itself with somebody else's rows.
     """
-    _, per_model = model.objects.filter(**lookup).delete()
-    return per_model.get(model._meta.label, 0)
+    return _delete_rows(model.objects.filter(**lookup))
 
 
-__all__ = ['OWNER', 'SUBJECT_TYPES', 'erase_subject', 'store_reregistration_hashes',
+def _delete_rows(rows) -> int:
+    _, per_model = rows.delete()
+    return per_model.get(rows.model._meta.label, 0)
+
+
+__all__ = ['OWNER', 'SUBJECT_TYPES', 'audit_rows_of', 'erase_subject', 'login_attempts_of', 'store_reregistration_hashes',
            'user_identifiers']
