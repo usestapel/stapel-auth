@@ -131,6 +131,7 @@ def signed_in_client(db, settings):
     not used is ``None``.
     """
     from django.contrib.auth import get_user_model
+    from django.contrib.auth.hashers import make_password
     from rest_framework.test import APIClient
 
     from stapel_auth.accounts import create_account
@@ -150,16 +151,16 @@ def signed_in_client(db, settings):
         # turns on STAPEL_JWT_COOKIE_CSRF; harmless when it is off.
         client.credentials(HTTP_X_REQUESTED_WITH="XMLHttpRequest")
 
+        password = f"Pw-{secrets.token_urlsafe(16)}"
         if not registers and not User.objects.filter(**{field: who}).exists():
-            create_account(**{field: who, f"is_{field}_verified": True, "auth_type": door})
+            create_account(**{
+                field: who, f"is_{field}_verified": True, "auth_type": door,
+                "password": make_password(password if door == "password" else None),
+            })
         if door == "password":
-            password = f"Pw-{secrets.token_urlsafe(16)}"
             if registers:
                 _posted(client, "password_register", who, {"email": who, "password": password})
             else:
-                user = User.objects.get(email=who)
-                user.set_password(password)
-                user.save(update_fields=["password"])
                 _posted(client, "password_login", who, {"login": who, "password": password})
         else:
             code = _mock_codes(settings, "SMS" if door == "phone" else "EMAIL")

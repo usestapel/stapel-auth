@@ -433,6 +433,7 @@ EMITTED_BY_CALLER = {
 
 #: Account-creating code that is not a self-serve sign-up, and why.
 NOT_SELF_SERVE = {
+    "testing.py::signed_in_client": "a pytest helper; where registration is off it prepares the account",
     "otp/views.py::AuthViewSet.anonymous": "guest enrolment",
     "functions.py::provision_user": "org provisioning",
     "login_grant/services.py::LoginGrantService._resolve": "invitation grant",
