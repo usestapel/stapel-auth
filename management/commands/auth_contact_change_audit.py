@@ -1,8 +1,12 @@
 """Count the rows each behaviour change of the contact rules touches. Read-only.
 
-Run it on the live database before and after the upgrade. A number in brackets
-is the behaviour change in the CHANGELOG entry (table "What an existing
-deployment will see").
+Run it on the live database with the new release installed and ``migrate`` done:
+it reads columns and a table that this package's migrations add. To have the
+numbers before the new release serves anybody, run ``migrate`` and then this
+command from the new image while the earlier release goes on serving; the
+migrations only add. Before ``migrate`` it says so and exits with code 4.
+A number in brackets is the behaviour change in the CHANGELOG entry of 0.58.0
+(table "What an existing deployment will see").
 
 Delayed changes written before the new value had to be proved [2]:
 
@@ -118,7 +122,7 @@ GROUPS = {
 class Command(BaseCommand):
     help = (
         "Count the rows each contact-rule change touches (no writes, no phone or e-mail in the "
-        "output). CHANGELOG numbers: [2] *_unproven; [5] *_phone*; [6] would_lose_credentials_*, *_email*, "
+        "output). Run it after `migrate` of this release; before it, exit code 4. CHANGELOG numbers: [2] *_unproven; [5] *_phone*; [6] would_lose_credentials_*, *_email*, "
         "guests_*, erased_accounts, self_merged_ledger_rows; *_inactive: would_lose_* released and "
         "left, refused_* refused until an operator acts; [7] privileged_*; [8] memberships_*; [9] issued_logins_*; [10] [11] "
         "organizations_*, sso_members_*; [13] sign_in_names_*, usernames_*."
@@ -128,6 +132,9 @@ class Command(BaseCommand):
         parser.add_argument("--json", action="store_true", help="Machine output with ids")
 
     def handle(self, *args, **options):
+        from stapel_auth.management.unmigrated import require_migrated
+
+        require_migrated("auth_contact_change_audit")
         self.counts, self.ids = Counter(), {name: [] for name in GROUPS}
         self.keep_ids = options["json"]
         self._change_requests()
