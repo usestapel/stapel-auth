@@ -78,17 +78,20 @@ def _leave_traces(user):
     device = {"ip_address": IP, "user_agent": AGENT}
     AuthAuditLog.objects.create(user=user, event_type="login_success", **device)
     AuthAuditLog.objects.create(session=session, event_type="logout", metadata={"user": str(user.pk)}, **device)
-    for identifier in (EMAIL.lower(), PHONE, USERNAME, EARLIER, EARLIER_PHONE):
-        AuthAuditLog.objects.create(event_type="login_failed", metadata={"identifier": identifier}, **device)
-    changed = AuthenticatorChangeRequest.objects.create(
-        user=user, change_type="email", old_value=EARLIER, new_value=EMAIL, status="completed",
-        completed_at=now + datetime.timedelta(minutes=1), **device,
-    )
-    AuthenticatorChangeRequest.objects.create(
-        user=user, change_type="phone", old_value=EARLIER_PHONE, new_value=PHONE, status="completed",
-        completed_at=now + datetime.timedelta(minutes=1), **device,
-    )
-    for identifier in (str(user.pk), EMAIL, EMAIL.lower(), PHONE, EARLIER):
+    def refused(*identifiers):
+        for identifier in identifiers:
+            AuthAuditLog.objects.create(event_type="login_failed", metadata={"identifier": identifier}, **device)
+
+    refused(EARLIER, EARLIER_PHONE)
+    _attempt(EARLIER)
+    changed = [
+        AuthenticatorChangeRequest.objects.create(
+            user=user, change_type=kind, old_value=old, new_value=new, status="completed",
+            completed_at=timezone.now(), **device,
+        ) for kind, old, new in (("email", EARLIER, EMAIL), ("phone", EARLIER_PHONE, PHONE))
+    ]
+    refused(EMAIL.lower(), PHONE, USERNAME)
+    for identifier in (str(user.pk), EMAIL, EMAIL.lower(), PHONE):
         _attempt(identifier)
     return changed
 
@@ -176,6 +179,14 @@ def test_refused_sign_ins_under_an_earlier_contact_are_erased(subject):
     assert AuthAuditLog.objects.filter(user=None, event_type="login_failed").count() == 5
     assert erase_subject("account", str(subject.pk))["audit_log"] == 3
     assert AuthAuditLog.objects.count() == 2
+
+
+def test_somebody_elses_username_is_not_the_phone(subject):
+    User.objects.create_user(username="13125550142", email="other@example.com")
+    for typed in ("13125550142", "+1 312 555 0142"):
+        AuthAuditLog.objects.create(event_type="login_failed", metadata={"identifier": typed}, ip_address=IP)
+    assert erase_subject("account", str(subject.pk))["audit_log"] == 1
+    assert AuthAuditLog.objects.get().metadata["identifier"] == "13125550142"
 
 
 def test_a_consent_page_left_open_is_erased(subject):

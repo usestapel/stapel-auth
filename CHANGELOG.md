@@ -34,7 +34,9 @@ Patch. No migration, no new setting, no change of a route or a body.
   person's username or a contact of theirs, earlier ones included (refused
   sign-ins), or belong to one of their sessions are removed too, and so are
   consent pages left open at the authorization server. A phone is found by its
-  digits, in any punctuation (Known limits). The data export lists the same sign-ins. What happens to
+  digits, in any punctuation. For a contact only the rows of the time the account
+  held it count: those of an earlier or a later holder stay, and the data export
+  does not list them (Known limits). The data export lists the same sign-ins. What happens to
   each table: MODULE.md, "Erasure, table by table".
 - Cancelling a delayed change at the moment it is applied no longer marks an
   applied change as cancelled: the answer is 404.
@@ -99,7 +101,10 @@ Patch. No migration, no new setting, no change of a route or a body.
 
 - An erasure does not find a refused sign-in under a phone that was typed without
   its country code, with an extension, a bracketed trunk zero, letters or digits
-  other than 0-9: the row keeps the name as it was typed. Nor an audit row of a
+  other than 0-9: the row keeps the name as it was typed. Nor sign-ins from before
+  the first recorded use of a contact by the account (a completed change, a code
+  accepted; the sign-up where there is neither): they are not attributed, because
+  the contact may have been another person's. Nor an audit row of a
   guest that was merged into another account. MODULE.md, "Erasure, table by table".
 
 ### Upgrade

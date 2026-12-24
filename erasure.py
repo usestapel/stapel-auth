@@ -113,8 +113,10 @@ def erase_subject(subject_type: str, subject_key, workspace_id=None) -> dict | N
 
     # While the rows they are found by still exist: the change requests, the
     # merge ledger, and the sessions (deleting one unlinks its audit rows).
-    login_attempts = _delete_rows(login_attempts_of(key, user))
-    audit_log = _delete_rows(audit_rows_of(key, user))
+    # Both are looked up before either is deleted: each table says since when
+    # the account held a contact.
+    attempts, audited = login_attempts_of(key, user), audit_rows_of(key, user)
+    login_attempts, audit_log = _delete_rows(attempts), _delete_rows(audited)
 
     counts = {
         'refresh_tokens':          _deleted(RefreshTokenTracker, user_id=key),
@@ -162,43 +164,156 @@ def login_attempts_of(key, user=None):
     ids = {str(key)}
     if user is not None:
         ids |= {str(user.pk), *map(str, UserMerge.absorbed_by(user.pk))}
-    return LoginAttempt.objects.filter(Q(identifier__in=ids) | _names_a_contact_of(key, 'identifier'))
+    return LoginAttempt.objects.filter(Q(identifier__in=ids) | _names_a_contact_of(user, 'identifier'))
 
 
 def audit_rows_of(key, user=None):
     """The ``AuthAuditLog`` rows of one account, as a queryset: its own, and
     those of no account that belong to one of its sessions or name what was
-    typed at a refused sign-in (its username, or a contact:
-    :func:`_names_a_contact_of`). Rows of another account stay with that
-    account."""
+    typed at a refused sign-in: a contact (:func:`_names_a_contact_of`) or its
+    username. Rows of another account stay with that account, and so do rows
+    that name another account's username, even one that reads like a phone."""
+    from django.contrib.auth import get_user_model
     from django.db.models import Q
 
     from .models import AuthAuditLog
 
-    nobody = Q(session__user_id=key) | _names_a_contact_of(key, 'metadata__identifier')
-    if user is not None and user.get_username():
-        nobody |= Q(metadata__identifier__iexact=user.get_username())
+    field = 'metadata__identifier'
+    nobody = Q(session__user_id=key)
+    if user is not None:
+        typed = _names_a_contact_of(user, field)
+        spelled = Q(pk__in=[])
+        for _, contact, _, _ in _holdings(user):
+            spelled |= _spelled('username', contact)
+        accounts = get_user_model().objects.filter(spelled)
+        for name in accounts.exclude(pk=user.pk).values_list('username', flat=True):
+            typed &= ~Q(**{f'{field}__iexact': name})
+        # A username that is a contact is the account's for as long as the contact.
+        if user.get_username() and _trail_is_whole(user) and not accounts.filter(pk=user.pk).exists():
+            typed |= Q(**{f'{field}__iexact': user.get_username(), 'created_at__gte': user.date_joined})
+        nobody |= typed
     return AuthAuditLog.objects.filter(Q(user_id=key) | Q(user__isnull=True) & nobody)
 
 
-def _names_a_contact_of(key, field):
-    """Rows whose *field* is a contact of the account: one it holds now, or one
-    it had before a completed change, up to the time of that change (it may be
-    somebody else's since)."""
+def _names_a_contact_of(user, field):
+    """Rows whose *field* is a contact of the account, written while it held
+    that contact (:func:`_holdings`): before and after, the contact may have
+    been somebody else's."""
     from django.db.models import Q
 
+    found = Q(pk__in=[])
+    for _, contact, since, until in _holdings(user) if user is not None else ():
+        if since is None:
+            continue
+        held = _spelled(field, contact) & Q(created_at__gte=since)
+        if until is not None:
+            held &= Q(created_at__lte=until)
+        given_up = _given_up_by_another(user, contact, until)
+        if given_up is not None:
+            held &= Q(created_at__gt=given_up)
+        found |= held
+    return found
+
+
+def _holdings(user):
+    """``(kind, contact, since, until)`` of every contact the account holds or
+    gave up in a completed change. *until* is None for one it holds now, *since*
+    None when the records do not say that it held the contact at all."""
+    held = [(kind, str(value), None) for kind in ('email', 'phone') if (value := getattr(user, kind, None))]
+    held += [
+        (change.change_type, change.old_value, change.completed_at)
+        for change in _completed_changes().filter(user_id=user.pk).exclude(old_value='')
+    ]
+    return [(kind, contact, _held_since(user, kind, contact, until), until) for kind, contact, until in held]
+
+
+def _held_since(user, kind, contact, until):
+    """When the account got *contact*, as far as the records say.
+
+    The completed change that gave it. Without one, the first sign-in or
+    confirmation by a code sent to it. Without that either, the contact came with
+    the sign-up (a password, a provider, an operator): the time of the sign-up,
+    unless the trail that would tell is gone (:func:`_trail_is_whole`).
+    When the account had another contact of this kind before, or lost one, only
+    what happened after that counts.
+    """
+    from django.db.models import Max
+
+    from .models import AuthAuditLog, AuthEventType, UserSignup
+
+    def before(rows, field):
+        return rows.filter(**{f'{field}__lt': until}) if until is not None else rows
+
+    changes = before(_completed_changes().filter(user_id=user.pk, change_type=kind), 'completed_at')
+    given = changes.filter(_spelled('new_value', contact)).aggregate(at=Max('completed_at'))['at']
+    lost = before(AuthAuditLog.objects.filter(
+        user_id=user.pk, event_type=AuthEventType.CONTACT_RELEASED, metadata__contact=kind,
+    ), 'created_at').aggregate(at=Max('created_at'))['at']
+    if given is not None and (lost is None or lost < given):
+        return given
+    had_another = [at for at in (lost, changes.aggregate(at=Max('completed_at'))['at']) if at is not None]
+    signed_up = (
+        UserSignup.objects.filter(user_id=user.pk).values_list('registered_at', flat=True).first()
+        or user.date_joined
+    )
+    proved = _first_proof(user, contact, max([user.date_joined, *had_another]), until)
+    if proved is not None or had_another or not _trail_is_whole(user):
+        return proved
+    return signed_up
+
+
+def _trail_is_whole(user) -> bool:
+    """False for an account that signed in and has no record of it: an erasure
+    was here before. An erasure is repeated (two paths lead to it, and events are
+    delivered again), and the repeat must not take a missing record for "held
+    since the sign-up"."""
+    from .models import AuthAuditLog
+
+    return user.last_login is None or AuthAuditLog.objects.filter(
+        user_id=user.pk,
+    ).exclude(event_type__in=('login_denied', 'login_failed')).exists()
+
+
+def _first_proof(user, contact, since, until):
+    """When this account first signed in or confirmed by a code sent to
+    *contact*. ``LoginAttempt`` does not say whose a sign-in was: the audit row
+    that the same request writes next, from the same device, does."""
+    import datetime
+
+    from .models import AuthAuditLog, LoginAttempt
+
+    rows = LoginAttempt.objects.filter(
+        _spelled('identifier', contact), attempt_type='success', created_at__gte=since,
+    )
+    if until is not None:
+        rows = rows.filter(created_at__lte=until)
+    for row in rows.order_by('created_at').iterator(chunk_size=200):
+        following = AuthAuditLog.objects.filter(
+            user__isnull=False, ip_address=row.ip_address, user_agent=row.user_agent[:500],
+            created_at__gte=row.created_at, created_at__lte=row.created_at + datetime.timedelta(seconds=10),
+        ).order_by('created_at').values_list('user_id', flat=True).first()
+        if following == user.pk:
+            return row.created_at
+    return None
+
+
+def _given_up_by_another(user, contact, until):
+    """When another account last gave *contact* up in a completed change."""
+    from django.db.models import Max
+
+    rows = _completed_changes().filter(_spelled('old_value', contact)).exclude(user_id=user.pk)
+    if until is not None:
+        rows = rows.filter(completed_at__lte=until)
+    return rows.aggregate(at=Max('completed_at'))['at']
+
+
+def _completed_changes():
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
 
-    found = Q(pk__in=[])
-    for contact in user_identifiers(key):
-        found |= _spelled(field, contact)
-    earlier = AuthenticatorChangeRequest.objects.filter(
-        user_id=key, change_type__in=('email', 'phone'),
+    return AuthenticatorChangeRequest.objects.filter(
+        change_type__in=('email', 'phone'),
         status=AuthenticatorChangeStatus.COMPLETED, completed_at__isnull=False,
-    ).exclude(old_value='')
-    for contact, until in earlier.values_list('old_value', 'completed_at'):
-        found |= _spelled(field, contact) & Q(created_at__lte=until)
-    return found
+    )
 
 
 #: What people put between the digits of a phone: blanks, brackets, dots,

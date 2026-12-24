@@ -346,8 +346,8 @@ The 200 body of `POST /{email,phone}/request/` carries `target` so a client can 
 | Table | What the erasure does |
 |---|---|
 | `user_sessions`, `user_session_access_tokens` (cascade), `refresh_token_tracker` | deleted |
-| `login_attempts` | deleted: rows under the account's id, the ids of guests merged into it, its e-mail (any letter case), its phone (by its digits), and a contact it had before a completed change, up to that change. Nothing in this package limits sign-ins by this table (the lockout keeps its own counters in the cache), so no blanked row is kept |
-| `auth_audit_log` | deleted: the account's rows, and rows of no account that belong to one of its sessions or carry its username or one of the same contacts, earlier ones included, as the name typed at a refused sign-in |
+| `login_attempts` | deleted: rows under the account's id, the ids of guests merged into it, its e-mail (any letter case), its phone (by its digits), and a contact it had before a completed change; for a contact only the rows of the time the account held it (below). The data export lists the same rows. Nothing in this package limits sign-ins by this table (the lockout keeps its own counters in the cache), so no blanked row is kept |
+| `auth_audit_log` | deleted: the account's rows, and rows of no account that belong to one of its sessions or carry its username or one of the same contacts as the name typed at a refused sign-in, for a contact within the same time. A row with the exact username of another account stays, even when that username reads like the phone |
 | `authenticator_change_requests`, `totp_devices`, `passkey_credentials`, `linked_oauth_accounts`, `verification_preferences`, `auth_released_logins`, `auth_signup_attribution`, `sso_org_memberships`, `staff_role_assignments` (held roles) | deleted |
 | authorization server: connections with their mints and activity, open consent pages | connections are ended (what they minted is revoked), then deleted; pages deleted |
 | `staff_role_assignments.assigned_by` | kept: the role is another person's; an id, no contact, no device |
@@ -358,8 +358,11 @@ The 200 body of `POST /{email,phone}/request/` carries `target` so a client can 
 | rows of another account that mention the same contact (its own changes, links, audit) | kept: they are that account's, and go with it |
 | the user row | not this package's: stapel-gdpr anonymizes it (`PRIMARY_IDENTITY_ERASURE`) |
 
+**Since when an account held a contact.** The completed change that gave it; without one, the first sign-in or confirmation by a code sent to it; without that, the sign-up (a contact that came with a password, a provider or an operator). In any case after the last completed change in which another account gave the contact up. It ends with the completed change that gave it up. Rows from outside that time may be another person's: they are neither deleted nor exported.
+
 Not found by an erasure:
 
+- a refused sign-in from before the first recorded use of the contact by the account: before the code that signed it up or confirmed the contact was accepted, wrong codes included. An account registered with a password that confirmed the contact by a code later counts from the code;
 - an audit row of a guest that was merged away. The merge removed its user id, and nothing in the row says whose it was;
 - a refused sign-in under a phone that was typed without its country code (`312 555 0142`, `8 912 …`), with an extension, with a bracketed trunk zero (`+44 (0)20 …`), with letters or with digits other than 0-9. The password doors record the name as it was typed, and such a spelling does not say whose number it is. Found are the digits with the country code, in any usual punctuation, after `+`, `00` or nothing.
 
