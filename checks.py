@@ -905,6 +905,62 @@ def check_the_owner_does_not_mirror_accounts(app_configs=None, **kwargs):
 __all__ += ["E034_OWNER_WRITES_TOKEN_CLAIMS", "check_the_owner_does_not_mirror_accounts"]
 
 
+E035_GDPR_CANNOT_ERASE_CONTACTS = "stapel_auth.E035"
+
+#: The first stapel-gdpr whose identity erasure saves the whole row.
+_GDPR_ERASES_WHOLE_ROW = (0, 8, 1)
+
+
+@checks.register("stapel_auth")
+def check_gdpr_can_erase_contacts(app_configs=None, **kwargs):
+    """E035 — an account closure would leave the e-mail and the phone behind.
+
+    stapel-gdpr before 0.8.1 anonymizes the user with ``save(update_fields=...)``
+    that names the contacts without their verified flags, and
+    ``accounts.keep_stored_identity`` keeps the stored contact on such a save.
+    The closure then stays ``deleting`` with an error in the log. An Error, not
+    a Warning: every closure fails, and the cause is an installed version or a
+    setting, which is fixed before the start without touching data. Silent with
+    any other ``PRIMARY_IDENTITY_ERASURE``, whose way of saving is not known here.
+    """
+    from importlib.metadata import PackageNotFoundError, version
+
+    from django.apps import apps
+    from stapel_core.conf import AppSettings
+
+    if not apps.is_installed("stapel_auth") or not apps.is_installed("stapel_gdpr"):
+        return []
+    try:
+        installed = version("stapel-gdpr")
+    except PackageNotFoundError:
+        return []
+    if _release(installed) >= _GDPR_ERASES_WHOLE_ROW:
+        return []
+    # Read as stapel-gdpr reads it, without importing that package.
+    configured = AppSettings("STAPEL_GDPR", defaults={"PRIMARY_IDENTITY_ERASURE": "anonymize"})
+    if (configured.PRIMARY_IDENTITY_ERASURE or "anonymize") != "anonymize":
+        return []
+    return [checks.Error(
+        f"stapel-gdpr {installed} cannot erase the e-mail and phone of an "
+        "account beside this stapel-auth: an account closure does not complete.",
+        hint="Use stapel-gdpr>=0.8.1. Where that is not possible yet, set "
+             'STAPEL_GDPR["PRIMARY_IDENTITY_ERASURE"] to '
+             '"stapel_core.gdpr.identity.anonymize_identity", or to "delete" if '
+             "nothing references the user row.",
+        id=E035_GDPR_CANNOT_ERASE_CONTACTS,
+    )]
+
+
+def _release(text: str) -> tuple:
+    """``"0.8.1rc1"`` -> ``(0, 8, 1)``."""
+    import re
+
+    return tuple(int(part) for part in re.findall(r"\d+", text)[:3])
+
+
+__all__ += ["E035_GDPR_CANNOT_ERASE_CONTACTS", "check_gdpr_can_erase_contacts"]
+
+
 # The authorization server's checks (E009-E015) live with it; this import
 # registers them. It does not import django-oauth-toolkit.
 from stapel_auth.oauth_server import checks as _oauth_server_checks  # noqa: E402,F401
