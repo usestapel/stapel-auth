@@ -1,8 +1,8 @@
 """A broker that is down does not cost anybody their sign-up.
 
-The account and its events are written in one transaction; the events leave
-after the commit, from the outbox. A publish that fails there stays in the
-outbox for the relay.
+Events are rows of the outbox and leave after the commit. A publish that fails
+there stays in the outbox for the relay. This is about a publish that fails, not
+about an outbox row that cannot be written.
 """
 from unittest.mock import patch
 
@@ -62,7 +62,7 @@ def test_a_sign_up_succeeds_when_every_publish_fails(door):
     assert answer.data["user"]["id"] == str(user.pk)
     # The broker was asked, and never while the account's transaction was open.
     assert inside and not any(inside)
-    # Nothing is lost: the relay sends what the first attempt could not.
+    # No written event is lost: the relay sends what the first attempt could not.
     waiting = OutboxEvent.objects.filter(dispatched_at__isnull=True).values_list("topic", flat=True)
     assert {"user.created", "user.registered"} <= set(waiting)
 

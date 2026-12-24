@@ -10,6 +10,7 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.test import override_settings
+from django.urls import reverse
 from django.utils import timezone
 
 from stapel_auth.erasure import erase_subject
@@ -22,7 +23,9 @@ pytestmark = pytest.mark.django_db
 
 User = get_user_model()
 EMAIL, PHONE, USERNAME = "Subject@example.com", "+13125550142", "subject-name"
-EARLIER = "earlier@example.com"
+EARLIER, EARLIER_PHONE = "earlier@example.com", "+13125550143"
+#: The same phone as people type it at a password door.
+TYPED = ("+1 (312) 555-0142", "13125550142", "001 312.555.0142", "+1\u00a0312\u2013555\u20130142")
 IP, AGENT = "203.0.113.7", "SubjectAgent/1.0"
 #: What makes a row that names the account by id a trace of the person.
 DEVICE = (IP, AGENT)
@@ -75,10 +78,14 @@ def _leave_traces(user):
     device = {"ip_address": IP, "user_agent": AGENT}
     AuthAuditLog.objects.create(user=user, event_type="login_success", **device)
     AuthAuditLog.objects.create(session=session, event_type="logout", metadata={"user": str(user.pk)}, **device)
-    for identifier in (EMAIL.lower(), PHONE, USERNAME):
+    for identifier in (EMAIL.lower(), PHONE, USERNAME, EARLIER, EARLIER_PHONE):
         AuthAuditLog.objects.create(event_type="login_failed", metadata={"identifier": identifier}, **device)
     changed = AuthenticatorChangeRequest.objects.create(
         user=user, change_type="email", old_value=EARLIER, new_value=EMAIL, status="completed",
+        completed_at=now + datetime.timedelta(minutes=1), **device,
+    )
+    AuthenticatorChangeRequest.objects.create(
+        user=user, change_type="phone", old_value=EARLIER_PHONE, new_value=PHONE, status="completed",
         completed_at=now + datetime.timedelta(minutes=1), **device,
     )
     for identifier in (str(user.pk), EMAIL, EMAIL.lower(), PHONE, EARLIER):
@@ -103,7 +110,7 @@ def test_sign_ins_of_a_guest_merged_into_the_account_are_erased(subject):
 
 def test_the_scan_sees_what_it_looks_for(subject):
     _leave_traces(subject)
-    tables = {trace.split(":")[0] for trace in _traces(subject.pk, (EMAIL, PHONE, EARLIER, USERNAME))}
+    tables = {trace.split(":")[0] for trace in _traces(subject.pk, (EMAIL, PHONE, EARLIER, EARLIER_PHONE, USERNAME))}
     assert tables == {
         "user_sessions", "refresh_token_tracker", "auth_audit_log", "login_attempts",
         "authenticator_change_requests",
@@ -127,7 +134,48 @@ def test_a_completed_closure_leaves_no_row_that_names_the_person(subject):
 
     closure.refresh_from_db()
     assert closure.status == AccountClosureRequest.STATUS_DELETED
-    assert _traces(subject.pk, (EMAIL, PHONE, EARLIER, USERNAME)) == []
+    assert _traces(subject.pk, (EMAIL, PHONE, EARLIER, EARLIER_PHONE, USERNAME)) == []
+
+
+@pytest.mark.parametrize("typed", TYPED)
+def test_a_phone_is_found_however_it_was_typed(subject, typed):
+    _attempt(typed)
+    AuthAuditLog.objects.create(event_type="login_failed", metadata={"identifier": typed}, ip_address=IP)
+    counts = erase_subject("account", str(subject.pk))
+    assert (counts["login_attempts"], counts["audit_log"]) == (1, 1)
+
+
+@pytest.mark.parametrize("typed", [
+    "user13125550142", "+131255501420", "+113125550142", "13125550143", "3125550142", "", 13125550143, None,
+])
+def test_what_is_not_the_phone_with_its_country_code_stays(subject, typed):
+    AuthAuditLog.objects.create(event_type="login_failed", metadata={"identifier": typed}, ip_address=IP)
+    assert erase_subject("account", str(subject.pk))["audit_log"] == 0
+
+
+def _refused(login):
+    from rest_framework.test import APIClient
+
+    answer = APIClient(REMOTE_ADDR=IP, HTTP_USER_AGENT=AGENT).post(
+        reverse("password_login"), {"login": login, "password": "wrong-Pass-1!"}, format="json",
+    )
+    assert answer.status_code == 401, answer.content
+
+
+def test_refused_sign_ins_under_an_earlier_contact_are_erased(subject):
+    for login in (EARLIER, EARLIER_PHONE, "+1 (312) 555-0143"):
+        _refused(login)
+    for kind, old, new in (("email", EARLIER, EMAIL), ("phone", EARLIER_PHONE, PHONE)):
+        AuthenticatorChangeRequest.objects.create(
+            user=subject, change_type=kind, old_value=old, new_value=new, status="completed",
+            completed_at=timezone.now(), ip_address=IP, user_agent=AGENT,
+        )
+    # Since the change they may be somebody else's.
+    for login in (EARLIER, EARLIER_PHONE):
+        _refused(login)
+    assert AuthAuditLog.objects.filter(user=None, event_type="login_failed").count() == 5
+    assert erase_subject("account", str(subject.pk))["audit_log"] == 3
+    assert AuthAuditLog.objects.count() == 2
 
 
 def test_a_consent_page_left_open_is_erased(subject):

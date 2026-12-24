@@ -151,46 +151,76 @@ def login_attempts_of(key, user=None):
 
     The table has no user column: ``identifier`` is the contact that was typed,
     or the account id at the doors that know the account and no contact (guest,
-    OAuth). So: the account's id, the ids of the guests merged into it, its
-    e-mail (in any letter case) and phone, and a contact it had before a
-    completed change, up to the time of that change (it may be somebody else's
-    since). *user* is the stored account, or None when its row is gone.
+    OAuth). So: the account's id, the ids of the guests merged into it, and its
+    contacts (:func:`_names_a_contact_of`). *user* is the stored account, or
+    None when its row is gone.
     """
     from django.db.models import Q
 
-    from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus, LoginAttempt, UserMerge
+    from .models import LoginAttempt, UserMerge
 
     ids = {str(key)}
     if user is not None:
         ids |= {str(user.pk), *map(str, UserMerge.absorbed_by(user.pk))}
-    found = Q(identifier__in=ids)
-    for contact in user_identifiers(key):
-        found |= Q(identifier__iexact=contact)
-    earlier = AuthenticatorChangeRequest.objects.filter(
-        user_id=key, change_type__in=('email', 'phone'),
-        status=AuthenticatorChangeStatus.COMPLETED, completed_at__isnull=False,
-    ).exclude(old_value='')
-    for contact, until in earlier.values_list('old_value', 'completed_at'):
-        found |= Q(identifier__iexact=contact, created_at__lte=until)
-    return LoginAttempt.objects.filter(found)
+    return LoginAttempt.objects.filter(Q(identifier__in=ids) | _names_a_contact_of(key, 'identifier'))
 
 
 def audit_rows_of(key, user=None):
     """The ``AuthAuditLog`` rows of one account, as a queryset: its own, and
     those of no account that belong to one of its sessions or name what was
-    typed at a refused sign-in (its e-mail, phone or username). Rows of another
-    account stay with that account."""
+    typed at a refused sign-in (its username, or a contact:
+    :func:`_names_a_contact_of`). Rows of another account stay with that
+    account."""
     from django.db.models import Q
 
     from .models import AuthAuditLog
 
-    nobody = Q(session__user_id=key)
-    typed = user_identifiers(key)
+    nobody = Q(session__user_id=key) | _names_a_contact_of(key, 'metadata__identifier')
     if user is not None and user.get_username():
-        typed.append(user.get_username())
-    for value in typed:
-        nobody |= Q(metadata__identifier__iexact=value)
+        nobody |= Q(metadata__identifier__iexact=user.get_username())
     return AuthAuditLog.objects.filter(Q(user_id=key) | Q(user__isnull=True) & nobody)
+
+
+def _names_a_contact_of(key, field):
+    """Rows whose *field* is a contact of the account: one it holds now, or one
+    it had before a completed change, up to the time of that change (it may be
+    somebody else's since)."""
+    from django.db.models import Q
+
+    from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
+
+    found = Q(pk__in=[])
+    for contact in user_identifiers(key):
+        found |= _spelled(field, contact)
+    earlier = AuthenticatorChangeRequest.objects.filter(
+        user_id=key, change_type__in=('email', 'phone'),
+        status=AuthenticatorChangeStatus.COMPLETED, completed_at__isnull=False,
+    ).exclude(old_value='')
+    for contact, until in earlier.values_list('old_value', 'completed_at'):
+        found |= _spelled(field, contact) & Q(created_at__lte=until)
+    return found
+
+
+#: What people put between the digits of a phone: blanks, brackets, dots,
+#: slashes, dashes. No letters: "user13125550142" is somebody's username.
+_PHONE_PUNCTUATION = '[ \t\u00a0\u2009\u202f()./+\u2010-\u2015\u2212-]*'
+
+
+def _spelled(field, contact):
+    """*field* is *contact*: an e-mail in any letter case, a phone by its digits.
+
+    The password doors record the name as it was typed. A phone is found with
+    its country code, in any punctuation, with ``+``, ``00`` or nothing before it.
+    """
+    import re
+
+    from django.db.models import Q
+
+    if not re.fullmatch(r'\+[0-9]+', contact):
+        return Q(**{f'{field}__iexact': contact})
+    digits = _PHONE_PUNCTUATION.join(contact[1:])
+    zeros = f'(0{_PHONE_PUNCTUATION}0{_PHONE_PUNCTUATION})?'
+    return Q(**{f'{field}__regex': f'^{_PHONE_PUNCTUATION}{zeros}{digits}{_PHONE_PUNCTUATION}$'})
 
 
 def user_identifiers(user_id) -> list[str]:

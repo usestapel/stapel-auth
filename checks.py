@@ -906,6 +906,7 @@ __all__ += ["E034_OWNER_WRITES_TOKEN_CLAIMS", "check_the_owner_does_not_mirror_a
 
 
 E035_GDPR_CANNOT_ERASE_CONTACTS = "stapel_auth.E035"
+W021_GDPR_VERSION_UNREADABLE = "stapel_auth.W021"
 
 #: The first stapel-gdpr whose identity erasure saves the whole row.
 _GDPR_ERASES_WHOLE_ROW = (0, 8, 1)
@@ -922,24 +923,32 @@ def check_gdpr_can_erase_contacts(app_configs=None, **kwargs):
     a Warning: every closure fails, and the cause is an installed version or a
     setting, which is fixed before the start without touching data. Silent with
     any other ``PRIMARY_IDENTITY_ERASURE``, whose way of saving is not known here.
-    """
-    from importlib.metadata import PackageNotFoundError, version
 
+    W021 instead when the installed version cannot be read (no package metadata,
+    ``unknown``, a branch name): this check then cannot judge.
+    """
     from django.apps import apps
     from stapel_core.conf import AppSettings
 
     if not apps.is_installed("stapel_auth") or not apps.is_installed("stapel_gdpr"):
         return []
-    try:
-        installed = version("stapel-gdpr")
-    except PackageNotFoundError:
-        return []
-    if _release(installed) >= _GDPR_ERASES_WHOLE_ROW:
+    installed = _installed_version("stapel-gdpr")
+    release = _release(installed)
+    if release is not None and release >= _GDPR_ERASES_WHOLE_ROW:
         return []
     # Read as stapel-gdpr reads it, without importing that package.
     configured = AppSettings("STAPEL_GDPR", defaults={"PRIMARY_IDENTITY_ERASURE": "anonymize"})
     if (configured.PRIMARY_IDENTITY_ERASURE or "anonymize") != "anonymize":
         return []
+    if release is None:
+        return [checks.Warning(
+            f"The version of the installed stapel-gdpr cannot be read ({installed!r}). "
+            "Before 0.8.1 it cannot erase the e-mail and phone of an account beside "
+            "this stapel-auth, and an account closure does not complete.",
+            hint="Make sure that it is 0.8.1 or later, and install it as a package "
+                 "with a version; or silence stapel_auth.W021.",
+            id=W021_GDPR_VERSION_UNREADABLE,
+        )]
     return [checks.Error(
         f"stapel-gdpr {installed} cannot erase the e-mail and phone of an "
         "account beside this stapel-auth: an account closure does not complete.",
@@ -951,14 +960,32 @@ def check_gdpr_can_erase_contacts(app_configs=None, **kwargs):
     )]
 
 
-def _release(text: str) -> tuple:
-    """``"0.8.1rc1"`` -> ``(0, 8, 1)``."""
+def _installed_version(name: str) -> str | None:
+    from importlib.metadata import version
+
+    try:
+        return version(name)
+    except Exception:  # no metadata, or damaged metadata: KeyError, TypeError, ...
+        return None
+
+
+def _release(text) -> tuple | None:
+    """``"0.8.1rc1"`` -> ``(0, 8, 1)``; None for what names no release, the
+    ``0.0.0`` and ``0+unknown`` of a build without a tag included."""
     import re
 
-    return tuple(int(part) for part in re.findall(r"\d+", text)[:3])
+    found = isinstance(text, str) and re.match(
+        r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?=$|[.+-]|a\d|b\d|rc\d)", text.strip()
+    )
+    if not found:
+        return None
+    release = tuple(int(part or 0) for part in found.groups())
+    return release if release[:2] != (0, 0) else None
 
 
-__all__ += ["E035_GDPR_CANNOT_ERASE_CONTACTS", "check_gdpr_can_erase_contacts"]
+__all__ += [
+    "E035_GDPR_CANNOT_ERASE_CONTACTS", "W021_GDPR_VERSION_UNREADABLE", "check_gdpr_can_erase_contacts",
+]
 
 
 # The authorization server's checks (E009-E015) live with it; this import

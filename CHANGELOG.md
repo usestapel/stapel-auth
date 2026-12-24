@@ -31,9 +31,10 @@ Patch. No migration, no new setting, no change of a route or a body.
   address and the user agent, stayed; so did rows under the e-mail in another
   letter case, under a contact the account had before a change, and under a guest
   merged into it. Rows of `auth_audit_log` without an account that carry the
-  person's e-mail, phone or username (refused sign-ins) or belong to one of their
-  sessions are removed too, and so are consent pages left open at the
-  authorization server. The data export lists the same sign-ins. What happens to
+  person's username or a contact of theirs, earlier ones included (refused
+  sign-ins), or belong to one of their sessions are removed too, and so are
+  consent pages left open at the authorization server. A phone is found by its
+  digits, in any punctuation (Known limits). The data export lists the same sign-ins. What happens to
   each table: MODULE.md, "Erasure, table by table".
 - Cancelling a delayed change at the moment it is applied no longer marks an
   applied change as cancelled: the answer is 404.
@@ -54,7 +55,8 @@ Patch. No migration, no new setting, no change of a route or a body.
   listed request is past its date (dry run only); 4 before `migrate`; 1 for wrong
   arguments.
 - `stapel_auth.E035` (Error): stapel-gdpr older than 0.8.1 is installed with its
-  default identity erasure. See Compatibility.
+  default identity erasure. See Compatibility. `stapel_auth.W021` (Warning): its
+  version cannot be read, so the check cannot judge.
 
 ### Compatibility
 
@@ -81,13 +83,24 @@ Patch. No migration, no new setting, no change of a route or a body.
   rules, connections to outside services, memberships, invitations, push devices
   without a session) removes what is older than `claimed_at` itself. Table and
   details: MODULE.md, "Anchors and proof".
-- A sign-up is one transaction since 0.58.0, and `post_save` receivers on the user
-  run inside it. What stapel-auth connects there writes to the database only; the
-  events are published after the commit, so a broker that is down does not fail a
-  sign-up (now covered by a test). Keep `STAPEL_COMM["OUTBOX_ENABLED"]` on. A
+- Since 0.58.0 a sign-up by e-mail, phone or password writes the account and the
+  events of its creation in one transaction, and `post_save` receivers on the user
+  run inside it. The session is written after the commit, and the guest door has
+  no surrounding transaction. What stapel-auth connects there writes to the
+  database only; events are published after the commit, so a publish that fails
+  does not fail a sign-up (now covered by a test). `user.registered` and
+  `user.signed_up` stay best effort: a sign-up succeeds without them when their
+  outbox row cannot be written. Keep `STAPEL_COMM["OUTBOX_ENABLED"]` on. A
   host's own receiver that publishes or enqueues does it in
   `transaction.on_commit`. MODULE.md, "Receivers on the user model during a
   sign-up".
+
+### Known limits
+
+- An erasure does not find a refused sign-in under a phone that was typed without
+  its country code, with an extension, a bracketed trunk zero, letters or digits
+  other than 0-9: the row keeps the name as it was typed. Nor an audit row of a
+  guest that was merged into another account. MODULE.md, "Erasure, table by table".
 
 ### Upgrade
 
