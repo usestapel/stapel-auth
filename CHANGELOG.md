@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.58.1] - 2026-12-24
 
 Patch. No migration, no new setting, no change of a route or a body.
 **Before you start the beat with this release, run
@@ -73,6 +73,11 @@ Patch. No migration, no new setting, no change of a route or a body.
 - That rule concerns partial saves of an existing row only. A full `save()`,
   `QuerySet.update()`, `bulk_update` and the Django admin change a contact without
   it, by design: it prevents an accidental overwrite and is not access control.
+
+- `docs/schema.json` and the error reference are regenerated with stapel-core 0.108.0
+  and stapel-gdpr 0.10.2, the versions an install resolves today. What changed in
+  them belongs to those packages: two error keys, and the erasure routes and
+  report of stapel-gdpr. No route or body of stapel-auth changed.
 
 ### For the host
 
