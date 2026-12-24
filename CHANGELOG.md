@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.58.0] - 2026-12-24
 
 Minor. **The delayed (14-day) phone/e-mail change is now off by default and must
 be enabled explicitly: `STAPEL_AUTH["AUTH_DELAYED_CONTACT_CHANGE"] = True`.**
@@ -49,10 +49,10 @@ Added for clients
   ended too. Say so and offer to set a new password. The redirects at the end of
   an OAuth or SSO sign-in and of a sign-in link carry
   `credentials_removed=password`. Status codes are unchanged.
-- **Client version.** The typed client for this contract is the next
-  `@stapel/auth-react` release, generated for 0.58. An older one keeps working
-  and does not show the new fields. `TOTP_REQUIRED` on a sign-in by code (since
-  0.48.0) needs `@stapel/auth-react` 0.26.0 or later.
+- **Client version.** `@stapel/auth-react` 0.35.0 and older are not generated for
+  this contract: they keep working and do not show the new fields.
+  `TOTP_REQUIRED` on a sign-in by code (since 0.48.0) needs `@stapel/auth-react`
+  0.26.0 or later.
 
 Changed
 1. **Delayed change, off by default.** `GET capabilities/` has
@@ -423,6 +423,11 @@ Upgrading
 - An account created by an operator, by `auth.provision_user`, by a login grant or by
   password registration is stored in one insert: a `post_save` receiver of the host
   sees one save where it saw two.
+- Sign-up now runs inside one database transaction, so a host's own `post_save`
+  receivers on the user model run before the commit: a receiver whose query fails
+  aborts the sign-up on PostgreSQL even if it catches the error, and work that must
+  see the committed row belongs in `transaction.on_commit` or in the
+  `user_registered` signal (sent after the commit).
 - `self_merged_ledger_rows` above 0: each row is an account an earlier release
   removed when a guest confirmed the contact it already held. The record has its id,
   the time and the door. Its e-mail, phone and username can still be in the
@@ -493,12 +498,13 @@ back to the account, on the issuer and on every copy. In this order:
 **Clients: say for whom a contact is confirmed.** A settings screen that adds or
 confirms a contact through `{email,phone}/{request,verify}/` sends
 `for_current_account: true` on both calls; without it the answer is now 409
-`error.409.already_signed_in`. **A host whose own screens add a contact through
-`otpRequest` / `PasswordlessLogin` of `@stapel/auth-react`, or through the mobile
-brick, must raise that client to a release that sends `for_current_account` (the
-React pair published together with this release; for the mobile brick, a release
-whose notes say that it sends the flag); otherwise adding a contact over a live session
-answers 409.** `@stapel/auth-react` 0.35.0 and older do not send the field. A host that
+`error.409.already_signed_in`. **A host whose own screens add a contact over a live
+session must use a client release whose notes say that it sends
+`for_current_account` (for `@stapel/auth-react`: the first release after 0.35.0
+that states it; none of the mobile bricks' releases does yet). Until then, adding
+a contact over a live registered session answers 409
+`error.409.already_signed_in`.** This concerns `otpRequest` / `PasswordlessLogin`
+of `@stapel/auth-react` and the mobile brick. A host that
 calls the routes itself adds it to both calls. An older server ignores the
 field, so the client can go first. The sign-in flows of an older client keep
 working and only get the new answer over a live session. On a
