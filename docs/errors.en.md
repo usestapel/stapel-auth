@@ -1,6 +1,6 @@
 # Errors — English
 
-`152` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
+`154` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.en.json`.
 
 | Code | Status | Params | Remediation | Text |
 |---|---|---|---|---|
@@ -15,6 +15,7 @@
 | `error.400.email_or_phone_not_both` | 400 | — | `fix_input` | Provide either email or phone, not both |
 | `error.400.email_or_phone_required` | 400 | — | `fix_input` | Either email or phone is required |
 | `error.400.email_required` | 400 | — | `fix_input` | Email is required. |
+| `error.400.expected_account_invalid` | 400 | — | `bug` | The expected account is not a valid account id |
 | `error.400.expected_list` | 400 | — | `fix_input` | Expected a list of items |
 | `error.400.field.blank` | 400 | `field` | `fix_input` | {field} may not be blank |
 | `error.400.field.does_not_exist` | 400 | `field` | `fix_input` | {field} does not exist |
@@ -122,6 +123,7 @@
 | `error.405.method_not_allowed` | 405 | — | `retry` | Method not allowed |
 | `error.406.not_acceptable` | 406 | — | `retry` | Not acceptable |
 | `error.408.request_timeout` | 408 | — | `retry` | Request timeout |
+| `error.409.account_mismatch` | 409 | — | `reauthenticate` | This request was made for an account that is not signed in here |
 | `error.409.already_signed_in` | 409 | — | `reauthenticate` | You are already signed in. Sign out to use another account. |
 | `error.409.conflict` | 409 | — | `fix_input` | Resource already exists |
 | `error.409.email_reserved` | 409 | — | `fix_input` | This email is reserved by another pending change request. |
