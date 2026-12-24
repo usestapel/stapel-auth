@@ -503,6 +503,10 @@ functions reached two ways*; a claim added to one is a claim added to both,
 and `schemas/emits/user.created.json` is `additionalProperties: false` so a
 claim added without the schema fails every emit immediately.
 
+The handler passes `source="event"` where stapel-core takes it (0.107.5): core
+applies guest status and privileges from an event as sent, and from a token only
+as far as a token may decide them.
+
 **Idempotency** falls out of the same choice: `get_or_create_user_from_jwt`
 is a get-or-create that field-syncs an existing row, so a redelivered event,
 a full replay, and a row this service already minted from a JWT all end in
@@ -587,11 +591,11 @@ stored (`accounts.keep_stored_identity`); rows turned back by an earlier release
 stay until they are repaired, and a guest can be merged away. The issuer first:
 `--restore-registered`, look, `--apply`. Then the copies: each repaired row has
 announced itself, `emit_user_projection` announces all of them, and
-`--status FILE --guest-flag` with a fresh export shows what is left. Until the
-stapel-core release that stops a token from turning an existing account back
-into a guest, an old token that is still valid can undo a copy again, never the
-issuer's row: repeat the comparison once the tokens issued before the upgrade
-have expired.
+`--status FILE --guest-flag` with a fresh export shows what is left. Until a
+service runs stapel-core 0.107.5, which stops a token from turning an existing
+account back into a guest, an old token that is still valid can undo its copy
+again, never the issuer's row: repeat the comparison there once the tokens
+issued before the upgrade have expired.
 
 **Backfill.** The observer only sees writes made after it is installed, so
 accounts that predate the release are invisible to a consumer's table — the

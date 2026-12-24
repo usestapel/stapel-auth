@@ -171,16 +171,6 @@ Changed
     sign-in link and a QR code already answered a conflict over another session.
     **Breaking for a screen that adds a first contact, or confirms an unverified
     one, through these four routes: it has to send the flag** (Upgrade).
-23. **A copy follows the issuer's events on stapel-core 0.107.5.** From that
-    version core takes a caller that does not name its source for a token, and
-    a token may no longer change everything an event may. The projection handler
-    now says that it applies an event. Without it, on 0.107.5, a service that
-    keeps copies but does not set `JWT_CREATE_USERS_FROM_TOKEN` left a guest who
-    signed up marked as a guest; one that sets it ignored an event that makes an
-    account a guest; and `STAPEL_JWT_TOKEN_MAY_RAISE_PRIVILEGES = False` also
-    stopped events from raising privileges. 0.57.2 and earlier have this on
-    0.107.5: raise this package together with core there. Older cores are not
-    affected.
 
 A login grant with `verified_email` counts as proof of the e-mail. A magic link
 proves the address it was sent to and is refused if the account's address has
@@ -490,19 +480,22 @@ back to the account, on the issuer and on every copy. In this order:
    `--export FILE --guest-flag` there and `--status FILE --guest-flag [--apply]`
    in each service. Not before step 1: the file states what the issuer's rows
    say.
-3. Until the stapel-core release that stops token sync from turning an existing
-   account back into a guest, an old token that is still valid can undo a copy
-   in another service, not the issuer's row. Repeat the comparison after the
+3. Until a service runs stapel-core 0.107.5, which stops token sync from turning
+   an existing account back into a guest, an old token that is still valid can
+   undo its copy, not the issuer's row. Repeat the comparison there after the
    tokens issued before the upgrade have expired.
 
 **Clients: say for whom a contact is confirmed.** A settings screen that adds or
 confirms a contact through `{email,phone}/{request,verify}/` sends
 `for_current_account: true` on both calls; without it the answer is now 409
-`error.409.already_signed_in`. No released `@stapel/auth-react` (0.34.1
-included) or KMP brick sends the field: their code flows are sign-in flows, so
-they only get the new answer over a live session. A host that uses them, or the
-routes, to add a contact in a profile needs its client changed in the same
-rollout; an older server ignores the field, so the client can go first. On a
+`error.409.already_signed_in`. **A host whose own screens add a contact through
+`otpRequest` / `PasswordlessLogin` of `@stapel/auth-react`, or through the mobile
+brick, must raise that client to the release of the same train, which sends
+`for_current_account`; otherwise adding a contact over a live session answers
+409.** `@stapel/auth-react` 0.34.1 and older do not send the field. A host that
+calls the routes itself adds it to both calls. An older server ignores the
+field, so the client can go first. The sign-in flows of an older client keep
+working and only get the new answer over a live session. On a
 sign-in form, answer the new key with "You are signed in as …" and a button to
 sign out.
 
@@ -588,7 +581,39 @@ What an existing deployment will see. "Audit" is the count of
 | 18 | A sign-in link in a browser with an expired access | It goes on as the signed-in account, or reports a conflict | none |
 | 19-21 | Two password changes at once; a merge of a guest that is gone; `login_denied` | A second identical request gets 401; more `login_denied` rows | none |
 | 22 | A sign-in form over a live session | 409 `error.409.already_signed_in`; a profile screen that does not send `for_current_account: true` cannot add a contact | none |
-| 23 | Events and copies on stapel-core 0.107.5 | Copies follow the issuer again; compare them once if 0.107.5 ran with an earlier release ("Accounts that became guests again", step 2) | none |
+
+## [0.57.3] - 2026-12-24
+
+Patch (0.57.3). No migration, no new setting, no contract change; the
+stapel-core floor stays 0.104.1. For services that install
+`stapel_auth.projection` (they keep copies of the issuer's users).
+
+### Fixed
+
+- Account events are applied as events on stapel-core 0.107.5. That version
+  tells an event from a token and takes a caller that does not say which it is
+  for a token, so the projection handler now says it. Guest status and
+  privileges in services that keep copies follow the issuer's events again,
+  also where `STAPEL_JWT_TOKEN_MAY_RAISE_PRIVILEGES` is `False`. On older
+  stapel-core versions nothing changes.
+
+### Upgrade
+
+Services running stapel-core 0.107.5 need this release.
+
+If a service with copies ran stapel-core 0.107.5 with stapel-auth 0.57.2 or
+older, accounts that signed up or changed status meanwhile may be out of date
+there. After **every** such service runs 0.57.3, announce the accounts again on
+the issuer (the first line only counts):
+
+    manage.py emit_user_projection --dry-run
+    manage.py emit_user_projection
+
+Leave `--since` out: it filters on `date_joined`, so it misses an older account
+whose status changed later. For chosen accounts, in a shell on the issuer:
+`stapel_auth.user_projection.replay(User.objects.filter(pk__in=ids))`. Both
+deliver `user.created` again to all its subscribers, not only to the
+projection, and are safe to repeat.
 
 ## [0.57.2] — 2026-12-23
 
