@@ -4,12 +4,16 @@ Everything goes through the HTTP doors. X is on one device, the subject S on
 another; what is left after S is erased, and what S's export lists, is told
 apart by the address.
 """
+import contextlib
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import transaction
 from django.urls import reverse
 from rest_framework.test import APIClient
 
+from stapel_auth import erasure
 from stapel_auth.erasure import erase_subject
 from stapel_auth.gdpr import AuthGDPRProvider
 from stapel_auth.models import AuthAuditLog, LoginAttempt
@@ -133,6 +137,38 @@ def test_a_contact_that_left_its_holder_without_a_change(kind):
     _by_code(s, kind, SHARED[kind], for_current_account=True)
     _refused(S_IP, SHARED[kind])
     _erase_and_compare(subject, own_exported=2)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("outer", [False, True], ids=["on its own", "in a transaction"])
+@KINDS
+def test_an_erasure_interrupted_between_the_two_tables_is_repeated(kind, outer, monkeypatch):
+    s, subject = _signed_in(S_IP, ELSE[kind], NEXT[ELSE[kind]])
+    x = _client(X_IP)
+    _post(x, "password_register", **{kind: SHARED[kind], ELSE[kind]: OTHER[ELSE[kind]]}, password=PASSWORD)
+    _by_code(_client(X_IP), ELSE[kind], OTHER[ELSE[kind]])
+    _refused(X_IP, SHARED[kind])
+    _by_code(s, kind, SHARED[kind], for_current_account=True)
+    _refused(S_IP, SHARED[kind])
+    before = _rows(S_IP), _rows(X_IP)
+    delete, done = erasure._delete_rows, []
+
+    def interrupted(rows):
+        if rows.model is AuthAuditLog:
+            raise ConnectionError("interrupted")
+        done.append(delete(rows))
+        return done[-1]
+
+    with transaction.atomic() if outer else contextlib.nullcontext():
+        with monkeypatch.context() as patched:
+            patched.setattr(erasure, "_delete_rows", interrupted)
+            with pytest.raises(ConnectionError):
+                AuthGDPRProvider().delete(subject.pk)
+    assert done == [2]  # the first table was emptied, and is not any more
+    assert (_rows(S_IP), _rows(X_IP)) == before
+
+    AuthGDPRProvider().delete(subject.pk)
+    assert (_rows(S_IP), _rows(X_IP)) == ((0, 0), before[1])
 
 
 @KINDS

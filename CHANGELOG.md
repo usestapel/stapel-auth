@@ -111,12 +111,10 @@ Patch. No migration, no new setting, no change of a route or a body.
 - A contact that an account lost without a completed change (somebody else proved
   it) is not attributed to that account: refused sign-ins under it stay, as before.
 - `erasure.erase_subject` is not one transaction by itself. The subscribers of the
-  erasure events run it in one; the in-process provider of stapel-gdpr does not. If
-  it is interrupted there, a repeat still deletes everything stored under the
-  account's id, but it has fewer records of when a contact was held: it can miss
-  refused sign-ins under a contact or, when `login_attempts` was already emptied
-  and `auth_audit_log` was not, count a contact confirmed by a code from the
-  sign-up on.
+  erasure events run it in one; the in-process provider of stapel-gdpr does not.
+  `login_attempts` and `auth_audit_log` are emptied together in either case; the
+  other tables follow one by one. After an interruption a repeat deletes what is
+  left.
 
 ### Upgrade
 

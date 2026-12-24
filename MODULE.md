@@ -368,7 +368,7 @@ Not found by an erasure:
 - an audit row of a guest that was merged away. The merge removed its user id, and nothing in the row says whose it was;
 - a refused sign-in under a phone that was typed without its country code (`312 555 0142`, `8 912 …`), with an extension, with a bracketed trunk zero (`+44 (0)20 …`), with letters or with digits other than 0-9. The password doors record the name as it was typed, and such a spelling does not say whose number it is. Found are the digits with the country code, in any usual punctuation, after `+`, `00` or nothing.
 
-`erase_subject` is not one transaction by itself. The subscribers of `gdpr.erasure.requested` and `user.deleted` run it in one; the in-process provider (`AuthGDPRProvider.delete`) does not. After an interruption there a repeat deletes everything stored under the account's id, but has fewer records of when a contact was held: it can miss refused sign-ins under a contact or, when `login_attempts` was already emptied and `auth_audit_log` was not, count a contact confirmed by a code from the sign-up on.
+`erase_subject` is not one transaction by itself. The subscribers of `gdpr.erasure.requested` and `user.deleted` run it in one; the in-process provider (`AuthGDPRProvider.delete`) does not. `login_attempts` and `auth_audit_log` are emptied together in either case, because each says since when a contact was held; the other tables follow one by one. After an interruption a repeat deletes what is left.
 
 ### Celery beat schedule
 

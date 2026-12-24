@@ -84,11 +84,12 @@ def erase_subject(subject_type: str, subject_key, workspace_id=None) -> dict | N
         return None
 
     from django.contrib.auth import get_user_model
+    from django.db import router, transaction
 
     from stapel_auth.otp.services import email_code_store, phone_code_store
 
     from .models import (
-        AuthenticatorChangeRequest, LinkedOAuthAccount, OrgMembership,
+        AuthenticatorChangeRequest, LinkedOAuthAccount, LoginAttempt, OrgMembership,
         PasskeyCredential, RefreshTokenTracker, ReleasedLogin, SignupAttribution,
         StaffRoleAssignment, TOTPDevice, UserSession, VerificationPreference,
     )
@@ -114,9 +115,11 @@ def erase_subject(subject_type: str, subject_key, workspace_id=None) -> dict | N
     # While the rows they are found by still exist: the change requests, the
     # merge ledger, and the sessions (deleting one unlinks its audit rows).
     # Both are looked up before either is deleted: each table says since when
-    # the account held a contact.
-    attempts, audited = login_attempts_of(key, user), audit_rows_of(key, user)
-    login_attempts, audit_log = _delete_rows(attempts), _delete_rows(audited)
+    # the account held a contact. And both go or neither does: a repeat after an
+    # interruption between them would read that time from what is left.
+    with transaction.atomic(using=router.db_for_write(LoginAttempt)):
+        attempts, audited = login_attempts_of(key, user), audit_rows_of(key, user)
+        login_attempts, audit_log = _delete_rows(attempts), _delete_rows(audited)
 
     counts = {
         'refresh_tokens':          _deleted(RefreshTokenTracker, user_id=key),
