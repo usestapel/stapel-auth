@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.57.3] - 2026-12-24
+
+Patch (0.57.3). No migration, no new setting, no contract change; the
+stapel-core floor stays 0.104.1. For services that install
+`stapel_auth.projection` (they keep copies of the issuer's users).
+
+### Fixed
+
+- Account events are applied as events on stapel-core 0.107.5. That version
+  tells an event from a token and takes a caller that does not say which it is
+  for a token, so the projection handler now says it. Guest status and
+  privileges in services that keep copies follow the issuer's events again,
+  also where `STAPEL_JWT_TOKEN_MAY_RAISE_PRIVILEGES` is `False`. On older
+  stapel-core versions nothing changes.
+
+### Upgrade
+
+Services running stapel-core 0.107.5 need this release.
+
+If a service with copies ran stapel-core 0.107.5 with stapel-auth 0.57.2 or
+older, accounts that signed up or changed status meanwhile may be out of date
+there. After **every** such service runs 0.57.3, announce the accounts again on
+the issuer (the first line only counts):
+
+    manage.py emit_user_projection --dry-run
+    manage.py emit_user_projection
+
+Leave `--since` out: it filters on `date_joined`, so it misses an older account
+whose status changed later. For chosen accounts, in a shell on the issuer:
+`stapel_auth.user_projection.replay(User.objects.filter(pk__in=ids))`. Both
+deliver `user.created` again to all its subscribers, not only to the
+projection, and are safe to repeat.
+
 ## [0.57.2] — 2026-12-23
 
 Patch (0.57.2). No migration, no new setting, no new error key. Contract: paths,
