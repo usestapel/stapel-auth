@@ -974,7 +974,7 @@ root `conftest.py` (`pytest_plugins = ["stapel_auth.testing"]`; there is no
 |---|---|
 | `unique_phone()` | A fresh valid E.164 phone per call (fictional NANP 555-01XX), self-checked through `normalize_phone` |
 | `unique_email()` | A fresh `@example.com` address per call |
-| `signed_in_client` | Fixture, a factory: `signed_in_client(phone=None)` runs `phone_request` → `phone_verify` with the SMS mock on for the test and returns an `APIClient` carrying the session cookies (`.user`, `.phone`) |
+| `signed_in_client` | Fixture, a factory: `signed_in_client(phone=None)` signs in by the first door whose login or registration axis is on, in this order: phone code, e-mail code, password (with `phone` given: the phone code only), and returns an `APIClient` carrying the session cookies (`.user`, `.phone`, `.email`; the unused one is `None`). The real endpoints run, with the code channel mocked for the test; where registration by that door is off, the account is created first. With none of the axes on it fails and names them |
 | `otp_limiter_off` | Opt-in fixture (never autouse): `OTP_RATE_LIMIT_PER_HOUR=0`, `OTP_RESEND_COOLDOWN=0`, cache cleared |
 
 The OTP limiter lives in the cache, which a project suite rarely clears: a

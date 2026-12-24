@@ -59,6 +59,49 @@ def test_otp_limiter_off_lets_one_phone_sign_in_repeatedly(otp_limiter_off, sign
     assert len(users) == 1
 
 
+_ALL_OFF = {
+    f"AUTH_{kind}_{axis}": False
+    for kind in ("PHONE", "EMAIL", "PASSWORD") for axis in ("LOGIN", "REGISTRATION")
+}
+
+
+@pytest.mark.parametrize("on, routes", [
+    (["EMAIL_LOGIN", "EMAIL_REGISTRATION", "PASSWORD_LOGIN"], ["email_request", "email_verify"]),
+    (["EMAIL_LOGIN"], ["email_request", "email_verify"]),
+    (["PASSWORD_LOGIN", "PASSWORD_REGISTRATION"], ["password_register"]),
+    (["PASSWORD_LOGIN"], ["password_login"]),
+    (["PHONE_LOGIN"], ["phone_request", "phone_verify"]),
+    (["PHONE_LOGIN", "PHONE_REGISTRATION", "EMAIL_LOGIN"], ["phone_request", "phone_verify"]),
+])
+def test_the_client_signs_in_by_the_first_enabled_door(
+    settings, monkeypatch, signed_in_client, on, routes,
+):
+    settings.STAPEL_AUTH = {**_ALL_OFF, **{f"AUTH_{axis}": True for axis in on}}
+    asked, posted = [], helpers._posted
+    monkeypatch.setattr(
+        helpers, "_posted", lambda c, route, *rest: (asked.append(route), posted(c, route, *rest))[1],
+    )
+    first, second = signed_in_client(), signed_in_client()
+    assert asked == routes * 2
+    assert first.user.pk != second.user.pk
+    me = first.get("/auth/api/v1/me/")
+    assert me.status_code == 200, me.content
+    assert me.json()["id"] == str(first.user.pk)
+    assert (first.user.phone or None, first.user.email or None) == (first.phone, first.email)
+
+
+def test_with_no_door_it_can_drive_the_client_names_the_axes(settings, signed_in_client):
+    settings.STAPEL_AUTH = dict(_ALL_OFF)
+    with pytest.raises(AssertionError, match="AUTH_PHONE_LOGIN.*AUTH_EMAIL_LOGIN.*AUTH_PASSWORD_LOGIN"):
+        signed_in_client()
+
+
+def test_a_given_phone_needs_the_phone_door(settings, signed_in_client):
+    settings.STAPEL_AUTH = {**_ALL_OFF, "AUTH_EMAIL_LOGIN": True}
+    with pytest.raises(AssertionError, match=r"phone=.*AUTH_PHONE_LOGIN, AUTH_PHONE_REGISTRATION\."):
+        signed_in_client(unique_phone())
+
+
 def test_unique_phone_is_valid_e164_and_unique():
     phones = [unique_phone() for _ in range(300)]
     assert len(set(phones)) == 300

@@ -40,6 +40,10 @@ Patch. No migration, no new setting, no change of a route or a body.
 - `auth_contact_change_audit` said it could be run before the upgrade and stopped
   with a database error there. It needs `migrate` of this release: before it, it
   says so and exits with code 4, and its help says when to run it.
+- `stapel_auth.testing.signed_in_client` works with phone sign-in off. It signs in
+  by the first door that is on, in this order: phone code, e-mail code, password,
+  and creates the account first where registration is off. With none of them on it
+  fails and names the axes. The client also has `.email`.
 
 ### Added
 

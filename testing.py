@@ -61,53 +61,114 @@ def unique_email() -> str:
     return f"user-{_RUN}-{next(_email_seq)}@example.com"
 
 
-def _mock_sms(settings) -> str:
-    """Turn the SMS channel's mock on for this test; return the code it issues."""
+#: The doors ``signed_in_client`` can drive, in the order it tries them.
+_DOOR_ORDER = ("phone", "email", "password")
+
+
+def _door(auth_settings, wanted: str | None) -> str:
+    """The first door of ``_DOOR_ORDER`` whose login or registration axis is on.
+
+    *wanted* names the only door that will do.
+    """
+    candidates = (wanted,) if wanted else _DOOR_ORDER
+    for kind in candidates:
+        if any(
+            getattr(auth_settings, f"AUTH_{kind.upper()}_{axis}")
+            for axis in ("LOGIN", "REGISTRATION")
+        ):
+            return kind
+    axes = ", ".join(
+        f"AUTH_{kind.upper()}_{axis}" for kind in candidates for axis in ("LOGIN", "REGISTRATION")
+    )
+    why = "signed_in_client(phone=...) signs in by phone code" if wanted else (
+        "signed_in_client signs in by phone code, e-mail code or password"
+    )
+    raise AssertionError(
+        f"{why}, and every axis for that is off in STAPEL_AUTH: {axes}. "
+        "Turn one on, or authenticate the client in the test itself."
+    )
+
+
+def _mock_codes(settings, channel: str) -> str:
+    """Turn the mock of *channel* (SMS, EMAIL) on for this test; return the code it issues."""
     from stapel_auth.conf import auth_settings
 
     settings.STAPEL_AUTH = {
         **(getattr(settings, "STAPEL_AUTH", None) or {}),
-        "USE_MOCK_SMS_OTP": True,
+        f"USE_MOCK_{channel}_OTP": True,
     }
     auth_settings.reload()
     return str(auth_settings.MOCK_OTP_CODE)
 
 
+def _posted(client, route: str, who: str, body: dict):
+    from django.urls import reverse
+
+    answer = client.post(reverse(route), body, format="json")
+    if answer.status_code != 200:
+        raise AssertionError(
+            f"{route} for {who} answered {answer.status_code}: {answer.content[:300]!r}"
+        )
+    return answer
+
+
 @pytest.fixture
 def signed_in_client(db, settings):
-    """Factory: ``signed_in_client(phone=None)`` returns an APIClient signed in by phone OTP.
+    """Factory: ``signed_in_client(phone=None)`` returns an APIClient signed in by an enabled door.
 
-    Each call runs the real flow (``phone_request`` then ``phone_verify``) with
-    the SMS channel mocked for this test, so the client carries the session
-    cookies the endpoints set, exactly as a browser would. ``phone`` defaults
-    to ``unique_phone()``. The returned client has ``.user`` and ``.phone``.
+    The door is the first of these whose ``AUTH_*_LOGIN`` or
+    ``AUTH_*_REGISTRATION`` axis is on: phone code, e-mail code, password.
+    With ``phone`` given it is the phone code. When none is on, the call fails
+    and names the axes.
+
+    Each call runs the real flow (``phone_request`` then ``phone_verify``, the
+    same pair for e-mail, ``password_register`` or ``password_login``), with
+    the code channel mocked for this test, so the client carries the session
+    cookies the endpoints set, exactly as a browser would. Where the door's
+    registration axis is off, the account is created first and then signs in.
+    The identifier defaults to ``unique_phone()`` or ``unique_email()``. The
+    returned client has ``.user``, ``.phone`` and ``.email``; the one that was
+    not used is ``None``.
     """
     from django.contrib.auth import get_user_model
-    from django.urls import reverse
     from rest_framework.test import APIClient
 
+    from stapel_auth.accounts import create_account
+    from stapel_auth.conf import auth_settings
+
     def sign_in(phone: str | None = None):
-        code = _mock_sms(settings)
-        phone = _self_check(phone) if phone else unique_phone()
+        door = _door(auth_settings, "phone" if phone else None)
+        registers = getattr(auth_settings, f"AUTH_{door.upper()}_REGISTRATION")
+        field = "phone" if door == "phone" else "email"
+        if door == "phone":
+            who = _self_check(phone) if phone else unique_phone()
+        else:
+            who = unique_email()
+        User = get_user_model()
         client = APIClient()
         # The proof a cookie-authenticated unsafe request carries when the host
         # turns on STAPEL_JWT_COOKIE_CSRF; harmless when it is off.
         client.credentials(HTTP_X_REQUESTED_WITH="XMLHttpRequest")
-        sent = client.post(reverse("phone_request"), {"phone": phone}, format="json")
-        if sent.status_code != 200:
-            raise AssertionError(
-                f"phone_request for {phone} answered {sent.status_code}: {sent.content[:300]!r}"
-            )
-        verified = client.post(
-            reverse("phone_verify"), {"phone": phone, "code": code}, format="json"
-        )
-        if verified.status_code != 200:
-            raise AssertionError(
-                f"phone_verify for {phone} answered {verified.status_code}: "
-                f"{verified.content[:300]!r}"
-            )
-        client.user = get_user_model().objects.get(phone=phone)
-        client.phone = phone
+
+        if not registers and not User.objects.filter(**{field: who}).exists():
+            create_account(**{field: who, f"is_{field}_verified": True, "auth_type": door})
+        if door == "password":
+            password = f"Pw-{secrets.token_urlsafe(16)}"
+            if registers:
+                _posted(client, "password_register", who, {"email": who, "password": password})
+            else:
+                user = User.objects.get(email=who)
+                user.set_password(password)
+                user.save(update_fields=["password"])
+                _posted(client, "password_login", who, {"login": who, "password": password})
+        else:
+            code = _mock_codes(settings, "SMS" if door == "phone" else "EMAIL")
+            _posted(client, f"{door}_request", who, {field: who})
+            _posted(client, f"{door}_verify", who, {field: who, "code": code})
+
+        client.user = User.objects.get(**{field: who})
+        client.phone = who if field == "phone" else None
+        client.email = who if field == "email" else None
         return client
 
     return sign_in
