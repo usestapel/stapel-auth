@@ -37,7 +37,8 @@ def _task(fn):
 # `execute_pending_changes` and `cleanup_expired_requests` below never run on
 # their own: a delayed (14-day) authenticator change is created, its day-1/7/13
 # notifications never fire, and it never actually applies at `scheduled_at` —
-# the request just sits `PENDING` forever. A host merges this dict into its own
+# the request just sits `PENDING` until a schedule is wired, which then closes
+# it or warns first; it is never applied without its warnings. A host merges this dict into its own
 # `CELERY_BEAT_SCHEDULE` (see MODULE.md for the exact merge snippet); this
 # constant is the single source of truth for the task names + intervals so the
 # three tasks stay discoverable from the code that defines them, not only from
@@ -118,11 +119,20 @@ def _masked_new_value_for_request(req) -> str:
     return mask_value(req.new_value, req.change_type)
 
 
-def _applicable():
+def overdue_cutoff(now):
+    """A delayed change scheduled before this is never applied any more
+    (``DELAYED_CHANGE_MAX_OVERDUE_DAYS``)."""
+    from .conf import auth_settings
+
+    return now - timedelta(days=int(auth_settings.DELAYED_CHANGE_MAX_OVERDUE_DAYS))
+
+
+def _applicable(now):
     """The pending delayed changes that may be applied, as a query filter.
 
-    TOTP removals always. Phone/e-mail changes only while
-    ``AUTH_DELAYED_CONTACT_CHANGE`` is on, and only with a proved new value.
+    None that is overdue by more than the limit, also when closing it failed.
+    Otherwise TOTP removals always, phone/e-mail changes only while
+    ``AUTH_DELAYED_CONTACT_CHANGE`` is on and only with a proved new value.
     """
     from django.db.models import Q
 
@@ -131,46 +141,40 @@ def _applicable():
     allowed = Q(change_type="totp")
     if auth_settings.AUTH_DELAYED_CONTACT_CHANGE:
         allowed |= Q(change_type__in=("phone", "email"), new_value_proved_at__isnull=False)
-    return allowed
+    return allowed & Q(scheduled_at__gte=overdue_cutoff(now))
 
 
-#: A phone/e-mail change is applied no sooner than this after its last notice.
+#: A change is applied no sooner than this after its last notice.
 NOTICE_LEAD = timedelta(hours=24)
 
 
 def _after_notice(req, now):
     """When *req* may be applied once a notice about it goes out now: its own
-    date, or ``NOTICE_LEAD`` from now when that is later. A TOTP removal keeps
-    its date."""
-    if req.change_type == "totp":
-        return req.scheduled_at
+    date, or ``NOTICE_LEAD`` from now when that is later."""
     return max(req.scheduled_at, now + NOTICE_LEAD)
 
 
 def _reject_inapplicable(now) -> int:
-    """Close the phone/e-mail changes that must not be applied any more.
+    """Close the delayed changes that must not be applied any more.
 
-    First the ones without a proved new value, then the ones overdue by more
-    than ``DELAYED_CHANGE_MAX_OVERDUE_DAYS``. Runs before anything is applied
-    and does not rely on ``cleanup_expired_requests`` having run. Both hold
-    whether ``AUTH_DELAYED_CONTACT_CHANGE`` is on or off: with it off, a
-    proved request waits (it can be cancelled) until this limit closes it.
-    TOTP removals are not touched.
+    First the phone/e-mail ones without a proved new value, then every one
+    overdue by more than ``DELAYED_CHANGE_MAX_OVERDUE_DAYS``, TOTP removals
+    included. Each of the three tasks starts with it, so it does not matter
+    which of them runs first. It holds whether ``AUTH_DELAYED_CONTACT_CHANGE``
+    is on or off: with it off, a proved request waits (it can be cancelled)
+    until this limit closes it.
     """
-    from .conf import auth_settings
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
     from .otp.services import AuthenticatorChangeService
 
     pending = AuthenticatorChangeRequest.objects.filter(
         status=AuthenticatorChangeStatus.PENDING,
-        change_type__in=("phone", "email"),
         scheduled_at__isnull=False,
     )
-    cutoff = now - timedelta(days=int(auth_settings.DELAYED_CHANGE_MAX_OVERDUE_DAYS))
     rejected = 0
     for reason, rows in (
-        ("unproven", pending.filter(new_value_proved_at__isnull=True)),
-        ("overdue", pending.filter(scheduled_at__lt=cutoff)),
+        ("unproven", pending.filter(change_type__in=("phone", "email"), new_value_proved_at__isnull=True)),
+        ("overdue", pending.filter(scheduled_at__lt=overdue_cutoff(now))),
     ):
         for req_id in list(rows.values_list("id", flat=True)):
             try:
@@ -190,8 +194,9 @@ def send_change_notifications():
 
     Only for changes that can still be applied: a notice about one that never
     will be would announce a change that is not coming. A notice that goes out
-    late moves the date of a phone/e-mail change (:func:`_after_notice`), so
-    the person always has a day to cancel.
+    late moves the date of the change (:func:`_after_notice`), so the person
+    always has a day to cancel. One with no address to go to is not sent and
+    does not count as sent.
     """
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
 
@@ -199,13 +204,16 @@ def send_change_notifications():
     # First, or a late notice would give a long overdue change a new date.
     _reject_inapplicable(now)
     pending = AuthenticatorChangeRequest.objects.filter(
-        _applicable(),
+        _applicable(now),
         status=AuthenticatorChangeStatus.PENDING,
         scheduled_at__isnull=False,
     )
 
     sent_count = 0
     for req in pending:
+        if not any(_notify_kwargs_for_request(req).values()):
+            logger.warning("Change request %s has no verified contact to warn", req.id)
+            continue
         days_since = (now - req.created_at).days
 
         if days_since >= 1 and not req.notification_day_1_sent:
@@ -285,15 +293,13 @@ def execute_pending_changes():
     """Execute authenticator changes that have reached their scheduled time.
 
     Order matters: phone/e-mail requests without a proved new value and long
-    overdue ones are rejected first (``_reject_inapplicable``). A phone/e-mail
-    change is applied only when its last warning (day 13) was sent: when
+    overdue requests of any kind are rejected first (``_reject_inapplicable``).
+    A change is applied only when its last warning (day 13) was sent: when
     ``send_change_notifications`` was not running, the change waits for it and
     then for ``NOTICE_LEAD`` more. One of an account that is inactive by then
     is not applied: the request becomes ``failed``, with an audit row
     (``contact_change_rejected``) and no notification.
     """
-    from django.db.models import Q
-
     from .accounts import contact_transaction
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
     from .otp.services import AuthenticatorChangeService
@@ -303,8 +309,8 @@ def execute_pending_changes():
     _reject_inapplicable(now)
     due = list(
         AuthenticatorChangeRequest.objects.filter(
-            _applicable(),
-            Q(change_type="totp") | Q(notification_day_13_sent=True),
+            _applicable(now),
+            notification_day_13_sent=True,
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at__lte=now,
             scheduled_at__isnull=False,
@@ -327,7 +333,16 @@ def execute_pending_changes():
                 user = req.user
                 inactive = False
 
-                if req.change_type == "totp":
+                if not user.is_active:
+                    # Nothing changes an inactive account; the request ends
+                    # here instead of waiting for it to come back.
+                    AuditService.log(
+                        "contact_change_rejected", user=user,
+                        contact=req.change_type, reason="account_inactive",
+                    )
+                    inactive = True
+                    applied = False
+                elif req.change_type == "totp":
                     # No "new value" to apply — TOTP delayed mode is a
                     # scheduled disable (see initiate_delayed_totp); the
                     # user re-enrolls afterward via the normal instant
@@ -339,15 +354,6 @@ def execute_pending_changes():
 
                     TOTPService.force_disable(user)
                     applied = True
-                elif not user.is_active:
-                    # A proof does not change an inactive account; the request
-                    # ends here instead of waiting for it to come back.
-                    AuditService.log(
-                        "contact_change_rejected", user=user,
-                        contact=req.change_type, reason="account_inactive",
-                    )
-                    inactive = True
-                    applied = False
                 else:
                     applied = AuthenticatorChangeService.apply_if_available(
                         user, req.change_type, req.new_value
@@ -408,14 +414,20 @@ def execute_pending_changes():
 @_task
 def cleanup_expired_requests():
     """Mark old pending requests (>30 days) as expired, and delete the released
-    sign-in names past ``RELEASED_LOGIN_RETENTION_DAYS``."""
+    sign-in names past ``RELEASED_LOGIN_RETENTION_DAYS``.
+
+    Delayed changes past their limit are closed first, with their notice, as in
+    the other two tasks. Returns how many requests ended here.
+    """
     from .accounts import released_logins_in_force
     from .models import AuthenticatorChangeRequest, AuthenticatorChangeStatus, ReleasedLogin
 
     ReleasedLogin.objects.exclude(pk__in=released_logins_in_force().values("pk")).delete()
 
-    cutoff = timezone.now() - timedelta(days=30)
-    expired = AuthenticatorChangeRequest.objects.filter(
+    now = timezone.now()
+    rejected = _reject_inapplicable(now)
+    cutoff = now - timedelta(days=30)
+    expired = rejected + AuthenticatorChangeRequest.objects.filter(
         status=AuthenticatorChangeStatus.PENDING,
         created_at__lt=cutoff,
     ).update(status=AuthenticatorChangeStatus.EXPIRED)

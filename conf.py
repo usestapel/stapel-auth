@@ -79,8 +79,8 @@ DEFAULTS = {
                                      # as OTP_TTL above, surfaced as
                                      # AuthCapabilities.otp.resend_cooldown_seconds.
 
-    # A due delayed phone/e-mail change that is still pending this many days
-    # after its scheduled date is rejected instead of applied: a schedule that
+    # A due delayed change (phone, e-mail, TOTP removal) that is still pending
+    # this many days after its scheduled date is rejected instead of applied: a schedule that
     # was wired late or stood still does not apply a backlog on its first tick.
     'DELAYED_CHANGE_MAX_OVERDUE_DAYS': 7,
 

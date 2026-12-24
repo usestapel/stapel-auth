@@ -155,6 +155,7 @@ class DelayedChangeExecuteEventTests(TestCase):
             new_value="",
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at=timezone.now() - timedelta(minutes=1),
+            notification_day_13_sent=True,
         )
         executed = execute_pending_changes()
         self.assertEqual(executed, 1)

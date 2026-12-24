@@ -314,6 +314,7 @@ class TotpDelayedTaskLifecycleTests(TestCase):
             new_value=f'totp:{uuid.uuid4().hex}',
             status=AuthenticatorChangeStatus.PENDING,
             scheduled_at=timezone.now() - timedelta(minutes=5),
+            notification_day_13_sent=True,
         )
 
         with patch('stapel_auth.tasks.request_notification', return_value=True) as mock_notify:
@@ -537,9 +538,9 @@ class TotpDelayedFullLifecycleTests(TestCase):
         svc = AuthenticatorChangeService()
         initiated = svc.initiate_delayed_totp(user)
 
-        # Simulate the DELAYED_PERIOD_DAYS cooldown having elapsed.
+        # Simulate the DELAYED_PERIOD_DAYS cooldown having elapsed, warnings sent.
         AuthenticatorChangeRequest.objects.filter(id=initiated['change_request_id']).update(
-            scheduled_at=timezone.now() - timedelta(minutes=1),
+            scheduled_at=timezone.now() - timedelta(minutes=1), notification_day_13_sent=True,
         )
 
         with patch('stapel_auth.tasks.request_notification', return_value=True):

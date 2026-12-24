@@ -979,19 +979,15 @@ class AuthenticatorChangeService:
         """Cancel a pending delayed change request."""
         from stapel_auth.models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
 
-        try:
-            request_obj = AuthenticatorChangeRequest.objects.get(
-                id=change_request_id,
-                user=user,
-                change_type=change_type,
-                status=AuthenticatorChangeStatus.PENDING,
-            )
-        except AuthenticatorChangeRequest.DoesNotExist:
+        # One statement: a request that was applied meanwhile stays applied.
+        cancelled = AuthenticatorChangeRequest.objects.filter(
+            id=change_request_id,
+            user=user,
+            change_type=change_type,
+            status=AuthenticatorChangeStatus.PENDING,
+        ).update(status=AuthenticatorChangeStatus.CANCELLED, cancelled_at=timezone.now())
+        if not cancelled:
             return {'error': 'not_found', 'message': 'Change request not found.'}
-
-        request_obj.status = AuthenticatorChangeStatus.CANCELLED
-        request_obj.cancelled_at = timezone.now()
-        request_obj.save(update_fields=['status', 'cancelled_at'])
 
         return {'success': True}
 
@@ -1042,8 +1038,8 @@ class AuthenticatorChangeService:
 
     @classmethod
     def reject_pending(cls, request_id, status, reason) -> bool:
-        """Close a pending phone/e-mail request without applying it, and tell
-        the account at its current contact. False when it was not pending."""
+        """Close a pending delayed request without applying it, and tell the
+        account at its current contact. False when it was not pending."""
         from django.db import transaction
 
         from stapel_auth.models import AuthenticatorChangeRequest, AuthenticatorChangeStatus
@@ -1051,7 +1047,6 @@ class AuthenticatorChangeService:
         with transaction.atomic():
             request_obj = AuthenticatorChangeRequest.objects.select_for_update().filter(
                 pk=request_id, status=AuthenticatorChangeStatus.PENDING,
-                change_type__in=('phone', 'email'),
             ).first()
             if request_obj is None:
                 return False
@@ -1063,7 +1058,8 @@ class AuthenticatorChangeService:
     @staticmethod
     def notify_not_applied(request_obj, reason, *, new_value=None) -> None:
         """``auth_change_rejected`` to the account's proved contact of the
-        kind being changed, else to its proved contact of the other kind.
+        kind being changed, else to its proved contact of the other kind. For a
+        TOTP removal: to its proved e-mail, else its proved phone.
 
         *reason*: ``unproven``, ``overdue`` or ``not_available``.
         """
@@ -1074,7 +1070,8 @@ class AuthenticatorChangeService:
 
         kind = request_obj.change_type
         destination = contact_held_now(
-            request_obj.user_id, kind, 'email' if kind == 'phone' else 'phone'
+            request_obj.user_id,
+            *(('phone', 'email') if kind == 'phone' else ('email', 'phone')),
         )
         if not destination:
             return
@@ -1083,7 +1080,10 @@ class AuthenticatorChangeService:
                 notification_type='auth_change_rejected',
                 variables={
                     'change_type': kind,
-                    'masked_new_value': mask_value(new_value or request_obj.new_value, kind),
+                    'masked_new_value': (
+                        'authenticator app' if kind == 'totp'
+                        else mask_value(new_value or request_obj.new_value, kind)
+                    ),
                     'reason': reason,
                 },
                 source_service='auth',

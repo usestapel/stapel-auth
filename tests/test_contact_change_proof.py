@@ -364,27 +364,19 @@ def test_with_the_axis_off_an_earlier_request_is_shown_and_can_be_cancelled(kind
 
 @pytest.mark.parametrize("axis", [True, False])
 def test_a_pending_totp_removal_is_applied_whatever_the_axis_says(axis, notices):
-    """Neither the proof rule nor the overdue rule is about TOTP."""
-    from stapel_auth.tasks import send_change_notifications
-
-    def removal(name, due):
-        user = User.objects.create_user(username=name, email=f"{name}@example.com", is_email_verified=True)
-        TOTPDevice.objects.create(user=user, secret="S" * 32, is_active=True)
-        row = AuthenticatorChangeRequest.objects.create(
-            user=user, change_type="totp", old_value="", new_value=f"totp:{uuid.uuid4().hex}",
-            scheduled_at=timezone.now() - due,
-        )
-        return user, row
-
-    rows = [removal("due", timedelta(minutes=1)), removal("late", timedelta(days=60))]
-    AuthenticatorChangeRequest.objects.update(created_at=timezone.now() - timedelta(days=2))
+    """The axis and the proof rule are not about TOTP; the warnings and the
+    limit are (tests/test_delayed_totp_removal_rules.py)."""
+    user = User.objects.create_user(username="due", email="due@example.com", is_email_verified=True)
+    TOTPDevice.objects.create(user=user, secret="S" * 32, is_active=True)
+    row = AuthenticatorChangeRequest.objects.create(
+        user=user, change_type="totp", old_value="", new_value=f"totp:{uuid.uuid4().hex}",
+        scheduled_at=timezone.now() - timedelta(minutes=1), notification_day_13_sent=True,
+    )
     with override_settings(STAPEL_AUTH={**AUTH, "AUTH_DELAYED_CONTACT_CHANGE": axis}):
-        assert send_change_notifications() == 2
-        assert _run() == 2
-    for user, row in rows:
-        row.refresh_from_db()
-        assert row.status == AuthenticatorChangeStatus.COMPLETED
-        assert not TOTPDevice.objects.filter(user=user).exists()
+        assert _run() == 1
+    row.refresh_from_db()
+    assert row.status == AuthenticatorChangeStatus.COMPLETED
+    assert not TOTPDevice.objects.filter(user=user).exists()
     assert not _sent(notices, "auth_change_rejected")
 
 
