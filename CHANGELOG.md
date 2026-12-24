@@ -1,5 +1,101 @@
 # Changelog
 
+## [Unreleased]
+
+Patch. No migration, no new setting, no change of a route or a body.
+**Before you start the beat with this release, run
+`manage.py auth_pending_changes`** (Upgrade, step 1).
+
+### Changed
+
+- **The delayed removal of an authenticator app follows the rules of a delayed
+  phone or e-mail change.** It was applied as soon as its date had passed,
+  whether or not the account had been warned and however long ago the date was.
+  Now it is applied only after its last warning (day 13) was sent, at least 24
+  hours after the latest one, and at most `DELAYED_CHANGE_MAX_OVERDUE_DAYS` (7)
+  past its date. After that it lapses: status `expired`, and the account is told
+  at a verified contact (`auth_change_rejected`, `change_type: totp`,
+  `reason: overdue`). It becomes `failed`, with an audit row, when the account is
+  inactive by then. Without `send_change_notifications` in the schedule no
+  removal is applied. An account without a verified contact cannot be warned, so
+  its removal lapses.
+- **Lapsing comes first in every run.** `cleanup_expired_requests` closes the
+  delayed changes past their limit with a notice, as the other two tasks do, so
+  the order of the first runs does not matter. It used to mark them without
+  telling the account.
+
+### Fixed
+
+- **An account erasure removes the sign-ins recorded by account id.** Rows of
+  `login_attempts` written under the id (guest and OAuth sign-ins), with the IP
+  address and the user agent, stayed; so did rows under the e-mail in another
+  letter case, under a contact the account had before a change, and under a guest
+  merged into it. Rows of `auth_audit_log` without an account that carry the
+  person's e-mail, phone or username (refused sign-ins) or belong to one of their
+  sessions are removed too, and so are consent pages left open at the
+  authorization server. The data export lists the same sign-ins. What happens to
+  each table: MODULE.md, "Erasure, table by table".
+- Cancelling a delayed change at the moment it is applied no longer marks an
+  applied change as cancelled: the answer is 404.
+- `auth_contact_change_audit` said it could be run before the upgrade and stopped
+  with a database error there. It needs `migrate` of this release: before it, it
+  says so and exits with code 4, and its help says when to run it.
+
+### Added
+
+- `manage.py auth_pending_changes [--kind phone|email|totp] [--older-than DAYS]
+  [--user ID] [--stale] [--json] [--apply]`: lists the pending delayed changes,
+  ids, dates and counts only. `--apply` cancels what the same filters list, needs
+  at least one filter, and does not tell the account. Exit codes: 0; 3 when a
+  listed request is past its date (dry run only); 4 before `migrate`; 1 for wrong
+  arguments.
+- `stapel_auth.E035` (Error): stapel-gdpr older than 0.8.1 is installed with its
+  default identity erasure. See Compatibility.
+
+### Compatibility
+
+- **stapel-gdpr 0.8.1 or later.** Since 0.58.0 a save with `update_fields` that
+  names an e-mail or phone without its verified flag keeps the stored contact.
+  stapel-gdpr 0.6.0 to 0.8.0 erased the contacts that way, so an account closure
+  left them on the row and stayed `deleting` with an error in the log. Three ways
+  out: stapel-gdpr `>=0.8.1`; or
+  `STAPEL_GDPR["PRIMARY_IDENTITY_ERASURE"] = "stapel_core.gdpr.identity.anonymize_identity"`;
+  or `"delete"`, where nothing references the user row. A closure that stayed
+  `deleting` has to be run again.
+- That rule concerns partial saves of an existing row only. A full `save()`,
+  `QuerySet.update()`, `bulk_update` and the Django admin change a contact without
+  it, by design: it prevents an accidental overwrite and is not access control.
+
+### Upgrade
+
+1. **Before starting the beat** (stop it first where it runs): install this
+   release, `migrate`, and run `manage.py auth_pending_changes`. Exit code 3 means
+   that requests past their date are waiting. Cancel what nobody expects any
+   more, for example `manage.py auth_pending_changes --kind totp --stale --apply`.
+   On the earlier release this query shows the same, without personal data:
+
+   ```sql
+   SELECT change_type, count(*) AS pending,
+          count(*) FILTER (WHERE scheduled_at <= now()) AS stale,
+          count(*) FILTER (WHERE scheduled_at < now() - interval '7 days') AS lapses,
+          min(created_at) AS oldest
+   FROM authenticator_change_requests
+   WHERE status = 'pending' AND scheduled_at IS NOT NULL
+   GROUP BY change_type;
+   ```
+
+2. Replace every worker that runs `execute_pending_changes` before the beat is
+   started: an older worker applies a due removal at once.
+3. Schedule `send_change_notifications` together with `execute_pending_changes`
+   (`BEAT_SCHEDULE` has both), then start the beat.
+
+What the first run does by itself: a request more than
+`DELAYED_CHANGE_MAX_OVERDUE_DAYS` past its date lapses with a notice. One that is
+past its date by less gets the warnings it missed now and a new date 24 hours
+away, and can be cancelled until then. One that is not due yet gets its warnings as
+they fall due.
+Nothing is applied on its age alone.
+
 ## [0.58.0] - 2026-12-24
 
 Minor. **The delayed (14-day) phone/e-mail change is now off by default and must
@@ -448,7 +544,8 @@ release.
 
 1. Upgrade the web processes and the workers, and `migrate`.
 2. Run the task once. It rejects the requests without proof before it applies
-   anything (it also applies the TOTP removals that are due):
+   anything (up to 0.58.0 it also applies the TOTP removals that are due; from 0.58.1 on
+   those wait for their warnings):
    `manage.py shell -c "from stapel_auth.tasks import execute_pending_changes; execute_pending_changes()"`.
 3. `manage.py auth_contact_change_audit` prints `pending_unproven: 0`.
 4. Restore the schedule entry, and make sure `send_change_notifications` is
@@ -466,7 +563,8 @@ the account loses the phone. An account that also has a passkey, TOTP, a linked
 provider or a verified phone keeps all of them and loses the e-mail. Before the
 upgrade is announced:
 
-1. Count them: `manage.py auth_contact_change_audit`,
+1. Count them, after `migrate` and before the new release serves anybody (the
+   command does not run on the older schema): `manage.py auth_contact_change_audit`,
    `would_lose_credentials_at_first_proof` (`--json` for ids).
 2. Mark verified only the contacts you have evidence for, one account at a time
    and through the model (MODULE.md, "Marking contacts you know to be genuine").
@@ -769,8 +867,9 @@ goes on parking inactive events.
    accepted and shows only there. The work is committed 500 rows at a time; if
    a run stops with an error, the finished batches stay and there is no audit
    line: run it again.
-6. On the issuer, announce every account once, so the copies whose events were
-   purged get current values: `manage.py emit_user_projection`. This delivers
+6. On the issuer, announce the accounts that changed, so the copies whose events were
+   purged get current values: only the selected ids, as described under "Upgrade"
+   of [0.57.3], not a full `manage.py emit_user_projection`. A replay delivers
    `user.created` again to **all** its subscribers, not only to the projection.
 7. Watch for `user_projection_event_ignored` and
    `user_projection_store_unreadable` in the logs of the services with copies
@@ -792,7 +891,7 @@ goes on parking inactive events.
       user.save(update_fields=["is_active"])
       stapel_auth.user_projection.replay(User.objects.filter(pk=user.pk))
 
-  `manage.py emit_user_projection` announces everybody instead.
+  Announce the accounts concerned, not everybody.
 - Events carry no per-user version, so their order is not guaranteed: an old
   event replayed out of order can still move the status of a copy, or put an
   older address on an active one, until the next event or reconcile run.
