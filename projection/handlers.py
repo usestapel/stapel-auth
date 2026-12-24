@@ -108,8 +108,15 @@ def apply_user_projection(payload: dict):
 
 
 def _materialise(payload: dict):
+    import inspect
+
     from stapel_core.django.jwt.utils import get_or_create_user_from_jwt
 
+    # From 0.107.5 core believes a token less than an event and takes a caller
+    # that does not say which it is for a token. Older versions have no such
+    # argument and apply both alike.
+    if "source" in inspect.signature(get_or_create_user_from_jwt).parameters:
+        return get_or_create_user_from_jwt(payload, source="event")
     return get_or_create_user_from_jwt(payload)
 
 

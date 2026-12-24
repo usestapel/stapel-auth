@@ -458,6 +458,10 @@ functions reached two ways*; a claim added to one is a claim added to both,
 and `schemas/emits/user.created.json` is `additionalProperties: false` so a
 claim added without the schema fails every emit immediately.
 
+The handler passes `source="event"` where stapel-core takes it (0.107.5): core
+applies guest status and privileges from an event as sent, and from a token only
+as far as a token may decide them.
+
 **Idempotency** falls out of the same choice: `get_or_create_user_from_jwt`
 is a get-or-create that field-syncs an existing row, so a redelivered event,
 a full replay, and a row this service already minted from a JWT all end in

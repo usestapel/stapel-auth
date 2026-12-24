@@ -453,6 +453,45 @@ def test_a_name_that_looks_erased_does_not_erase_a_copy(fleet, claimed):
     assert fleet.row.username == fleet.name and fleet.row.phone == REAL["phone"]
 
 
+# ── guest status and privileges ──
+
+
+# Not (None, False): this process has stapel_auth, whose own receiver keeps a
+# registered account; a service with copies does not install it.
+@pytest.mark.parametrize("declared, copy_is_guest", [(True, True), (True, False), (None, True)])
+def test_an_event_decides_whether_a_copy_is_a_guest(settings, monkeypatch, declared, copy_is_guest):
+    """Both ways, and also in a service that does not say it mirrors accounts:
+    an event is the issuer's word, unlike a token."""
+    if declared is None:
+        del settings.JWT_CREATE_USERS_FROM_TOKEN
+    else:
+        settings.JWT_CREATE_USERS_FROM_TOKEN = declared
+    states = {True: "anonymous", False: "email"}
+    row = User.objects.create(
+        username="mirrored", is_anonymous=copy_is_guest, auth_type=states[copy_is_guest]
+    )
+    told = not copy_is_guest
+    monkeypatch.setattr(copies, "holds_copies", lambda: True)
+    handlers.apply_user_projection({
+        "user_id": str(row.pk), "username": row.username, "is_active": True,
+        "is_anonymous": told, "auth_type": states[told],
+    })
+    row.refresh_from_db()
+    assert (row.is_anonymous, row.auth_type) == (told, states[told])
+
+
+def test_an_event_raises_privileges_where_a_token_may_not(settings):
+    settings.JWT_CREATE_USERS_FROM_TOKEN = True
+    settings.STAPEL_JWT_TOKEN_MAY_RAISE_PRIVILEGES = False
+    row = User.objects.create(username="mirrored", auth_type="email")
+    handlers.apply_user_projection({
+        "user_id": str(row.pk), "username": row.username, "is_active": True,
+        "is_staff": True, "is_superuser": False,
+    })
+    row.refresh_from_db()
+    assert row.is_staff
+
+
 # ── what did not change ──
 
 
