@@ -66,6 +66,25 @@ Patch. No migration, no new setting, no change of a route or a body.
   `QuerySet.update()`, `bulk_update` and the Django admin change a contact without
   it, by design: it prevents an accidental overwrite and is not access control.
 
+### For the host
+
+- `user.account_claimed` (since 0.58.0) means that an account passed to the
+  person who proved its contact, on the same id. It is not the event of a guest
+  that registered (`user.signed_up` with `was_guest: true`, same id, nothing to
+  move) or was merged into another account (`user.merged`, move your rows). No
+  stapel library subscribes to `user.account_claimed` yet: a host that keeps, or
+  installs a library that keeps, something per user that sends or grants (webhook
+  rules, connections to outside services, memberships, invitations, push devices
+  without a session) removes what is older than `claimed_at` itself. Table and
+  details: MODULE.md, "Anchors and proof".
+- A sign-up is one transaction since 0.58.0, and `post_save` receivers on the user
+  run inside it. What stapel-auth connects there writes to the database only; the
+  events are published after the commit, so a broker that is down does not fail a
+  sign-up (now covered by a test). Keep `STAPEL_COMM["OUTBOX_ENABLED"]` on. A
+  host's own receiver that publishes or enqueues does it in
+  `transaction.on_commit`. MODULE.md, "Receivers on the user model during a
+  sign-up".
+
 ### Upgrade
 
 1. **Before starting the beat** (stop it first where it runs): install this
@@ -455,7 +474,12 @@ Upgrading
   can start again while the axis is on.
 - Replace the workers that run `execute_pending_changes` in the same rollout:
   older workers do not know the new rules.
-- Run `auth_contact_change_audit`. Changes completed before this release are
+- Run `auth_contact_change_audit`. It comes with this release and needs its
+  `migrate`: run both from the new image before traffic is switched; the earlier
+  release goes on serving on the migrated schema. A host that is still on the
+  earlier release has the query below for `pending_unproven` (there every pending
+  request is without proof), and the same query with `status = 'completed'` for
+  `completed_unproven`. Changes completed before this release are
   listed, not reverted: ask those accounts to re-confirm the contact, or clear
   the verified flag.
 - To keep offering the change: turn the axis on, schedule
