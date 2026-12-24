@@ -206,6 +206,47 @@ def test_a_service_that_mirrors_accounts_goes_on_syncing(settings):
     assert (row.email, row.phone, row.auth_type) == (OTHER["email"], OTHER["phone"], "phone")
 
 
+# Not (None, False): this process has stapel_auth, whose own receiver keeps a
+# registered account; a service with copies does not install it.
+@pytest.mark.parametrize("declared, copy_is_guest", [(True, True), (True, False), (None, True)])
+def test_an_event_decides_whether_a_copy_is_a_guest(settings, declared, copy_is_guest):
+    """Both ways, and also in a service that does not say it mirrors accounts:
+    an event is the issuer's word, unlike a token."""
+    from stapel_auth.projection import copies, handlers
+
+    if declared is None:
+        del settings.JWT_CREATE_USERS_FROM_TOKEN
+    else:
+        settings.JWT_CREATE_USERS_FROM_TOKEN = declared
+    states = {True: "anonymous", False: "email"}
+    row = User.objects.create(
+        username="mirrored", is_anonymous=copy_is_guest, auth_type=states[copy_is_guest]
+    )
+    told = not copy_is_guest
+    payload = {
+        "user_id": str(row.pk), "username": row.username, "is_active": True,
+        "is_anonymous": told, "auth_type": states[told],
+    }
+    with patch.object(copies, "holds_copies", return_value=True):
+        handlers.apply_user_projection(payload)
+    row.refresh_from_db()
+    assert (row.is_anonymous, row.auth_type) == (told, states[told])
+
+
+def test_an_event_raises_privileges_where_a_token_may_not(settings):
+    from stapel_auth.projection import handlers
+
+    settings.JWT_CREATE_USERS_FROM_TOKEN = True
+    settings.STAPEL_JWT_TOKEN_MAY_RAISE_PRIVILEGES = False
+    row = User.objects.create(username="mirrored", auth_type="email")
+    handlers.apply_user_projection({
+        "user_id": str(row.pk), "username": row.username, "is_active": True,
+        "is_staff": True, "is_superuser": False,
+    })
+    row.refresh_from_db()
+    assert row.is_staff
+
+
 # ── guests ───────────────────────────────────────────────────────────────────
 
 

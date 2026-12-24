@@ -893,15 +893,20 @@ def test_other_columns_changed_meanwhile_stay_changed(name):
 def test_an_account_handed_over_meanwhile_is_not_taken_back(caller):
     """A row with an unproved e-mail and a password adds a phone while the
     owner of that e-mail proves it."""
-    client = APIClient() if caller == "member" else _guest()[0]
-    made = client.post(
-        reverse("password_register"), {"email": EMAIL, "password": PASSWORD}, format="json"
-    )
-    assert made.status_code in (200, 201), made.content
-    row = User.objects.get()
-    if caller == "guest":
-        User.objects.filter(pk=row.pk).update(is_anonymous=True)
-    client.post(reverse("phone_request"), {"phone": PHONE, **SETTINGS}, format="json")
+    if caller == "member":
+        client, settings_screen = APIClient(), SETTINGS
+        made = client.post(
+            reverse("password_register"), {"email": EMAIL, "password": PASSWORD}, format="json"
+        )
+        assert made.status_code in (200, 201), made.content
+        row = User.objects.get()
+    else:
+        (client, row), settings_screen = _guest(), {}
+        row.email = EMAIL
+        row.set_password(PASSWORD)
+        row.save()
+    body = {"phone": PHONE, **settings_screen}
+    assert client.post(reverse("phone_request"), body, format="json").status_code == 200
     owner, seen = _code("email")(APIClient(), None), []
 
     def meanwhile():
@@ -910,7 +915,7 @@ def test_an_account_handed_over_meanwhile_is_not_taken_back(caller):
         assert (proved.status_code, proved.data["user"]["id"]) == (200, str(row.pk))
         seen.append(User.objects.filter(pk=row.pk).values().get())
 
-    resp = _post(client, reverse("phone_verify"), {"phone": PHONE, "code": CODE, **SETTINGS}, meanwhile)
+    resp = _post(client, reverse("phone_verify"), {**body, "code": CODE}, meanwhile)
     _assert_refused(resp, STALE)
     [stored] = seen
     assert stored["is_email_verified"] and stored["phone"] is None

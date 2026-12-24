@@ -171,6 +171,16 @@ Changed
     sign-in link and a QR code already answered a conflict over another session.
     **Breaking for a screen that adds a first contact, or confirms an unverified
     one, through these four routes: it has to send the flag** (Upgrade).
+23. **A copy follows the issuer's events on stapel-core 0.107.5.** From that
+    version core takes a caller that does not name its source for a token, and
+    a token may no longer change everything an event may. The projection handler
+    now says that it applies an event. Without it, on 0.107.5, a service that
+    keeps copies but does not set `JWT_CREATE_USERS_FROM_TOKEN` left a guest who
+    signed up marked as a guest; one that sets it ignored an event that makes an
+    account a guest; and `STAPEL_JWT_TOKEN_MAY_RAISE_PRIVILEGES = False` also
+    stopped events from raising privileges. 0.57.2 and earlier have this on
+    0.107.5: raise this package together with core there. Older cores are not
+    affected.
 
 A login grant with `verified_email` counts as proof of the e-mail. A magic link
 proves the address it was sent to and is refused if the account's address has
@@ -578,6 +588,7 @@ What an existing deployment will see. "Audit" is the count of
 | 18 | A sign-in link in a browser with an expired access | It goes on as the signed-in account, or reports a conflict | none |
 | 19-21 | Two password changes at once; a merge of a guest that is gone; `login_denied` | A second identical request gets 401; more `login_denied` rows | none |
 | 22 | A sign-in form over a live session | 409 `error.409.already_signed_in`; a profile screen that does not send `for_current_account: true` cannot add a contact | none |
+| 23 | Events and copies on stapel-core 0.107.5 | Copies follow the issuer again; compare them once if 0.107.5 ran with an earlier release ("Accounts that became guests again", step 2) | none |
 
 ## [0.57.2] — 2026-12-23
 
