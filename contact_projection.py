@@ -171,7 +171,9 @@ def _emit(payload: dict) -> None:
             key=payload["user_id"],
             service="auth",
         )
-    _publish_legacy_topic(payload)
+    # A broker call: not under the caller's locks, and not for an address that
+    # is rolled back.
+    transaction.on_commit(lambda: _publish_legacy_topic(payload), robust=True)
 
 
 def _publish_legacy_topic(payload: dict) -> None:
@@ -180,7 +182,7 @@ def _publish_legacy_topic(payload: dict) -> None:
     Kept for the deployment window in which a notifications service still
     runs ``manage.py consume_contacts`` (topic
     ``stapel.auth.user-contact-changed``) and not yet the comm action
-    consumer. It is deliberately outside the atomic block above and
+    consumer. It is deliberately sent after the transaction commits and
     deliberately silent on failure: the outbox row emitted a moment ago is
     the durable fact, and a broker hiccup on a deprecated side channel must
     not roll back a user's registration. Remove once no fleet runs that

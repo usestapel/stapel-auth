@@ -31,6 +31,7 @@ import uuid
 from unittest.mock import patch
 
 import jsonschema
+import pytest
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -38,6 +39,7 @@ from rest_framework.test import APIClient, APITestCase
 
 from stapel_core.django.outbox.models import OutboxEvent
 
+from stapel_auth import contact_projection
 from stapel_auth.contact_projection import (
     CONTACT_FIELDS,
     announce_contact,
@@ -472,3 +474,20 @@ class ObserverBehaviourTests(TestCase):
     def test_contact_fields_are_real_columns(self):
         concrete = {f.attname for f in User._meta.concrete_fields}
         self.assertTrue(set(CONTACT_FIELDS) & concrete)
+
+
+@pytest.mark.django_db
+def test_the_deprecated_topic_is_published_after_the_commit(monkeypatch, django_capture_on_commit_callbacks):
+    """A broker call holds no lock of the caller, and says nothing about an
+    address that was rolled back."""
+    from django.db import transaction
+
+    published = []
+    monkeypatch.setattr(contact_projection, "_publish_legacy_topic", published.append)
+    with django_capture_on_commit_callbacks(execute=True):
+        with pytest.raises(RuntimeError), transaction.atomic():
+            User.objects.create(username="undone", email="undone@example.com")
+            raise RuntimeError
+        User.objects.create(username="kept", email="kept@example.com")
+        assert published == []
+    assert [payload["email"] for payload in published] == ["kept@example.com"]

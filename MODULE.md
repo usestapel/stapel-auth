@@ -945,7 +945,7 @@ repeated sends to one identifier.
 
 | Signal | Sender/args | When |
 |---|---|---|
-| `stapel_core.signals.user_registered` | `sender=user.__class__, user, request` | Same milestone as the `user.registered` event, but in-process and synchronous — the extension point for host-app hooks in a monolith (`otp/views.py: _notify_user_registered`). Listener failures are logged, never raised |
+| `stapel_core.signals.user_registered` | `sender=user.__class__, user, request` | Same milestone as the `user.registered` event, but in-process and synchronous — the extension point for host-app hooks in a monolith (`otp/views.py: _notify_user_registered`). It is sent after the transaction that creates the account commits, so a Django `TestCase` sees it only under `captureOnCommitCallbacks(execute=True)`. Listener failures are logged, never raised |
 
 ### Flows (`flows.py`, autodiscovered by `stapel_core.flows`)
 

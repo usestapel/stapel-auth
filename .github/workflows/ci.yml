@@ -115,7 +115,8 @@ jobs:
   # waiting for that contact's lock (test_contact_lock_pg); and a sign-in
   # overlapping whatever ends the sessions (test_session_mint_lock_pg); and what is
   # decided about an account while another connection changes it
-  # (test_decided_under_the_lock_pg).
+  # (test_decided_under_the_lock_pg); and what a receiver of the sign-up signal
+  # may do (test_sign_up_signal_pg).
   # Four more modules cover a deactivation racing refreshes and the row-locked
   # writes of the user copies.
   concurrency:
@@ -146,7 +147,7 @@ jobs:
         # PostgreSQL-only test is an error (tests/conftest.py), so this job
         # cannot go green by running on SQLite or by running nothing. addopts
         # are replaced: their -q would cancel -v and hide the test names.
-        run: python -m pytest -o addopts="--import-mode=importlib" -v --tb=short --pyargs stapel_auth.tests.test_sso_identity_race stapel_auth.tests.test_oauth_server_race_pg stapel_auth.tests.test_oauth_server_connections_pg stapel_auth.tests.test_oauth_server_connected_apps_pg stapel_auth.tests.test_oauth_server_connection_notice_pg stapel_auth.tests.test_oauth_server_activity_pg stapel_auth.tests.test_oauth_server_assertion stapel_auth.tests.test_oauth_server_storable stapel_auth.tests.test_contact_change_proof_pg stapel_auth.tests.test_contact_lock_pg stapel_auth.tests.test_session_mint_lock_pg stapel_auth.tests.test_decided_under_the_lock_pg stapel_auth.tests.test_inactive_account_race_pg stapel_auth.tests.test_inactive_account_sessions stapel_auth.tests.test_projection_status stapel_auth.tests.test_reconcile_user_activation
+        run: python -m pytest -o addopts="--import-mode=importlib" -v --tb=short --pyargs stapel_auth.tests.test_sso_identity_race stapel_auth.tests.test_oauth_server_race_pg stapel_auth.tests.test_oauth_server_connections_pg stapel_auth.tests.test_oauth_server_connected_apps_pg stapel_auth.tests.test_oauth_server_connection_notice_pg stapel_auth.tests.test_oauth_server_activity_pg stapel_auth.tests.test_oauth_server_assertion stapel_auth.tests.test_oauth_server_storable stapel_auth.tests.test_contact_change_proof_pg stapel_auth.tests.test_contact_lock_pg stapel_auth.tests.test_session_mint_lock_pg stapel_auth.tests.test_decided_under_the_lock_pg stapel_auth.tests.test_sign_up_signal_pg stapel_auth.tests.test_inactive_account_race_pg stapel_auth.tests.test_inactive_account_sessions stapel_auth.tests.test_projection_status stapel_auth.tests.test_reconcile_user_activation
 
   core-main:
     # Advisory / early-warning job — installs stapel-core (and any sibling)

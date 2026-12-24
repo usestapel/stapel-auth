@@ -96,7 +96,8 @@ Changed
 10. **An organisation with a domain vouches for addresses inside that domain
     only**, and only when the IdP does not answer `email_verified: false`. With
     that answer an account that already exists at the address is not linked, and
-    the first SSO login is refused.
+    the first SSO login is refused. An account that the first SSO login creates at
+    an address inside the domain has a verified e-mail; it was unverified before.
 11. **An organisation without a domain vouches for no mailbox.** A member who
     uses an e-mail code while signed out gets a separate account; the one opened
     by SSO loses the address and still opens through SSO. Set the organisation's
@@ -171,6 +172,10 @@ Changed
     sign-in link and a QR code already answered a conflict over another session.
     **Breaking for a screen that adds a first contact, or confirms an unverified
     one, through these four routes: it has to send the flag** (Upgrade).
+23. **`stapel_core.signals.user_registered` is sent after the transaction that
+    creates the account commits**; a host's `TestCase` that waits for it needs
+    `captureOnCommitCallbacks(execute=True)`. The deprecated
+    `stapel.auth.user-contact-changed` topic is published after the commit too.
 
 A login grant with `verified_email` counts as proof of the e-mail. A magic link
 proves the address it was sent to and is refused if the account's address has
@@ -476,10 +481,10 @@ back to the account, on the issuer and on every copy. In this order:
 1. On the issuer, once every instance runs this release:
    `manage.py reconcile_user_activation --restore-registered`, look at the
    counts, then `--apply`.
-2. Then the copies: `manage.py emit_user_projection` on the issuer, or a fresh
-   `--export FILE --guest-flag` there and `--status FILE --guest-flag [--apply]`
-   in each service. Not before step 1: the file states what the issuer's rows
-   say.
+2. Then the copies: a fresh `--export FILE --guest-flag` on the issuer and
+   `--status FILE --guest-flag [--apply]` in each service. Not before step 1:
+   the file states what the issuer's rows say. A replay of the projection does
+   it too, with the effects listed under "Upgrade" of [0.57.3].
 3. Until a service runs stapel-core 0.107.5, which stops token sync from turning
    an existing account back into a guest, an old token that is still valid can
    undo its copy, not the issuer's row. Repeat the comparison there after the
@@ -490,9 +495,10 @@ confirms a contact through `{email,phone}/{request,verify}/` sends
 `for_current_account: true` on both calls; without it the answer is now 409
 `error.409.already_signed_in`. **A host whose own screens add a contact through
 `otpRequest` / `PasswordlessLogin` of `@stapel/auth-react`, or through the mobile
-brick, must raise that client to the release of the same train, which sends
-`for_current_account`; otherwise adding a contact over a live session answers
-409.** `@stapel/auth-react` 0.34.1 and older do not send the field. A host that
+brick, must raise that client to a release that sends `for_current_account` (the
+React pair published together with this release; for the mobile brick, a release
+whose notes say that it sends the flag); otherwise adding a contact over a live session
+answers 409.** `@stapel/auth-react` 0.35.0 and older do not send the field. A host that
 calls the routes itself adds it to both calls. An older server ignores the
 field, so the client can go first. The sign-in flows of an older client keep
 working and only get the new answer over a live session. On a
@@ -551,7 +557,9 @@ Upgrading from 0.55.x. The entries below have the detail; in order:
    ([0.56.0]).
 5. `migrate`: `authentication` `0031` (nullable `user_sessions.authenticated_at`)
    and `0032` (above). Both only add; no data is rewritten,
-   and the previous release runs on the migrated schema.
+   and the previous release runs on the migrated schema. One exception after a
+   rollback: it cannot delete the row of an account that has an entry in
+   `auth_released_logins` (foreign key); delete the entry first.
 6. `AUTH_OAUTH_SERVER` stays off unless you turn it on; its apps and migrations
    are needed only then ([0.56.0]).
 7. `manage.py check`: `stapel_auth.W019` names the beat entries to add.
@@ -581,6 +589,7 @@ What an existing deployment will see. "Audit" is the count of
 | 18 | A sign-in link in a browser with an expired access | It goes on as the signed-in account, or reports a conflict | none |
 | 19-21 | Two password changes at once; a merge of a guest that is gone; `login_denied` | A second identical request gets 401; more `login_denied` rows | none |
 | 22 | A sign-in form over a live session | 409 `error.409.already_signed_in`; a profile screen that does not send `for_current_account: true` cannot add a contact | none |
+| 23 | `user_registered` after the commit | Nothing for users; a receiver sees a committed account and holds no lock | none |
 
 ## [0.57.3] - 2026-12-24
 
@@ -603,17 +612,26 @@ Services running stapel-core 0.107.5 need this release.
 
 If a service with copies ran stapel-core 0.107.5 with stapel-auth 0.57.2 or
 older, accounts that signed up or changed status meanwhile may be out of date
-there. After **every** such service runs 0.57.3, announce the accounts again on
-the issuer (the first line only counts):
+there. (Corrected in 0.58.0: this note used to recommend a full
+`manage.py emit_user_projection`.) After **every** such service runs 0.57.3:
 
-    manage.py emit_user_projection --dry-run
-    manage.py emit_user_projection
+1. In each service, compare without `--apply`, with a fresh `--export` from the
+   issuer: `manage.py reconcile_user_activation --status users-status.csv`. A
+   non-zero `activate` means that many copies, inactive in this service and
+   active at the issuer, would be switched on by a replay. Settle those first.
+2. On the issuer, in a quiet period, announce only the accounts that signed up
+   or changed status in that window, in a shell:
+   `stapel_auth.user_projection.replay(User.objects.filter(pk__in=ids))`.
 
-Leave `--since` out: it filters on `date_joined`, so it misses an older account
-whose status changed later. For chosen accounts, in a shell on the issuer:
-`stapel_auth.user_projection.replay(User.objects.filter(pk__in=ids))`. Both
-deliver `user.created` again to all its subscribers, not only to the
-projection, and are safe to repeat.
+A replay delivers `user.created` again to all its subscribers. In every service
+that keeps copies it activates a copy that was switched off by hand in that
+service only, while the account is active at the issuer. It
+sends each row as it was read, so it can overwrite a change made during the run.
+stapel-profiles creates an empty profile for every announced id that has none.
+An account deactivated or erased at the issuer is neither activated nor created
+again. `emit_user_projection` without a filter does this for every account, and
+its `--dry-run` only counts them; `--since` filters on `date_joined`, so it misses
+an older account whose status changed later.
 
 ## [0.57.2] — 2026-12-23
 

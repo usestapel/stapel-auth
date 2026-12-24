@@ -761,10 +761,11 @@ class UserRegisteredEventTests(APITestCase):
 
         email = f'reg_{uuid.uuid4().hex[:8]}@example.com'
         self.client.post(reverse('email_request'), {'email': email})
-        with patch('stapel_core.comm.emit') as m_emit:
+        with patch('stapel_core.comm.emit') as m_emit, self.captureOnCommitCallbacks(execute=True):
             resp = self.client.post(
                 reverse('email_verify'), {'email': email, 'code': '0000'}
             )
+            self.assertEqual(received, [])  # sent after the commit
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data['status'], 'REGISTERED')
 
@@ -795,7 +796,7 @@ class UserRegisteredEventTests(APITestCase):
         self.addCleanup(user_registered.disconnect, receiver)
 
         email = f'pwreg_{uuid.uuid4().hex[:8]}@example.com'
-        with patch('stapel_core.comm.emit') as m_emit:
+        with patch('stapel_core.comm.emit') as m_emit, self.captureOnCommitCallbacks(execute=True):
             resp = self.client.post(
                 reverse('password_register'),
                 {'email': email, 'password': 'S3cure!passw0rd'},

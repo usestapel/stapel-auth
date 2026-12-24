@@ -88,9 +88,10 @@ class NotifyUserRegisteredTests(TestCase):
         with patch(
             "stapel_core.signals.user_registered.send",
             side_effect=Exception("boom"),
-        ):
+        ) as send, self.captureOnCommitCallbacks(execute=True):
             # Must not raise
             _notify_user_registered(user)
+        send.assert_called_once()
 
 
 class GetClientIpAndLogAttemptTests(TestCase):

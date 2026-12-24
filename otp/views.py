@@ -282,17 +282,27 @@ def _notify_user_registered(user, request=None, language=None, display_name=None
        action with the same payload the legacy bus publish carried.
     Failures are logged, never raised — registration must not fail because a
     listener/broker is down.
+
+    The event is written with the account. The signal is sent after the
+    transaction commits: a receiver is host code, and inside it a query that
+    fails would undo the account even when the exception is caught, other
+    connections would not see the row, and the contact would stay locked.
     """
+    from django.db import router, transaction
+
+    def send_signal():
+        try:
+            from stapel_core.signals import user_registered
+
+            user_registered.send(sender=user.__class__, user=user, request=request)
+        except Exception:
+            logger.exception("user_registered signal failed for user %s", user.id)
+
+    transaction.on_commit(
+        send_signal, using=router.db_for_write(user.__class__, instance=user), robust=True
+    )
+
     try:
-        from stapel_core.signals import user_registered
-
-        user_registered.send(sender=user.__class__, user=user, request=request)
-    except Exception:
-        logger.exception("user_registered signal failed for user %s", user.id)
-
-    try:
-        from django.db import transaction
-
         from stapel_core.comm import emit
 
         # Emit inside its OWN atomic block so this best-effort fan-out is
