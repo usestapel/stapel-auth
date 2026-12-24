@@ -169,10 +169,11 @@ def login_attempts_of(key, user=None):
 
 def audit_rows_of(key, user=None):
     """The ``AuthAuditLog`` rows of one account, as a queryset: its own, and
-    those of no account that belong to one of its sessions or name what was
-    typed at a refused sign-in: a contact (:func:`_names_a_contact_of`) or its
-    username. Rows of another account stay with that account, and so do rows
-    that name another account's username, even one that reads like a phone."""
+    those of no account that belong to one of its sessions or name a contact it
+    held (:func:`_names_a_contact_of`), typed at a refused sign-in. Not by its
+    username: that is free text, and may be another person's name or contact.
+    Rows of another account stay with that account, and so do rows that name
+    another account's username, even one that reads like a phone."""
     from django.contrib.auth import get_user_model
     from django.db.models import Q
 
@@ -185,12 +186,9 @@ def audit_rows_of(key, user=None):
         spelled = Q(pk__in=[])
         for _, contact, _, _ in _holdings(user):
             spelled |= _spelled('username', contact)
-        accounts = get_user_model().objects.filter(spelled)
-        for name in accounts.exclude(pk=user.pk).values_list('username', flat=True):
+        others = get_user_model().objects.filter(spelled).exclude(pk=user.pk)
+        for name in others.values_list('username', flat=True):
             typed &= ~Q(**{f'{field}__iexact': name})
-        # A username that is a contact is the account's for as long as the contact.
-        if user.get_username() and _trail_is_whole(user) and not accounts.filter(pk=user.pk).exists():
-            typed |= Q(**{f'{field}__iexact': user.get_username(), 'created_at__gte': user.date_joined})
         nobody |= typed
     return AuthAuditLog.objects.filter(Q(user_id=key) | Q(user__isnull=True) & nobody)
 

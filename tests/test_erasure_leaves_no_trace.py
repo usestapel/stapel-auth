@@ -113,7 +113,7 @@ def test_sign_ins_of_a_guest_merged_into_the_account_are_erased(subject):
 
 def test_the_scan_sees_what_it_looks_for(subject):
     _leave_traces(subject)
-    tables = {trace.split(":")[0] for trace in _traces(subject.pk, (EMAIL, PHONE, EARLIER, EARLIER_PHONE, USERNAME))}
+    tables = {trace.split(":")[0] for trace in _traces(subject.pk, (EMAIL, PHONE, EARLIER, EARLIER_PHONE))}
     assert tables == {
         "user_sessions", "refresh_token_tracker", "auth_audit_log", "login_attempts",
         "authenticator_change_requests",
@@ -137,7 +137,9 @@ def test_a_completed_closure_leaves_no_row_that_names_the_person(subject):
 
     closure.refresh_from_db()
     assert closure.status == AccountClosureRequest.STATUS_DELETED
-    assert _traces(subject.pk, (EMAIL, PHONE, EARLIER, EARLIER_PHONE, USERNAME)) == []
+    assert _traces(subject.pk, (EMAIL, PHONE, EARLIER, EARLIER_PHONE)) == []
+    # A refused sign-in under the username is not attributed: the name is free text.
+    assert AuthAuditLog.objects.get(user=None).metadata["identifier"] == USERNAME
 
 
 @pytest.mark.parametrize("typed", TYPED)
@@ -218,7 +220,8 @@ def test_the_rows_of_another_account_stay(subject):
     assert set(LoginAttempt.objects.values_list("identifier", flat=True)) == {
         str(other.pk), "other@example.com", EARLIER,
     }
-    assert AuthAuditLog.objects.get().user_id == other.pk
+    assert AuthAuditLog.objects.get(user__isnull=False).user_id == other.pk
+    assert AuthAuditLog.objects.get(user=None).metadata["identifier"] == USERNAME
 
 
 def test_the_export_lists_the_attempts_the_erasure_removes(subject):

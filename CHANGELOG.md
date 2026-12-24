@@ -31,13 +31,13 @@ Patch. No migration, no new setting, no change of a route or a body.
   address and the user agent, stayed; so did rows under the e-mail in another
   letter case, under a contact the account had before a change, and under a guest
   merged into it. Rows of `auth_audit_log` without an account that carry the
-  person's username or a contact of theirs, earlier ones included (refused
-  sign-ins), or belong to one of their sessions are removed too, and so are
+  e-mail or a phone of the person, earlier ones included (refused sign-ins), or
+  belong to one of their sessions are removed too, and so are
   consent pages left open at the authorization server. A phone is found by its
   digits, in any punctuation. For a contact only the rows of the time the account
   held it count: those of an earlier or a later holder stay, and the data export
-  does not list them (Known limits). The data export lists the same sign-ins. What happens to
-  each table: MODULE.md, "Erasure, table by table".
+  does not list them (Known limits). What happens to each table: MODULE.md,
+  "Erasure, table by table".
 - Cancelling a delayed change at the moment it is applied no longer marks an
   applied change as cancelled: the answer is 404.
 - `auth_contact_change_audit` said it could be run before the upgrade and stopped
@@ -106,6 +106,17 @@ Patch. No migration, no new setting, no change of a route or a body.
   accepted; the sign-up where there is neither): they are not attributed, because
   the contact may have been another person's. Nor an audit row of a
   guest that was merged into another account. MODULE.md, "Erasure, table by table".
+- A refused sign-in typed with the username stays in `auth_audit_log`, as before: a
+  username is free text and may be another person's name or contact.
+- A contact that an account lost without a completed change (somebody else proved
+  it) is not attributed to that account: refused sign-ins under it stay, as before.
+- `erasure.erase_subject` is not one transaction by itself. The subscribers of the
+  erasure events run it in one; the in-process provider of stapel-gdpr does not. If
+  it is interrupted there, a repeat still deletes everything stored under the
+  account's id, but it has fewer records of when a contact was held: it can miss
+  refused sign-ins under a contact or, when `login_attempts` was already emptied
+  and `auth_audit_log` was not, count a contact confirmed by a code from the
+  sign-up on.
 
 ### Upgrade
 

@@ -157,3 +157,25 @@ def test_a_contact_typed_at_a_registration_is_held_from_there(kind):
     _refused(S_IP, SHARED[kind])
     erase_subject("account", str(subject.pk))
     assert _rows(S_IP) == (0, 0)
+
+
+def _registered(ip, **fields):
+    _post(_client(ip), "password_register", **fields, password=PASSWORD)
+    return User.objects.latest("date_joined")
+
+
+def test_a_username_that_differs_in_case_is_another_accounts():
+    subject = _registered(S_IP, email="john@one.example")
+    other = _registered(X_IP, email="John@two.example")
+    assert (subject.username, other.username) == ("john", "John")
+    _refused(X_IP, "John")
+    erase_subject("account", str(subject.pk))
+    assert _rows(X_IP) == (0, 1)
+
+
+def test_a_username_that_is_another_persons_email():
+    subject = _registered(S_IP, username=SHARED["email"])
+    _signed_in(X_IP, "email", SHARED["email"])
+    _refused(X_IP, SHARED["email"])
+    erase_subject("account", str(subject.pk))
+    assert _rows(X_IP) == (1, 1)
