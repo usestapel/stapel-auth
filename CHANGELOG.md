@@ -25,6 +25,11 @@ Patch. No migration, no new setting, no change of a route or a body.
   refresh token is not rotated, the session is not revoked, and no token cookie is
   set.
 
+### Known limits
+
+- The check follows core's rule and does not apply to the GET form of the refresh
+  endpoint.
+
 ## [0.58.1] - 2026-12-24
 
 Patch. No migration, no new setting, no change of a route or a body.
