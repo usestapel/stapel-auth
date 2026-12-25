@@ -1,5 +1,30 @@
 # Changelog
 
+## [Unreleased] - 0.58.2
+
+Patch. No migration, no new setting, no change of a route or a body.
+
+### Upgrade
+
+- With `STAPEL_JWT_COOKIE_CSRF` on, a client that calls `POST token/refresh/` or
+  `POST logout/` with only the refresh cookie must send an allowed `Origin`: the
+  host's own, or an entry of `CSRF_TRUSTED_ORIGINS`. A `Referer` of an allowed
+  origin (when there is no `Origin`) or `X-Requested-With: XMLHttpRequest` is
+  accepted too. A browser sends `Origin` with a `fetch` POST by itself.
+- Test HTTP clients that send cookies without an `Origin`, such as the request
+  contexts of browser automation tools, get 403 on these two endpoints, as they
+  already do on other cookie-authenticated writes. Set one of the headers above.
+- Not affected: a client that sends the refresh token in the body, a bearer client
+  that holds no refresh cookie, and every host with the setting off (the default).
+
+### Changed
+
+- **Token refresh and logout apply stapel-core's cookie-session `Origin` check when
+  the refresh token came from a cookie.** The check, its setting and its 403 are
+  the ones the access cookie already has. A refused request changes nothing: the
+  refresh token is not rotated, the session is not revoked, and no token cookie is
+  set.
+
 ## [0.58.1] - 2026-12-24
 
 Patch. No migration, no new setting, no change of a route or a body.

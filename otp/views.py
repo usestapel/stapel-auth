@@ -12,6 +12,7 @@ from drf_spectacular.utils import (
 )
 from rest_framework import permissions, serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from stapel_core.django.api.permissions import (
     ANONYMOUS_DENIED,
@@ -2113,6 +2114,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             if request.method == "POST":
                 refresh_token_body = request.data.get("refresh_token")
 
+            from stapel_auth.sessions.cookie_origin import enforce_refresh_cookie_origin
+
+            enforce_refresh_cookie_origin(request, refresh_token_body)
+
             # Use cookie refresh token if body not provided
             refresh_token = refresh_token_body or refresh_token_cookie
 
@@ -2212,6 +2217,8 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             clear_auth_hint_cookie(response)
 
             return response
+        except PermissionDenied:
+            raise
         except Exception as e:
             logger.error(f"Logout error: {e}")
             return error_500_internal()

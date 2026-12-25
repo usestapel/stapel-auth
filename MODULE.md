@@ -128,6 +128,16 @@ Always on, whatever the doors: `token/refresh/`, `sessions/*`, `jwt/status/`,
 `security/*`, `verification/*`, `password/forced-change/`, `capabilities/`,
 `site/`.
 
+**The refresh cookie and `STAPEL_JWT_COOKIE_CSRF`.** With that stapel-core setting
+on, `POST token/refresh/` and `POST logout/` apply core's cookie-session `Origin`
+check (`enforce_cookie_csrf`, 403) when the refresh token they act on came from the
+cookie, as `JWTCookieAuthentication` does for the access cookie
+(`sessions/cookie_origin.py`). Accepted: an `Origin`, or without one a `Referer`,
+of the host itself or of `CSRF_TRUSTED_ORIGINS`; or
+`X-Requested-With: XMLHttpRequest`. With none of them the answer is 403. A token
+in the body is not subject to the check. A view of a host that acts on the refresh
+cookie calls `enforce_refresh_cookie_origin(request, token_from_body)` the same way.
+
 Stays with its channel: `email/change/*` and `phone/change/*` (they prove and
 rewrite the e-mail or phone a channel signs in with, by that channel's
 one-time codes), `oauth/links/*` (provider accounts), `passkey/*` management,

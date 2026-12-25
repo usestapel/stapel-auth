@@ -286,12 +286,14 @@ class CustomTokenRefreshView(SerializerSeamsMixin, viewsets.GenericViewSet):
 
         from stapel_auth.hint_cookie import keep_new_session_cookies, set_auth_hint_cookie
 
+        from .cookie_origin import enforce_refresh_cookie_origin
         from .services import SessionService
 
         _, refresh_token_from_cookie = extract_jwt_from_request(request)
         refresh_token_from_body = (
             request.data.get("refresh") if request.method == "POST" else None
         )
+        enforce_refresh_cookie_origin(request, refresh_token_from_body)
         refresh_token = refresh_token_from_body or refresh_token_from_cookie
 
         if not refresh_token:
