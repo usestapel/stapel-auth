@@ -8,10 +8,13 @@ from unittest.mock import patch
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.cache.backends.locmem import LocMemCache
 from django.db import connection
 from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
+from stapel_core.core.revocation_store import reset_revocation_cache
+from stapel_core.django.jwt.deactivation import lift_deactivation
 from stapel_core.django.outbox.models import OutboxEvent
 
 from stapel_auth.tests.test_inactive_accounts import (
@@ -67,13 +70,33 @@ def test_a_sign_up_succeeds_when_every_publish_fails(door):
     assert {"user.created", "user.registered"} <= set(waiting)
 
 
+class ReadOnlyCache(LocMemCache):
+    """A store that answers reads and refuses writes."""
+
+    def _refuse(self, *args, **kwargs):
+        raise ConnectionError("the store refuses writes")
+
+    set = add = delete = _refuse
+
+
+@pytest.fixture
+def read_only_revocation_store(settings):
+    settings.CACHES = {
+        **settings.CACHES,
+        "revocation": {"BACKEND": f"{__name__}.ReadOnlyCache", "LOCATION": "revocation"},
+    }
+    settings.STAPEL_JWT_REVOCATION_CACHE = "revocation"
+    reset_revocation_cache()
+    yield
+    reset_revocation_cache()
+
+
 @DOORS
-def test_a_sign_up_succeeds_when_the_revocation_store_refuses_writes(door):
-    """stapel-core tells that store on every save of an active user."""
-    with patch(
-        "stapel_core.django.jwt.deactivation.lift_deactivation", return_value=False,
-    ) as told:
-        answer = door()
-    assert told.called
+def test_a_sign_up_succeeds_when_the_revocation_store_refuses_writes(door, read_only_revocation_store):
+    """Whether or not stapel-core writes to that store for a new user."""
+    assert lift_deactivation("probe") is False  # the store in use is the read-only one
+    answer = door()
     assert answer.status_code in (200, 201), answer.content
-    assert User.objects.count() == 1
+    user = User.objects.get()
+    assert answer.data["user"]["id"] == str(user.pk)
+    assert user.sessions.count() == 1
