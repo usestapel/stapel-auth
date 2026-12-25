@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased] - 0.58.2
+## [0.58.2] - 2026-12-25
 
 Patch. No migration, no new setting, no change of a route or a body.
 
@@ -11,6 +11,12 @@ Patch. No migration, no new setting, no change of a route or a body.
   host's own, or an entry of `CSRF_TRUSTED_ORIGINS`. A `Referer` of an allowed
   origin (when there is no `Origin`) or `X-Requested-With: XMLHttpRequest` is
   accepted too. A browser sends `Origin` with a `fetch` POST by itself.
+- A server-side caller (server-side rendering, a backend-for-frontend) that
+  forwards the refresh cookie to these two endpoints must send one of the accepted
+  headers as well.
+- Behind a TLS-terminating proxy the host's own `https` origin is accepted only
+  when Django knows the request is `https` (`SECURE_PROXY_SSL_HEADER`) or the
+  origin is listed in `CSRF_TRUSTED_ORIGINS`.
 - Test HTTP clients that send cookies without an `Origin`, such as the request
   contexts of browser automation tools, get 403 on these two endpoints, as they
   already do on other cookie-authenticated writes. Set one of the headers above.
@@ -21,9 +27,12 @@ Patch. No migration, no new setting, no change of a route or a body.
 
 - **Token refresh and logout apply stapel-core's cookie-session `Origin` check when
   the refresh token came from a cookie.** The check, its setting and its 403 are
-  the ones the access cookie already has. A refused request changes nothing: the
-  refresh token is not rotated, the session is not revoked, and no token cookie is
-  set.
+  the ones the access cookie already has. A refused request rotates, blacklists
+  and revokes nothing, and the endpoint sets no token cookie. An access cookie
+  that core's middleware renews before the view (`JWT_REFRESH_ALLOWED` on) is
+  left out of the endpoint's own refusal; where core's authenticator refuses the
+  access cookie of the request first, that renewal is as it was before this
+  release.
 
 ### Known limits
 
