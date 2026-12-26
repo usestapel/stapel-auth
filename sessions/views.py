@@ -44,7 +44,7 @@ from stapel_auth.sessions.serializers import (
     TokenPairSerializer,
     TokenRefreshRequestSerializer,
 )
-from stapel_auth.utils import SerializerSeamsMixin
+from stapel_auth.utils import SerializerSeamsMixin, require_object_body
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -306,7 +306,9 @@ class CustomTokenRefreshView(SerializerSeamsMixin, viewsets.GenericViewSet):
 
         _, refresh_token_from_cookie = extract_jwt_from_request(request)
         refresh_token_from_body = (
-            request.data.get("refresh") if request.method == "POST" else None
+            require_object_body(request.data).get("refresh")
+            if request.method == "POST"
+            else None
         )
         enforce_refresh_cookie_origin(request, refresh_token_from_body)
         refresh_token = refresh_token_from_body or refresh_token_from_cookie

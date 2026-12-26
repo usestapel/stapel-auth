@@ -2,6 +2,7 @@
 Utility functions for the authentication service.
 """
 import re
+from collections.abc import Mapping
 
 from rest_framework import serializers
 
@@ -32,6 +33,14 @@ class EmptyRequestSerializer(serializers.Serializer):
     entry, which is the truth, instead of DRF raising ``AssertionError``
     behind a 500.
     """
+
+
+def require_object_body(data):
+    """*data* when it is a JSON object or a form. Anything else (a list, a
+    number, a string, ``null``) raises the 400 a serializer raises for it."""
+    if not isinstance(data, Mapping):
+        EmptyRequestSerializer(data=data).is_valid(raise_exception=True)
+    return data
 
 
 _dummy_hashes: dict[str, str] = {}
