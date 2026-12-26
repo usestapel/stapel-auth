@@ -88,11 +88,39 @@ def caller():
     return Caller()
 
 
-@pytest.mark.parametrize("renewal", [False, True], ids=["middleware-off", "middleware-on"])
+JWT_MIDDLEWARE = "stapel_core.django.jwt.middleware.JWTAuthMiddleware"
+
+
+@pytest.fixture(params=["middleware-off", "middleware-on"])
+def jwt_middleware(request, settings, monkeypatch):
+    """core's JWT middleware out of the stack, or in it with the renewal of
+    the access cookie allowed. Yields the requests it processed, in order, or
+    ``None`` when it is out."""
+    from stapel_core.django.jwt.middleware import JWTAuthMiddleware
+
+    stack = [entry for entry in settings.MIDDLEWARE if entry != JWT_MIDDLEWARE]
+    if request.param == "middleware-off":
+        settings.MIDDLEWARE = stack
+        return None
+    after = stack.index("django.contrib.auth.middleware.AuthenticationMiddleware") + 1
+    settings.MIDDLEWARE = [*stack[:after], JWT_MIDDLEWARE, *stack[after:]]
+    settings.JWT_REFRESH_ALLOWED = True
+
+    processed = []
+    process_request = JWTAuthMiddleware.process_request
+
+    def recorded(self, django_request):
+        answer = process_request(self, django_request)
+        processed.append(django_request)
+        return answer
+
+    monkeypatch.setattr(JWTAuthMiddleware, "process_request", recorded)
+    return processed
+
+
 @pytest.mark.parametrize("headers", REFUSED, ids=str)
 @pytest.mark.parametrize("route", ROUTES)
-def test_a_cookie_without_an_allowed_origin_is_refused(caller, settings, route, headers, renewal):
-    settings.JWT_REFRESH_ALLOWED = renewal
+def test_a_cookie_without_an_allowed_origin_is_refused(caller, jwt_middleware, route, headers):
     answer = caller.with_cookie().post(route, **headers)
     assert answer.status_code == 403, answer.content
     assert not set(answer.cookies) & {*jwt_cookie_names(), HINT_COOKIE_NAME}
@@ -101,6 +129,11 @@ def test_a_cookie_without_an_allowed_origin_is_refused(caller, settings, route, 
     # The same token still works for an accepted request.
     assert caller.post(route, HTTP_ORIGIN=OWN).status_code == 200
     caller.assert_acted(route)
+    if jwt_middleware is not None:
+        # It saw both requests and renewed the access token of the accepted
+        # one only. It leaves logout paths alone.
+        renewed = [getattr(seen, "_jwt_refreshed", False) for seen in jwt_middleware]
+        assert renewed == [False, route == "token_refresh"]
 
 
 @pytest.mark.parametrize("headers", ACCEPTED, ids=str)
