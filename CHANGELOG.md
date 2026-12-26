@@ -37,9 +37,9 @@ Every host:
   upgrade and expire by themselves; those of a lower-case address keep counting.
 - With the setting off nothing else changes except the 400 below and the
   `dedup_key` of notifications.
-- An override of `_deliver` in a subclass of the OTP services keeps working with its
-  two arguments; its sends carry no `dedup_key`. To get one, accept a third
-  argument named `send_id` and pass it on.
+- The signature of the `_deliver` hook of the OTP services is unchanged. An override
+  that sends by itself gets no `dedup_key`: call `super()._deliver` or pass your own
+  key.
 
 ### Changed
 

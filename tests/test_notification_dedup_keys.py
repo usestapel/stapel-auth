@@ -3,6 +3,7 @@ the same event has one key however often it is requested, another event of the
 same kind has another. stapel-notifications sends one per type and key."""
 
 import ast
+import functools
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -25,6 +26,7 @@ from stapel_auth.otp.services import (
     AuthenticatorChangeService,
     EmailVerificationService,
     PhoneVerificationService,
+    _current_send,
 )
 
 User = get_user_model()
@@ -105,64 +107,105 @@ def test_a_code_has_its_own_key(notices, service, contact):
         assert contact not in key and "123456" not in key
 
 
-def test_the_delivery_of_one_code_keeps_its_key(notices):
-    for _ in range(2):
-        PhoneVerificationService()._deliver("+12025550143", "123456", "send-1")
-    assert sent(notices) == ["otp_code:phone:send-1"] * 2
+def _own_send(self, identifier, code):
+    """An override that requests the notification by itself."""
+    from stapel_core.notifications import request_notification
+
+    return bool(request_notification(
+        notification_type="otp_code", email=identifier, variables={"code": code},
+        dedup_key=None,
+    ))
 
 
-class _TwoArguments(EmailVerificationService):
-    """An override with the signature the hook had in 0.58.2."""
+_library = EmailVerificationService._deliver
 
-    seen = []
 
+@functools.wraps(_library)
+def _wraps_two(self, identifier, code):
+    return _library(self, identifier, code)
+
+
+@functools.wraps(_library)
+def _wraps_args(*args):
+    return _library(*args)
+
+
+@functools.wraps(_library)
+def _wraps_all(*args, **kwargs):
+    return _library(*args, **kwargs)
+
+
+class _SuperCall(EmailVerificationService):
     def _deliver(self, identifier, code):
-        self.seen.append((identifier, code))
         return super()._deliver(identifier, code)
 
 
-class _OwnThirdArgument(EmailVerificationService):
-    seen = []
-
-    def _deliver(self, identifier, code, attempts=1):
-        self.seen.append(attempts)
-        return super()._deliver(identifier, code)
+def _with_hook(hook):
+    return type("Overridden", (EmailVerificationService,), {"_deliver": hook})
 
 
-class _WithSendId(EmailVerificationService):
-    def _deliver(self, identifier, code, send_id=None):
-        return super()._deliver(identifier, code, send_id)
-
-
-def _ask_through(service):
+def _ask_through(service, client=None):
     with patch("stapel_auth.otp.views.EmailVerificationService", service):
-        return APIClient().post(
+        return (client or APIClient()).post(
             reverse("email_request"), {"email": "someone@example.com"}, format="json"
         )
 
 
-def test_an_override_without_the_send_id_delivers_without_a_key(notices):
-    _TwoArguments.seen.clear()
-    answer = _ask_through(_TwoArguments)
+@pytest.mark.parametrize("service", [
+    EmailVerificationService, _SuperCall, _with_hook(_wraps_two),
+    _with_hook(_wraps_args), _with_hook(_wraps_all),
+], ids=["default", "super", "wraps-two", "wraps-args", "wraps-all"])
+def test_a_code_sent_by_the_library_has_a_key(notices, service):
+    answer = _ask_through(service)
     assert answer.status_code == 200, answer.content
-    [(address, code)] = _TwoArguments.seen
-    [call] = notices.call_args_list
-    assert call.kwargs["email"] == address == "someone@example.com"
-    assert call.kwargs["variables"]["code"] == code
-    assert call.kwargs["dedup_key"] is None
-    assert _TwoArguments().verify_code(address, code) == {"success": True}
+    [key] = sent(notices, "otp_code")
+    assert key.startswith("otp_code:email:")
+    assert _current_send.get() is None
 
 
-def test_a_third_argument_of_the_override_keeps_its_own_default(notices):
-    _OwnThirdArgument.seen.clear()
-    assert _ask_through(_OwnThirdArgument).status_code == 200
-    assert _OwnThirdArgument.seen == [1]
-
-
-@pytest.mark.parametrize("service", [EmailVerificationService, _WithSendId])
-def test_an_override_with_the_send_id_delivers_with_a_key(notices, service):
+def test_an_override_that_sends_by_itself_has_no_key(notices):
+    service = _with_hook(_own_send)
     assert _ask_through(service).status_code == 200
-    assert sent(notices, "otp_code")[0].startswith("otp_code:email:")
+    [call] = notices.call_args_list
+    assert call.kwargs["dedup_key"] is None
+    code = call.kwargs["variables"]["code"]
+    assert service().verify_code("someone@example.com", code) == {"success": True}
+
+
+def test_the_hook_is_called_with_two_positional_arguments(notices):
+    seen = []
+
+    def hook(*args, **kwargs):
+        seen.append((args[1:], kwargs))
+        return True
+
+    assert _ask_through(_with_hook(hook)).status_code == 200
+    [((address, code), kwargs)] = seen
+    assert address == "someone@example.com" and code.isdigit() and kwargs == {}
+
+
+def test_one_code_has_one_key_per_address(notices):
+    def hook(self, identifier, code):
+        return all([
+            _library(self, address, code)
+            for address in (identifier, identifier, "second@example.com")
+        ])
+
+    assert _ask_through(_with_hook(hook)).status_code == 200
+    first, again, second = sent(notices, "otp_code")
+    assert first == again != second
+
+
+def test_the_key_ends_with_its_send(notices):
+    def hook(self, identifier, code):
+        assert _current_send.get()
+        raise RuntimeError("not delivered")
+
+    answer = _ask_through(_with_hook(hook), APIClient(raise_request_exception=False))
+    assert answer.status_code == 500
+    assert _current_send.get() is None
+    assert _library(EmailVerificationService(), "someone@example.com", "123456")
+    assert notices.call_args.kwargs["dedup_key"] is None
 
 
 @pytest.mark.parametrize("days, kinds", [
