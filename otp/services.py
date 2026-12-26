@@ -13,6 +13,7 @@ from django.conf import settings
 from django.utils import timezone
 from datetime import timedelta
 import hashlib
+import inspect
 import logging
 import secrets
 import uuid
@@ -390,10 +391,20 @@ class _OtpCodeService:
             return self.mock_code
         return _generate_numeric_code(issued_code_length(self.channel, force_real=True))
 
-    def _deliver(self, identifier: str, code: str, send_id: str) -> bool:
+    def _deliver(self, identifier: str, code: str, send_id: str | None = None) -> bool:
         """Queue the notification carrying *code*. Subclass hook. *send_id*
-        names this issued code: a new one, also of the same digits, has another."""
+        names this issued code: a new one, also of the same digits, has another.
+
+        An override without a parameter of that name is called with the first
+        two arguments, and its send has no ``dedup_key``.
+        """
         raise NotImplementedError
+
+    def _hand_over(self, identifier: str, code: str, send_id: str) -> bool:
+        """Call :meth:`_deliver` with the arguments its signature names."""
+        if "send_id" in inspect.signature(self._deliver).parameters:
+            return self._deliver(identifier, code, send_id=send_id)
+        return self._deliver(identifier, code)
 
     def send_verification_code(self, identifier, device_id=None, force_real_otp=False,
                                deliver=True, client_ip=None):
@@ -483,7 +494,7 @@ class _OtpCodeService:
                 logger.info(f"Mock OTP mode - code issued for {self.channel}")
                 return issued
 
-            if not self._deliver(identifier, code, send_id):
+            if not self._hand_over(identifier, code, send_id):
                 logger.error(f"Failed to queue OTP notification for {self.channel}")
                 self.store.discard(identifier)
                 return None
@@ -583,7 +594,7 @@ class PhoneVerificationService(_OtpCodeService):
     def verify_code(self, phone, code):
         return super().verify_code(phone, code)
 
-    def _deliver(self, identifier, code, send_id) -> bool:
+    def _deliver(self, identifier, code, send_id=None) -> bool:
         from django.utils.translation import get_language
 
         from stapel_core.notifications import request_notification
@@ -594,7 +605,7 @@ class PhoneVerificationService(_OtpCodeService):
             variables={"code": code, "expiry_minutes": self.otp_ttl // 60},
             source_service="auth",
             language=get_language(),
-            dedup_key=f"otp_code:{self.channel}:{send_id}",
+            dedup_key=f"otp_code:{self.channel}:{send_id}" if send_id else None,
         ))
 
 
@@ -627,7 +638,7 @@ class EmailVerificationService(_OtpCodeService):
     def verify_code(self, email, code):
         return super().verify_code(email, code)
 
-    def _deliver(self, identifier, code, send_id) -> bool:
+    def _deliver(self, identifier, code, send_id=None) -> bool:
         from django.utils.translation import get_language
 
         from stapel_core.notifications import request_notification
@@ -638,7 +649,7 @@ class EmailVerificationService(_OtpCodeService):
             variables={"code": code, "expiry_minutes": self.otp_ttl // 60},
             source_service="auth",
             language=get_language(),
-            dedup_key=f"otp_code:{self.channel}:{send_id}",
+            dedup_key=f"otp_code:{self.channel}:{send_id}" if send_id else None,
         ))
 
 

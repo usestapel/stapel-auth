@@ -111,6 +111,60 @@ def test_the_delivery_of_one_code_keeps_its_key(notices):
     assert sent(notices) == ["otp_code:phone:send-1"] * 2
 
 
+class _TwoArguments(EmailVerificationService):
+    """An override with the signature the hook had in 0.58.2."""
+
+    seen = []
+
+    def _deliver(self, identifier, code):
+        self.seen.append((identifier, code))
+        return super()._deliver(identifier, code)
+
+
+class _OwnThirdArgument(EmailVerificationService):
+    seen = []
+
+    def _deliver(self, identifier, code, attempts=1):
+        self.seen.append(attempts)
+        return super()._deliver(identifier, code)
+
+
+class _WithSendId(EmailVerificationService):
+    def _deliver(self, identifier, code, send_id=None):
+        return super()._deliver(identifier, code, send_id)
+
+
+def _ask_through(service):
+    with patch("stapel_auth.otp.views.EmailVerificationService", service):
+        return APIClient().post(
+            reverse("email_request"), {"email": "someone@example.com"}, format="json"
+        )
+
+
+def test_an_override_without_the_send_id_delivers_without_a_key(notices):
+    _TwoArguments.seen.clear()
+    answer = _ask_through(_TwoArguments)
+    assert answer.status_code == 200, answer.content
+    [(address, code)] = _TwoArguments.seen
+    [call] = notices.call_args_list
+    assert call.kwargs["email"] == address == "someone@example.com"
+    assert call.kwargs["variables"]["code"] == code
+    assert call.kwargs["dedup_key"] is None
+    assert _TwoArguments().verify_code(address, code) == {"success": True}
+
+
+def test_a_third_argument_of_the_override_keeps_its_own_default(notices):
+    _OwnThirdArgument.seen.clear()
+    assert _ask_through(_OwnThirdArgument).status_code == 200
+    assert _OwnThirdArgument.seen == [1]
+
+
+@pytest.mark.parametrize("service", [EmailVerificationService, _WithSendId])
+def test_an_override_with_the_send_id_delivers_with_a_key(notices, service):
+    assert _ask_through(service).status_code == 200
+    assert sent(notices, "otp_code")[0].startswith("otp_code:email:")
+
+
 @pytest.mark.parametrize("days, kinds", [
     (1, ["day_1"]), (7, ["day_1", "day_7"]), (13, ["day_1", "day_7", "day_13"]),
 ])
