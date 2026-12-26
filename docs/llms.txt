@@ -2,7 +2,7 @@
 
 User authentication and account access: sign-up and sign-in with email or phone one-time codes, passwords, social (OAuth) accounts, corporate SSO (SAML/OIDC), magic links, QR hand-off and passkeys; guest (anonymous) access; two-factor authentication and step-up verification; session and device management with a security audit trail.
 
-Contract: axes 39 · surface 24 · extension points 8 · operations 127 · error codes 154 · flows 4.
+Contract: axes 39 · surface 24 · extension points 8 · operations 127 · error codes 155 · flows 4.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -362,7 +362,7 @@ Paths are relative to `/auth/api/v1/`.
 - GET /verification/{challenge_id}/ — auth_api_v1_verification_retrieve
 - GET /jwt/status/ — jwt_status
 
-## Error codes (154) — the StapelError envelope
+## Error codes (155) — the StapelError envelope
 Render `t(code, params)`; branch UX on the remediation. Localized text lives in docs/errors.<lang>.md, not here.
 - error.400.attribution_invalid [400] fix_input {captured_at}
 - error.400.bad_request [400] fix_input
@@ -463,6 +463,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.403.privileged_account [403] contact_support
 - error.403.qr_device_mismatch [403] retry
 - error.403.qr_unauth_scan [403] reauthenticate
+- error.403.refresh_origin_unproven [403] reauthenticate
 - error.403.registration_closed [403] contact_support
 - error.403.sso_required [403] reauthenticate
 - error.403.verification_enrollment_required [403] verify

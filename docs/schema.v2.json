@@ -10207,7 +10207,7 @@
     "/auth/api/v1/token/refresh/": {
       "get": {
         "operationId": "auth_api_v1_token_refresh_retrieve",
-        "description": "Refresh access token using refresh token from cookies\n\n**Permissions:** `AllowAny`",
+        "description": "Refresh access token using refresh token from cookies. While `STAPEL_JWT_COOKIE_CSRF` is on, a request from another origin is answered 403 `error.403.refresh_origin_unproven` unless its `Origin` or `Referer` is trusted or it carries `X-Requested-With: XMLHttpRequest`. Prefer `POST`.\n\n**Permissions:** `AllowAny`",
         "tags": [
           "Token"
         ],
@@ -10249,6 +10249,19 @@
               "error.401.refresh_invalid",
               "error.401.refresh_not_provided",
               "error.401.refresh_revoked"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.403.refresh_origin_unproven"
             ]
           }
         }

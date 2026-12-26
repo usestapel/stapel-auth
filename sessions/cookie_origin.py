@@ -29,3 +29,45 @@ def enforce_refresh_cookie_origin(request, token_from_body) -> None:
         # the refusal, as in ``otp.views._current_account_error``.
         request._request._jwt_skip_cookie_update = True
         raise
+
+
+def refresh_read_refused(request) -> bool:
+    """Whether a refresh request that is not a POST (GET, HEAD) is refused.
+
+    With ``STAPEL_JWT_COOKIE_CSRF`` on and the refresh token in the cookie:
+
+    - ``Sec-Fetch-Site`` of ``same-origin`` or ``none``: served.
+    - Any other value: served with core's proof, an ``Origin`` or ``Referer``
+      of this host or of ``CSRF_TRUSTED_ORIGINS``, or
+      ``X-Requested-With: XMLHttpRequest``.
+    - No ``Sec-Fetch-Site``: core's proof is asked for when the request has an
+      ``Origin``, a ``Referer`` or an ``X-Requested-With``. A request with
+      none of the four headers is served.
+
+    A refused request leaves every token cookie as it is, also where core's
+    middleware had decided to renew or remove one.
+    """
+    from stapel_core.django.jwt.authentication import (
+        cookie_csrf_enforced,
+        cookie_origin_proof_ok,
+    )
+    from stapel_core.django.jwt.utils import (
+        extract_jwt_from_request,
+        withhold_token_cookies,
+    )
+
+    if not cookie_csrf_enforced() or not extract_jwt_from_request(request)[1]:
+        return False
+    site = request.META.get("HTTP_SEC_FETCH_SITE")
+    if site in ("same-origin", "none"):
+        return False
+    if site is None and not any(
+        header in request.META
+        for header in ("HTTP_ORIGIN", "HTTP_REFERER", "HTTP_X_REQUESTED_WITH")
+    ):
+        return False
+    if cookie_origin_proof_ok(request):
+        return False
+    withhold_token_cookies(request)
+    getattr(request, "_request", request)._jwt_clear_cookies = False
+    return True

@@ -130,6 +130,8 @@ _MACHINE_RU = {
     "error.403.first_party_session_required":
         "Подключёнными приложениями можно управлять только из своего сеанса "
         "входа, а не из подключённого приложения.",
+    "error.403.refresh_origin_unproven":
+        "Не удалось продлить сеанс с этой страницы. Войдите, чтобы продолжить.",
 }
 
 _MACHINE_ES = {
@@ -203,6 +205,9 @@ _MACHINE_ES = {
     "error.403.first_party_session_required":
         "Las aplicaciones conectadas solo se pueden gestionar desde tu propia "
         "sesión iniciada, no desde una aplicación conectada.",
+    "error.403.refresh_origin_unproven":
+        "No se pudo renovar la sesión desde esta página. Inicia sesión para "
+        "continuar.",
 }
 
 #: language -> machine-translation table, consulted for the keys the

@@ -1,6 +1,6 @@
 # Errors — Español
 
-`154` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
+`155` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
 
 | Código | Estado | Parámetros | Acción | Texto |
 |---|---|---|---|---|
@@ -103,6 +103,7 @@
 | `error.403.privileged_account` | 403 | — | `contact_support` | Esta cuenta posee privilegios en todo el despliegue. Su contraseña no puede restablecerse desde una interfaz de organización. |
 | `error.403.qr_device_mismatch` | 403 | — | `retry` | Este código QR pertenece a otro dispositivo. |
 | `error.403.qr_unauth_scan` | 403 | — | `reauthenticate` | Este código QR no puede ser escaneado por un dispositivo no autenticado. |
+| `error.403.refresh_origin_unproven` | 403 | — | `reauthenticate` | No se pudo renovar la sesión desde esta página. Inicia sesión para continuar. |
 | `error.403.registration_closed` | 403 | — | `contact_support` | Aquí no está abierto el registro de cuentas nuevas. Pide a un administrador que te cree una. |
 | `error.403.sso_required` | 403 | — | `reauthenticate` | Esta cuenta debe iniciar sesión mediante SSO. Usa el enlace SSO de tu organización. |
 | `error.403.verification_enrollment_required` | 403 | — | `verify` | Es necesario registrar un factor de verificación. |

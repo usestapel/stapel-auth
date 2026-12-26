@@ -124,6 +124,9 @@ ERR_400_ATTRIBUTION_INVALID = 'error.400.attribution_invalid'
 ERR_400_SIGNUP_CONTEXT_INVALID = 'error.400.signup_context_invalid'
 # Connected applications (oauth_server/api.py)
 ERR_403_FIRST_PARTY_SESSION_REQUIRED = 'error.403.first_party_session_required'
+# GET token/refresh/ with the cookie's token and no accepted origin, while
+# STAPEL_JWT_COOKIE_CSRF is on (sessions/cookie_origin.py)
+ERR_403_REFRESH_ORIGIN_UNPROVEN = 'error.403.refresh_origin_unproven'
 
 AUTH_ERRORS = {
     ERR_401_INVALID_CREDENTIALS: 'Invalid credentials',
@@ -240,6 +243,7 @@ AUTH_ERRORS = {
     ERR_400_ATTRIBUTION_INVALID: 'The attribution object is malformed. Expected {captured_at} plus either a click_id with its click_id_type (gclid|gbraid|wbraid|yclid|fbclid|ttclid) or a utm object naming a source.',
     ERR_400_SIGNUP_CONTEXT_INVALID: 'The signup_context object is malformed. Expected at most 16 keys of letters, digits and _ . : -, each with a short text, number, true/false or null value, at most 2048 bytes in all.',
     ERR_403_FIRST_PARTY_SESSION_REQUIRED: 'Connected applications can be managed only from your own signed-in session, not by a connected application.',
+    ERR_403_REFRESH_ORIGIN_UNPROVEN: 'The session could not be renewed from this page. Sign in to continue.',
 }
 
 # Machine-readable recovery hints (remediation) — the canonical "what to do"
@@ -381,6 +385,7 @@ AUTH_REMEDIATION = {
     # A connected application (delegated or OAuth-issued token) asked; only
     # the user's own sign-in can manage connections.
     ERR_403_FIRST_PARTY_SESSION_REQUIRED: 'reauthenticate',
+    ERR_403_REFRESH_ORIGIN_UNPROVEN: 'reauthenticate',
     # The revocation store refused a write; nothing ended. Retrying is the fix.
 }
 

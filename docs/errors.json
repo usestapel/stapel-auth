@@ -829,6 +829,14 @@
     "owner": "stapel_auth"
   },
   {
+    "code": "error.403.refresh_origin_unproven",
+    "status": 403,
+    "params": [],
+    "remediation": "reauthenticate",
+    "en": "The session could not be renewed from this page. Sign in to continue.",
+    "owner": "stapel_auth"
+  },
+  {
     "code": "error.403.registration_closed",
     "status": 403,
     "params": [],

@@ -1,6 +1,6 @@
 # Errors — Русский
 
-`154` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
+`155` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
 
 | Код | Статус | Параметры | Действие | Текст |
 |---|---|---|---|---|
@@ -103,6 +103,7 @@
 | `error.403.privileged_account` | 403 | — | `contact_support` | Эта учётная запись обладает правами уровня всего развёртывания. Её пароль нельзя сбросить из интерфейса организации. |
 | `error.403.qr_device_mismatch` | 403 | — | `retry` | Этот QR-код принадлежит другому устройству. |
 | `error.403.qr_unauth_scan` | 403 | — | `reauthenticate` | Этот QR-код нельзя отсканировать с неаутентифицированного устройства. |
+| `error.403.refresh_origin_unproven` | 403 | — | `reauthenticate` | Не удалось продлить сеанс с этой страницы. Войдите, чтобы продолжить. |
 | `error.403.registration_closed` | 403 | — | `contact_support` | Здесь нельзя зарегистрироваться самостоятельно. Попросите администратора создать вам учётную запись. |
 | `error.403.sso_required` | 403 | — | `reauthenticate` | Для этой учётной записи вход возможен только через SSO. Используйте SSO-ссылку вашей организации. |
 | `error.403.verification_enrollment_required` | 403 | — | `verify` | Требуется регистрация фактора подтверждения. |

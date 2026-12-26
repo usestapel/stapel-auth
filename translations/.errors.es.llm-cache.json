@@ -63,6 +63,10 @@
     "hash": "3e0e49f617610164",
     "text": "Esta cuenta posee privilegios en todo el despliegue. Su contraseña no puede restablecerse desde una interfaz de organización."
   },
+  "error.403.refresh_origin_unproven": {
+    "hash": "e6402915b5741b19",
+    "text": "No se pudo renovar la sesión desde esta página. Inicia sesión para continuar."
+  },
   "error.403.registration_closed": {
     "hash": "09a331eac1ebb0b6",
     "text": "Aquí no está abierto el registro de cuentas nuevas. Pide a un administrador que te cree una."

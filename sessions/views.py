@@ -250,13 +250,28 @@ class CustomTokenRefreshView(SerializerSeamsMixin, viewsets.GenericViewSet):
         return self._refresh_token(request)
 
     @extend_schema(
-        description="Refresh access token using refresh token from cookies",
-        responses={200: TokenPairSerializer, 401: StapelErrorSerializer},
+        description=(
+            "Refresh access token using refresh token from cookies. While "
+            "`STAPEL_JWT_COOKIE_CSRF` is on, a request from another origin is "
+            "answered 403 `error.403.refresh_origin_unproven` unless its "
+            "`Origin` or `Referer` is trusted or it carries "
+            "`X-Requested-With: XMLHttpRequest`. Prefer `POST`."
+        ),
+        responses={
+            200: TokenPairSerializer,
+            401: StapelErrorSerializer,
+            403: StapelErrorSerializer,
+        },
     )
     @accepts_credentials(REFRESH_COOKIE_CREDENTIAL, session=False)
     @action(detail=False, methods=["get"], url_path="")
     def refresh_get(self, request):  # noqa: R007
         """GET endpoint to refresh access token"""
+        from .cookie_origin import refresh_read_refused
+
+        if refresh_read_refused(request):
+            logger.warning("%s token/refresh/ refused: origin not proven", request.method)
+            return StapelErrorResponse(403, ERR_403_REFRESH_ORIGIN_UNPROVEN)
         return self._refresh_token(request)
 
     @staticmethod

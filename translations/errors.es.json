@@ -65,6 +65,7 @@
   "error.403.privileged_account": "Esta cuenta posee privilegios en todo el despliegue. Su contraseña no puede restablecerse desde una interfaz de organización.",
   "error.403.qr_device_mismatch": "Este código QR pertenece a otro dispositivo.",
   "error.403.qr_unauth_scan": "Este código QR no puede ser escaneado por un dispositivo no autenticado.",
+  "error.403.refresh_origin_unproven": "No se pudo renovar la sesión desde esta página. Inicia sesión para continuar.",
   "error.403.registration_closed": "Aquí no está abierto el registro de cuentas nuevas. Pide a un administrador que te cree una.",
   "error.403.sso_required": "Esta cuenta debe iniciar sesión mediante SSO. Usa el enlace SSO de tu organización.",
   "error.404.change_not_found": "Solicitud de cambio no encontrada.",
