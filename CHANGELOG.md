@@ -11,30 +11,35 @@ Hosts with `STAPEL_JWT_COOKIE_CSRF` on, or about to turn it on:
 
 1. If the API is on the same origin as the app (same scheme, host and port):
    nothing to do.
-2. If the API is on another origin than the app (another port, subdomain or site):
-   first release the front end with `@stapel/auth-react` 0.37.3 or later, which
-   renews with `POST` and `X-Requested-With: XMLHttpRequest`. Then install this
-   version, or, if the setting is still off, turn it on. Version 0.37.2 and
-   earlier renews with `GET`. From another origin that request is served only when
-   it carries a `Referer` of an origin in `CSRF_TRUSTED_ORIGINS`, which depends on
-   the referrer policy of the page. Otherwise it is answered 403 and the person
+2. If the API is on another origin than the app (another port, subdomain or site),
+   do one of these first, then install this version, or, if the setting is still
+   off, turn it on:
+   - list the origin of the app's pages in `CSRF_TRUSTED_ORIGINS`; or
+   - release the front end with `@stapel/auth-react` 0.37.3 or later, which renews
+     with `POST` and `X-Requested-With: XMLHttpRequest`.
+
+   Version 0.37.2 and earlier renews with `GET`. Browsers send the `Origin` of the
+   page on that request whatever the referrer policy, so it is served when the
+   origin is in `CSRF_TRUSTED_ORIGINS`. Otherwise it is answered 403 and the person
    signs in again.
-3. Any other client that renews with `GET` and the cookie from another origin:
-   switch it to `POST`, or list its origin in `CSRF_TRUSTED_ORIGINS` and send
-   `X-Requested-With: XMLHttpRequest`.
+3. Any other client that renews with the cookie from another origin needs one proof,
+   with `GET` and with `POST`: an `Origin` or `Referer` in `CSRF_TRUSTED_ORIGINS`,
+   or `X-Requested-With: XMLHttpRequest`.
 4. The new error key is `error.403.refresh_origin_unproven`. A client treats it as
    the end of the session on that page and shows sign-in.
 
 Every host:
 
-- The limits on an e-mail address are shared by all its spellings (letter case,
-  surrounding whitespace). Nothing to configure. Counters, cooldowns and blocks
+- The limits on codes and magic links asked for an e-mail address are shared by all
+  its spellings (letter case, surrounding whitespace). The sign-in lockout is as
+  before, per identifier as typed. Nothing to configure. Counters, cooldowns and blocks
   kept under another spelling than the lower-case one are no longer read after the
   upgrade and expire by themselves; those of a lower-case address keep counting.
 - With the setting off nothing else changes except the 400 below and the
   `dedup_key` of notifications.
-- A subclass of the OTP services that overrides `_deliver` takes a third argument,
-  `send_id`.
+- An override of `_deliver` in a subclass of the OTP services keeps working with its
+  two arguments; its sends carry no `dedup_key`. To get one, accept a third
+  argument named `send_id` and pass it on.
 
 ### Changed
 
@@ -44,21 +49,25 @@ Every host:
   the host or of `CSRF_TRUSTED_ORIGINS`, or `X-Requested-With: XMLHttpRequest`.
   Without `Sec-Fetch-Site` the same is asked of a request that has an `Origin`, a
   `Referer` or an `X-Requested-With`. The refusal is 403
-  `error.403.refresh_origin_unproven`; it changes no session and no token cookie.
+  `error.403.refresh_origin_unproven`. A refused request rotates and revokes nothing
+  and sets or clears no token cookie; the processing before the view is that of
+  0.58.2 (Known limits).
   `POST`, and a token in the body, are as before.
 - **A logout that ended nothing leaves the cookies as they are** while the setting
   is on: `POST logout/` without a token cookie and without a token that verifies,
   or with a body token that does not verify and no accepted origin. The answer is
   the same 200, without `Set-Cookie`. This includes the hint cookie when it is the
   only one left.
-- **The limits on an e-mail address are counted per mailbox.** The cooldown, the
-  hourly budget, the wrong-code budget and the block of e-mail codes, the hourly
-  budget of magic links and the sign-in lockout use the form the account lookup
-  compares (`accounts.fold_address`). Plus-addresses and dots are not folded, and
-  phone numbers are as before.
-- **Every notification request carries a `dedup_key`** that names its event, so a
-  request that is delivered twice is sent once. A new code, link, change request or
-  session has a new key.
+- **The limits on codes and magic links asked for an e-mail address are counted per
+  mailbox.** The cooldown, the hourly budget, the wrong-code budget and the block of
+  e-mail codes and the hourly budget of magic links use the form the account lookup
+  compares (`accounts.fold_address`). Plus-addresses and dots are not folded. Phone
+  numbers and the sign-in lockout are as before.
+- **Notification requests carry a `dedup_key`** that names their event, so a request
+  that is delivered twice is sent once. A new code, link, change request or session
+  has a new key. The exceptions are `totp_enabled`, `totp_disabled` and
+  `all_sessions_revoked` when their audit row was not written: those are sent
+  without a key, as before.
 
 ### Fixed
 
@@ -72,10 +81,12 @@ Every host:
 - A code answers only to the spelling of the address it was requested with, as
   before. A person who corrects the letter case of the address waits for the
   cooldown before asking for another code.
-- stapel-core's middleware runs before the endpoint. When it accepts the token
-  cookies of a `GET`, it may open the Django session it opens on any other `GET`,
-  also where the endpoint then answers 403.
-- `POST logout/` with a JSON body that cannot be parsed is still a 500.
+- stapel-core's middleware runs before the endpoint, as in 0.58.2. For a `GET` that
+  the endpoint then answers with 403 it may record an access token that is not sent,
+  update the last-use fields of the session and the last login of the account, and
+  open a Django session.
+- `POST logout/` still answers 500 to JSON that cannot be parsed and to a content
+  type it does not support.
 
 ## [0.58.2] - 2026-12-25
 

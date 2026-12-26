@@ -151,15 +151,18 @@ def test_auth_react_0_37_2_renews_with_get_from_a_page_of_the_host(caller, refer
     caller.assert_acted("token_refresh")
 
 
+# From another origin a browser sends the Origin of the page on this request,
+# with or without a Referer.
+@pytest.mark.parametrize("referer", [None, f"{TRUSTED}/"])
 @pytest.mark.parametrize("site", ["same-site", "cross-site"])
-def test_auth_react_0_37_2_renews_with_get_from_a_trusted_page_that_sends_a_referer(caller, site):
-    assert get(caller, site=site, referer=f"{TRUSTED}/").status_code == 200
+def test_auth_react_0_37_2_renews_with_get_from_a_trusted_page(caller, site, referer):
+    assert get(caller, site=site, origin=TRUSTED, referer=referer).status_code == 200
     caller.assert_acted("token_refresh")
 
 
 @pytest.mark.parametrize("referer", [None, f"{OTHER}/"])
 @pytest.mark.parametrize("site", ["same-site", "cross-site"])
-def test_auth_react_0_37_2_get_without_a_trusted_referer_is_refused(caller, site, referer):
-    assert_refused(caller, get(caller, site=site, referer=referer))
+def test_auth_react_0_37_2_get_from_an_unlisted_page_is_refused(caller, site, referer):
+    assert_refused(caller, get(caller, site=site, origin=OTHER, referer=referer))
     # The session is still there for a client that renews with POST.
     assert caller.post("token_refresh", HTTP_X_REQUESTED_WITH="XMLHttpRequest").status_code == 200
