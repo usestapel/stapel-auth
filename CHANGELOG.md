@@ -1,5 +1,82 @@
 # Changelog
 
+## [Unreleased]
+
+Patch. No migration, no new setting, no change of a route. One new error key.
+stapel-core `>=0.109.4`.
+
+### Upgrade
+
+Hosts with `STAPEL_JWT_COOKIE_CSRF` on, or about to turn it on:
+
+1. If the API is on the same origin as the app (same scheme, host and port):
+   nothing to do.
+2. If the API is on another origin than the app (another port, subdomain or site):
+   first release the front end with `@stapel/auth-react` 0.37.3 or later, which
+   renews with `POST` and `X-Requested-With: XMLHttpRequest`. Then install this
+   version, or, if the setting is still off, turn it on. Version 0.37.2 and
+   earlier renews with `GET`. From another origin that request is served only when
+   it carries a `Referer` of an origin in `CSRF_TRUSTED_ORIGINS`, which depends on
+   the referrer policy of the page. Otherwise it is answered 403 and the person
+   signs in again.
+3. Any other client that renews with `GET` and the cookie from another origin:
+   switch it to `POST`, or list its origin in `CSRF_TRUSTED_ORIGINS` and send
+   `X-Requested-With: XMLHttpRequest`.
+4. The new error key is `error.403.refresh_origin_unproven`. A client treats it as
+   the end of the session on that page and shows sign-in.
+
+Every host:
+
+- The limits on an e-mail address are shared by all its spellings (letter case,
+  surrounding whitespace). Nothing to configure. Counters, cooldowns and blocks
+  kept under another spelling than the lower-case one are no longer read after the
+  upgrade and expire by themselves; those of a lower-case address keep counting.
+- With the setting off nothing else changes except the 400 below and the
+  `dedup_key` of notifications.
+- A subclass of the OTP services that overrides `_deliver` takes a third argument,
+  `send_id`.
+
+### Changed
+
+- **`GET token/refresh/` with the token of the cookie follows `Sec-Fetch-Site`**
+  while `STAPEL_JWT_COOKIE_CSRF` is on. `same-origin` and `none` are served.
+  `same-site` and `cross-site` need what a write needs: an `Origin` or `Referer` of
+  the host or of `CSRF_TRUSTED_ORIGINS`, or `X-Requested-With: XMLHttpRequest`.
+  Without `Sec-Fetch-Site` the same is asked of a request that has an `Origin`, a
+  `Referer` or an `X-Requested-With`. The refusal is 403
+  `error.403.refresh_origin_unproven`; it changes no session and no token cookie.
+  `POST`, and a token in the body, are as before.
+- **A logout that ended nothing leaves the cookies as they are** while the setting
+  is on: `POST logout/` without a token cookie and without a token that verifies,
+  or with a body token that does not verify and no accepted origin. The answer is
+  the same 200, without `Set-Cookie`. This includes the hint cookie when it is the
+  only one left.
+- **The limits on an e-mail address are counted per mailbox.** The cooldown, the
+  hourly budget, the wrong-code budget and the block of e-mail codes, the hourly
+  budget of magic links and the sign-in lockout use the form the account lookup
+  compares (`accounts.fold_address`). Plus-addresses and dots are not folded, and
+  phone numbers are as before.
+- **Every notification request carries a `dedup_key`** that names its event, so a
+  request that is delivered twice is sent once. A new code, link, change request or
+  session has a new key.
+
+### Fixed
+
+- A JSON body that is not an object (a list, a number, a string, `null`) is a 400
+  `error.400.validation_error` on `token/refresh/` and `logout/`. It was a 500.
+
+### Known limits
+
+- A client that sends none of `Sec-Fetch-Site`, `Origin`, `Referer` and
+  `X-Requested-With` is served on `GET token/refresh/` as before.
+- A code answers only to the spelling of the address it was requested with, as
+  before. A person who corrects the letter case of the address waits for the
+  cooldown before asking for another code.
+- stapel-core's middleware runs before the endpoint. When it accepts the token
+  cookies of a `GET`, it may open the Django session it opens on any other `GET`,
+  also where the endpoint then answers 403.
+- `POST logout/` with a JSON body that cannot be parsed is still a 500.
+
 ## [0.58.2] - 2026-12-25
 
 Patch. No migration, no new setting, no change of a route or a body.
