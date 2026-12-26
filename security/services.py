@@ -75,8 +75,7 @@ class FailureOutcome:
 
 
 class LockoutService:
-    """Failure counter with tiered locks, one counter per identifier string;
-    an e-mail address counts under ``accounts.fold_address`` of it.
+    """Failure counter with tiered locks, one counter per identifier string.
 
     Tiers and the counting window are ``STAPEL_AUTH['LOCKOUT_THRESHOLDS']``
     and ``['LOCKOUT_WINDOW']``, read on every call. Empty thresholds disable
@@ -124,11 +123,6 @@ class LockoutService:
 
     @staticmethod
     def _keys(identifier: str):
-        if '@' in identifier:
-            # Every spelling of a mailbox is one counter, as it is one lookup.
-            from stapel_auth.accounts import fold_address
-
-            identifier = fold_address(identifier)
         safe = identifier.replace(':', '_')
         return f'lockout_attempts:{safe}', f'lockout_lock:{safe}'
 

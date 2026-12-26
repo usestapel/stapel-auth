@@ -1,6 +1,6 @@
-"""The limits on an e-mail address are counted per mailbox: letter case and
-surrounding whitespace make no difference, as in the account lookup
-(``accounts.fold_address``). A code answers to the spelling it was asked with."""
+"""The limits on codes and links asked for an e-mail address are counted per
+mailbox: letter case and surrounding whitespace make no difference, as in the
+account lookup (``accounts.fold_address``). A code answers to the spelling it was asked with."""
 
 from unittest.mock import patch
 
@@ -84,23 +84,20 @@ def test_the_spellings_share_one_guess_budget_and_one_block(options):
         assert not email_code_store.blocked_for(email), email
 
 
-def test_the_spellings_share_one_lockout_counter(options):
-    options(LOCKOUT_THRESHOLDS=[(3, 600)])
-    for email in SPELLINGS[:3]:
-        LockoutService.register_failure(email)
-    for email in SPELLINGS:
-        assert LockoutService.check(email)[0], email
-    for email in OTHERS:
-        assert not LockoutService.check(email)[0], email
-    LockoutService.clear(SPELLINGS[1])
-    assert not LockoutService.check(SPELLINGS[0])[0]
-
-
-def test_a_username_keeps_its_letter_case_in_the_lockout(options):
+@pytest.mark.parametrize("identifier", [
+    "Someone@Example.com", " someone@example.com ", "Someone", "+12025550143", "a:b",
+])
+def test_the_sign_in_lockout_is_kept_under_the_identifier_as_typed(identifier, options):
+    """The keys of 0.58.2: a username is matched with its letter case."""
     options(LOCKOUT_THRESHOLDS=[(1, 600)])
-    LockoutService.register_failure("Someone")
-    assert LockoutService.check("Someone")[0]
-    assert not LockoutService.check("someone")[0]
+    typed = identifier.replace(":", "_")
+    assert LockoutService._keys(identifier) == (
+        f"lockout_attempts:{typed}", f"lockout_lock:{typed}",
+    )
+    LockoutService.register_failure(identifier)
+    assert LockoutService.check(identifier)[0]
+    assert not LockoutService.check(identifier.swapcase() + "x")[0]
+    assert LockoutService.check(identifier.swapcase())[0] == (identifier.swapcase() == identifier)
 
 
 def test_the_spellings_share_one_magic_link_budget(options):
@@ -139,7 +136,6 @@ def test_the_keys_of_a_folded_address_are_the_ones_of_before():
     service = EmailVerificationService()
     assert service._guess_key(email) == f"stapel_auth:otp_guesses:email:{email}"
     assert service._send_claim_key(email) == f"stapel_auth:otp_send_claim:email:{email}"
-    assert LockoutService._keys(email) == (f"lockout_attempts:{email}", f"lockout_lock:{email}")
 
 
 def test_every_key_goes_through_the_function_of_the_lookup():
@@ -149,11 +145,10 @@ def test_every_key_goes_through_the_function_of_the_lookup():
         assert service._guess_key("A@b.c").endswith(":folded")
         assert service._send_claim_key("A@b.c").endswith(":folded")
         assert MagicLinkService._rate_key("A@b.c").endswith(":folded")
-        assert LockoutService._keys("A@b.c")[0].endswith(":folded")
         for name in ("_block_key", "_cooldown_key", "_sends_key"):
             make = getattr(email_code_store, name)
             assert make("A@b.c") == make("other@b.c"), name
-    assert fold.call_count == 10
+    assert fold.call_count == 9
     assert fold_address(" A@B.c ") == "a@b.c"
 
 
