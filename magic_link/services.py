@@ -33,7 +33,9 @@ class MagicLinkService:
 
     @classmethod
     def _rate_key(cls, email: str) -> str:
-        return f'magic_link_rate:{email.lower()}'
+        from stapel_auth.accounts import fold_address
+
+        return f'magic_link_rate:{fold_address(email)}'
 
     @classmethod
     def spend_rate(cls, email: str) -> bool:

@@ -27,9 +27,35 @@ from stapel_auth.otp.constants import OTP_CODE_LENGTH  # noqa: F401 — re-expor
 
 logger = logging.getLogger(__name__)
 
+
+class MailboxCodeStore(OneTimeCodeStore):
+    """Codes per address as typed, limits per mailbox.
+
+    The cooldown, the hourly sends and the block are kept under
+    ``accounts.fold_address`` of the address, the form in which the account
+    lookup compares two addresses, so every spelling of a mailbox shares them.
+    A code still answers only to the spelling it was requested with.
+    """
+
+    def _block_key(self, identifier: str) -> str:
+        return super()._block_key(_mailbox(identifier))
+
+    def _cooldown_key(self, identifier: str) -> str:
+        return super()._cooldown_key(_mailbox(identifier))
+
+    def _sends_key(self, identifier: str) -> str:
+        return super()._sends_key(_mailbox(identifier))
+
+
+def _mailbox(address: str) -> str:
+    from stapel_auth.accounts import fold_address
+
+    return fold_address(address)
+
+
 #: One store per code family. Separate purposes, so a code sent to an address
 #: can never satisfy a challenge on a number.
-email_code_store = OneTimeCodeStore("otp_email")
+email_code_store = MailboxCodeStore("otp_email")
 phone_code_store = OneTimeCodeStore("otp_phone")
 
 
@@ -307,11 +333,15 @@ class _OtpCodeService:
     #: are drawn from the SMS budget (:func:`sms_budget_allows`).
     paid_delivery = False
 
+    def _limit_subject(self, identifier: str) -> str:
+        """What the limits on *identifier* are counted under."""
+        return identifier
+
     def _guess_key(self, identifier: str) -> str:
-        return f"stapel_auth:otp_guesses:{self.channel}:{identifier}"
+        return f"stapel_auth:otp_guesses:{self.channel}:{self._limit_subject(identifier)}"
 
     def _send_claim_key(self, identifier: str) -> str:
-        return f"stapel_auth:otp_send_claim:{self.channel}:{identifier}"
+        return f"stapel_auth:otp_send_claim:{self.channel}:{self._limit_subject(identifier)}"
 
     def _generation_key(self, identifier: str) -> str:
         return f"stapel_auth:otp_generation:{self.channel}:{identifier}"
@@ -573,6 +603,9 @@ class EmailVerificationService(_OtpCodeService):
 
     store = email_code_store
     channel = 'email'
+
+    def _limit_subject(self, identifier: str) -> str:
+        return _mailbox(identifier)
 
     def __init__(self):
         from stapel_auth.conf import auth_settings
