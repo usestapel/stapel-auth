@@ -294,6 +294,8 @@ def test_a_release_is_announced_and_the_account_told(
     jsonschema.validate(event, _schema("user.contact_released"))
     assert event == {"user_id": str(user.pk), "kind": kind}
     notices = [c.kwargs for c in notify.call_args_list if c.kwargs["notification_type"] == "auth_contact_released"]
+    keys = [notice.pop("dedup_key") for notice in notices]
+    assert all(key.startswith("auth_contact_released:") for key in keys)
     # The whole request: an account id would let the consumer add the
     # destination that was left out.
     assert notices == ([{

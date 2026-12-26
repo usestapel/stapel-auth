@@ -398,7 +398,8 @@ class TOTPConfirmSetupNotifyTests(_AuthedMixin, APITestCase):
                 reverse('totp_setup_confirm'), {'code': '123456'}, format='json',
             )
         self.assertEqual(resp.status_code, 200)
-        mock_notify.assert_called_once_with(self.user, 'totp_enabled')
+        self.assertEqual(mock_notify.call_args.args, (self.user, 'totp_enabled'))
+        mock_notify.assert_called_once()
         mock_audit.assert_called_once()
         self.assertEqual(mock_audit.call_args.args[0], 'totp_enabled')
 
@@ -414,7 +415,8 @@ class TOTPDisableNotifyTests(_AuthedMixin, APITestCase):
                 reverse('totp_disable'), {'method': 'totp', 'code': '123456'}, format='json',
             )
         self.assertEqual(resp.status_code, 200)
-        mock_notify.assert_called_once_with(self.user, 'totp_disabled')
+        self.assertEqual(mock_notify.call_args.args, (self.user, 'totp_disabled'))
+        mock_notify.assert_called_once()
 
 
 class TOTPDelayedInitiateViewTests(_AuthedMixin, APITestCase):

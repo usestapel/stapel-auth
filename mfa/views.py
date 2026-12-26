@@ -196,8 +196,10 @@ class TOTPViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 return StapelErrorResponse(400, ERR_400_INVALID_CODE)
             return StapelErrorResponse(400, ERR_400_TOTP_NOT_PENDING)
 
-        AuditService.log("totp_enabled", user=request.user, request=request)
-        notify_totp_change(request.user, "totp_enabled")
+        entry = AuditService.log("totp_enabled", user=request.user, request=request)
+        notify_totp_change(
+            request.user, "totp_enabled", dedup_key=AuditService.dedup_key(entry)
+        )
 
         dto = TOTPSetupConfirmResponse(backup_codes=plain_codes)
 
@@ -298,8 +300,10 @@ class TOTPViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         else:
             return StapelErrorResponse(400, ERR_400_CODE_REQUIRED)
 
-        AuditService.log("totp_disabled", user=request.user, request=request)
-        notify_totp_change(request.user, "totp_disabled")
+        entry = AuditService.log("totp_disabled", user=request.user, request=request)
+        notify_totp_change(
+            request.user, "totp_disabled", dedup_key=AuditService.dedup_key(entry)
+        )
         return StapelResponse(
             self.get_status_response_serializer_class()(
                 SimpleStatusResponse(status="disabled")

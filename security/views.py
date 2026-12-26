@@ -301,7 +301,7 @@ class RevokeSuspiciousView(APIView):
         from stapel_auth.sessions.services import SessionService
 
         SessionService.revoke_all(user)
-        AuditService.log(
+        entry = AuditService.log(
             AuthEventType.SESSION_REVOKE_ALL,
             user=user,
             request=request,
@@ -316,6 +316,7 @@ class RevokeSuspiciousView(APIView):
                     email=user.email,
                     variables={},
                     source_service="auth",
+                    dedup_key=AuditService.dedup_key(entry),
                 )
             except Exception:
                 logger.exception("Failed to send all_sessions_revoked notification")

@@ -164,7 +164,11 @@ class AdminUserViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             try:
                 from stapel_core.notifications import request_notification
 
-                request_notification(notification_type="welcome", user_id=str(user.id))
+                request_notification(
+                    notification_type="welcome",
+                    user_id=str(user.id),
+                    dedup_key=f"welcome:{user.id}",
+                )
             except Exception:
                 logger.exception(
                     "Failed to send welcome notification for user %s", user.id

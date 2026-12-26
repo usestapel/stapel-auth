@@ -228,6 +228,7 @@ def send_change_notifications():
                         "scheduled_date": scheduled_at.strftime("%Y-%m-%d %H:%M UTC"),
                     },
                     source_service="auth",
+                    dedup_key=f"auth_change:{req.id}:day_1",
                     **_notify_kwargs_for_request(req),
                 )
                 if queued is False:
@@ -251,6 +252,7 @@ def send_change_notifications():
                         "days_remaining": str(max(round((scheduled_at - now) / timedelta(days=1)), 1)),
                     },
                     source_service="auth",
+                    dedup_key=f"auth_change:{req.id}:day_7",
                     **_notify_kwargs_for_request(req),
                 )
                 if queued is False:
@@ -273,6 +275,7 @@ def send_change_notifications():
                         "scheduled_date": scheduled_at.strftime("%Y-%m-%d"),
                     },
                     source_service="auth",
+                    dedup_key=f"auth_change:{req.id}:day_13",
                     **_notify_kwargs_for_request(req),
                 )
                 if queued is False:
@@ -383,18 +386,20 @@ def execute_pending_changes():
                         user_id=str(req.user_id),
                         variables={"change_type": req.change_type},
                         source_service="auth",
+                        dedup_key=f"auth_change:{req.id}:completed",
                         **_notify_kwargs_for_request(req),
                     )
                 except Exception:
                     logger.exception("Failed to send auth_change_completed notification for request %s", req.id)
             else:
-                for target_value in (req.new_value, req.old_value):
+                for side, target_value in ("new", req.new_value), ("old", req.old_value):
                     try:
                         request_notification(
                             notification_type="auth_change_completed",
                             user_id=str(req.user_id),
                             variables={"change_type": req.change_type},
                             source_service="auth",
+                            dedup_key=f"auth_change:{req.id}:completed:{side}",
                             **_contact_kwargs(req.change_type, target_value),
                         )
                     except Exception:
@@ -536,6 +541,7 @@ def _send_login_alert_email(user, session, is_suspicious: bool, frontend_url: st
                     **extra,
                 },
                 source_service='auth',
+                dedup_key=f'login_alert:{session.id}',
             )
         except Exception:
             logger.exception('Failed to send login notification for user %s', user.id)

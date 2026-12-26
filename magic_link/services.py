@@ -2,6 +2,7 @@
 """
 Service classes for authentication operations
 """
+import hashlib
 import logging
 import secrets
 
@@ -114,6 +115,8 @@ class MagicLinkService:
             email=user.email,
             variables={'link': link},
             source_service='auth',
+            # A digest: the token itself signs in.
+            dedup_key=f'magic_link:{hashlib.sha256(token.encode()).hexdigest()}',
         )
         AuditService.log('magic_link_sent', user=user, request=request)
         return True

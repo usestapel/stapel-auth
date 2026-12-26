@@ -727,13 +727,13 @@ def release_contact(kind: str, value: str, *, keep=None, only=None) -> int:
                     user=user, kind=kind, digest=released_login_digest(held)
                 )
             AuditService.log(AuthEventType.CONTACT_RELEASED, user=user, contact=kind)
-            emit(
+            event = emit(
                 EVENT_USER_CONTACT_RELEASED,
                 {"user_id": str(user.pk), "kind": kind},
                 key=str(user.pk),
                 service="auth",
             )
-            transaction.on_commit(partial(_tell_released, user, kind), using=using)
+            transaction.on_commit(partial(_tell_released, user, kind, event.event_id), using=using)
         released += 1
     if keep is not None:
         mark_released(keep, released)
@@ -766,8 +766,9 @@ def contact_held_now(user_pk, *kinds) -> dict:
     ), {})
 
 
-def _tell_released(user, kind: str) -> None:
-    """``auth_contact_released`` to the other contact, if the account proved it."""
+def _tell_released(user, kind: str, event_id: str) -> None:
+    """``auth_contact_released`` to the other contact, if the account proved it.
+    *event_id*: the ``user.contact_released`` event of this release."""
     from stapel_core.notifications import request_notification
 
     destination = contact_held_now(user.pk, "email" if kind == "phone" else "phone")
@@ -778,6 +779,7 @@ def _tell_released(user, kind: str) -> None:
             notification_type="auth_contact_released",
             variables={"change_type": kind},
             source_service="auth",
+            dedup_key=f"auth_contact_released:{event_id}",
             **destination,
         )
     except Exception:

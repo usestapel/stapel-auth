@@ -1159,6 +1159,7 @@ class SessionService:
 class AuditService:
     @staticmethod
     def log(event_type, user=None, request=None, session=None, **metadata):
+        """Write one entry and return it; ``None`` when it could not be written."""
         try:
             from stapel_auth.models import AuthAuditLog
             ip = None
@@ -1166,7 +1167,7 @@ class AuditService:
             if request:
                 ip = _get_client_ip(request)
                 ua = request.META.get('HTTP_USER_AGENT', '')[:500]
-            AuthAuditLog.objects.create(
+            return AuthAuditLog.objects.create(
                 user=user,
                 session=session,
                 event_type=event_type,
@@ -1177,6 +1178,12 @@ class AuditService:
         except Exception:
             import logging
             logging.getLogger(__name__).exception('AuditService.log failed silently')
+            return None
+
+    @staticmethod
+    def dedup_key(entry) -> str | None:
+        """The ``dedup_key`` of the notification about what *entry* records."""
+        return f'auth_audit:{entry.pk}' if entry is not None else None
 
 
 # =============================================================================

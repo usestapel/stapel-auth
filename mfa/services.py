@@ -6,7 +6,9 @@ import secrets as _secrets
 _logger = _logging.getLogger(__name__)
 
 
-def notify_totp_change(user, notification_type: str, variables: dict | None = None) -> None:
+def notify_totp_change(
+    user, notification_type: str, variables: dict | None = None, *, dedup_key: str | None = None,
+) -> None:
     """Notify the user's verified contact that their TOTP factor changed.
 
     Mirrors the "always tell the owner" principle ``otp.services.
@@ -19,6 +21,9 @@ def notify_totp_change(user, notification_type: str, variables: dict | None = No
     verified contact — see ``AuthenticatorChangeService.
     initiate_delayed_totp``; instant changes proceed either way since the
     proof-of-possession already establishes the actor is trusted).
+
+    *dedup_key* names this one change (``AuditService.dedup_key`` of its audit
+    entry); a later change of the same kind has another.
 
     Best-effort: failures are logged, never raised — matches every other
     ``request_notification`` call site in this module family.
@@ -39,6 +44,7 @@ def notify_totp_change(user, notification_type: str, variables: dict | None = No
             phone=phone,
             variables=variables or {},
             source_service="auth",
+            dedup_key=dedup_key,
         )
     except Exception:
         _logger.exception(

@@ -390,8 +390,9 @@ class _OtpCodeService:
             return self.mock_code
         return _generate_numeric_code(issued_code_length(self.channel, force_real=True))
 
-    def _deliver(self, identifier: str, code: str) -> bool:
-        """Queue the notification carrying *code*. Subclass hook."""
+    def _deliver(self, identifier: str, code: str, send_id: str) -> bool:
+        """Queue the notification carrying *code*. Subclass hook. *send_id*
+        names this issued code: a new one, also of the same digits, has another."""
         raise NotImplementedError
 
     def send_verification_code(self, identifier, device_id=None, force_real_otp=False,
@@ -454,9 +455,9 @@ class _OtpCodeService:
             code = self.generate_code(force_real=force_real_otp or not deliver)
 
             # Names this send, so verify_code can spend its code exactly once.
+            send_id = secrets.token_hex(8)
             cache.set(
-                self._generation_key(identifier), secrets.token_hex(8),
-                max(int(self.otp_ttl), 1),
+                self._generation_key(identifier), send_id, max(int(self.otp_ttl), 1),
             )
 
             # Issuing is what spends the cooldown and the hourly slot, so a
@@ -482,7 +483,7 @@ class _OtpCodeService:
                 logger.info(f"Mock OTP mode - code issued for {self.channel}")
                 return issued
 
-            if not self._deliver(identifier, code):
+            if not self._deliver(identifier, code, send_id):
                 logger.error(f"Failed to queue OTP notification for {self.channel}")
                 self.store.discard(identifier)
                 return None
@@ -582,7 +583,7 @@ class PhoneVerificationService(_OtpCodeService):
     def verify_code(self, phone, code):
         return super().verify_code(phone, code)
 
-    def _deliver(self, identifier, code) -> bool:
+    def _deliver(self, identifier, code, send_id) -> bool:
         from django.utils.translation import get_language
 
         from stapel_core.notifications import request_notification
@@ -593,6 +594,7 @@ class PhoneVerificationService(_OtpCodeService):
             variables={"code": code, "expiry_minutes": self.otp_ttl // 60},
             source_service="auth",
             language=get_language(),
+            dedup_key=f"otp_code:{self.channel}:{send_id}",
         ))
 
 
@@ -625,7 +627,7 @@ class EmailVerificationService(_OtpCodeService):
     def verify_code(self, email, code):
         return super().verify_code(email, code)
 
-    def _deliver(self, identifier, code) -> bool:
+    def _deliver(self, identifier, code, send_id) -> bool:
         from django.utils.translation import get_language
 
         from stapel_core.notifications import request_notification
@@ -636,6 +638,7 @@ class EmailVerificationService(_OtpCodeService):
             variables={"code": code, "expiry_minutes": self.otp_ttl // 60},
             source_service="auth",
             language=get_language(),
+            dedup_key=f"otp_code:{self.channel}:{send_id}",
         ))
 
 
@@ -1120,6 +1123,7 @@ class AuthenticatorChangeService:
                     'reason': reason,
                 },
                 source_service='auth',
+                dedup_key=f'auth_change:{request_obj.pk}:rejected',
                 **destination,
             )
         except Exception:
