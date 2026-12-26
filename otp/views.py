@@ -2086,7 +2086,8 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
     )
     # No IsAuthenticated: a client whose access token already expired logs
     # out with its refresh token alone (body or cookie), and an anonymous
-    # call is a harmless no-op that clears cookies. The route is mounted with
+    # call is a no-op that clears cookies (with STAPEL_JWT_COOKIE_CSRF on it
+    # clears none: ``logout_leaves_cookies``). The route is mounted with
     # as_view() in urls_v1, which never applied an @action-level permission.
     @action(detail=False, methods=["post"])
     def logout(self, request):  # noqa: R007
@@ -2103,6 +2104,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             from stapel_core.core.token_blacklist import TokenBlacklist
             from stapel_core.django.jwt.utils import (
                 extract_jwt_from_request,
+                jwt_cookie_names,
                 load_jwt_config_from_settings,
             )
 
@@ -2114,7 +2116,10 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             if request.method == "POST":
                 refresh_token_body = request.data.get("refresh_token")
 
-            from stapel_auth.sessions.cookie_origin import enforce_refresh_cookie_origin
+            from stapel_auth.sessions.cookie_origin import (
+                enforce_refresh_cookie_origin,
+                logout_leaves_cookies,
+            )
 
             enforce_refresh_cookie_origin(request, refresh_token_body)
 
@@ -2150,6 +2155,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 except Exception as e:
                     logger.warning(f"Failed to blacklist access token: {e}")
 
+            # Whether the request carried a token that verifies.
+            ended = False
+
             # Blacklist refresh token and revoke session
             if refresh_token:
                 try:
@@ -2157,6 +2165,7 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                     # unsigned token naming somebody else's jti must not.
                     payload = jwt_handler.decode_token(refresh_token)
                     if payload and "jti" in payload:
+                        ended = True
                         jti = payload["jti"]
                         exp = payload.get("exp")
                         logger.info(f"Refresh token JTI: {jti[:8]}..., exp: {exp}")
@@ -2195,12 +2204,23 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 except Exception as e:
                     logger.warning(f"Failed to revoke the caller's session: {e}")
 
+            # A bearer, never the access cookie: core's authenticator has
+            # asked that one for its origin already.
+            if not ended and access_token and not request.COOKIES.get(jwt_cookie_names()[0]):
+                try:
+                    ended = bool(jwt_handler.decode_token(access_token))
+                except Exception as e:
+                    logger.warning(f"Failed to verify access token: {e}")
+
             # Create response
             dto = LogoutResponse(message="Successfully logged out")
             response = Response(
                 self.get_logout_response_serializer_class()(dto).data,
                 status=status.HTTP_200_OK,
             )
+
+            if logout_leaves_cookies(request, ended):
+                return response
 
             # Clear JWT cookies
             cookie_name = getattr(settings, "JWT_COOKIE_NAME", "stapel_jwt")

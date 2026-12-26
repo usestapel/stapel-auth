@@ -71,3 +71,23 @@ def refresh_read_refused(request) -> bool:
     withhold_token_cookies(request)
     getattr(request, "_request", request)._jwt_clear_cookies = False
     return True
+
+
+def logout_leaves_cookies(request, ended: bool) -> bool:
+    """Whether the logout response clears no cookie.
+
+    With ``STAPEL_JWT_COOKIE_CSRF`` on, a logout clears the browser's cookies
+    only when it ended something or the browser sent a token cookie with core's
+    origin proof. *ended*: the request carried a token that verifies, in the
+    body, the cookie or the ``Authorization`` header.
+    """
+    from stapel_core.django.jwt.authentication import (
+        cookie_csrf_enforced,
+        cookie_origin_proof_ok,
+    )
+    from stapel_core.django.jwt.utils import jwt_cookie_names
+
+    if ended or not cookie_csrf_enforced():
+        return False
+    has_token_cookie = any(request.COOKIES.get(name) for name in jwt_cookie_names())
+    return not (has_token_cookie and cookie_origin_proof_ok(request))
