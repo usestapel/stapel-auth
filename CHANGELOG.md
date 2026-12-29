@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.58.5] - 2026-12-29
+
+Patch for deployments with a mocked code channel (posture stage `prototype`, or
+`USE_MOCK_EMAIL_OTP` / `USE_MOCK_SMS_OTP`). Nothing changes without one. No migration,
+no new setting, no change of a route, a body or an error key. stapel-core `>=0.109.4`.
+
+### Upgrade
+
+1. Without a mocked channel: nothing to do.
+2. With one, accounts with elevated rights need codes that are really sent, now
+   everywhere and not only at sign-in. Those are superusers, staff, holders of a staff
+   role, and accounts with a Django permission, their own or through a group. Give the
+   stand a mail or SMS provider for their addresses, or let them sign in with a password.
+3. A tester whose account is in a Django group with permissions no longer signs in with
+   the mock code. Take the permission or the group off a test account that should.
+   Every other account, a workspace owner or a meeting chair included, uses the mock
+   code as before.
+
+### Changed
+
+- **One definition of "elevated rights"**, `accounts.has_elevated_rights`, for every rule
+  about the mock code: `is_superuser`, `is_staff`, a staff role (assignment, field, or
+  a `role:*` group), a permission of the account, a group that carries a permission. A
+  group without permissions and roles the application keeps in its own models do not
+  count (MODULE.md, "Who the mock code does not speak for").
+- **On a mocked channel a contact that such an account has, confirmed or not, gets a real
+  code**, whatever it was asked for: sign-in, step-up, password change and reset,
+  contact change, removing the authenticator app. The mock code is answered there like
+  any wrong code.
+- **The same for a code that acts on such an account when it is signed in**: the code sent
+  to a new address or number is a real one.
+- `password/reset/*/request/` and `password/change/otp/request/` answer 403
+  `error.403.mock_otp_admin` to every account with elevated rights on a deployment with
+  a mocked channel, as they did to staff.
+
 ## [0.58.4] - 2026-12-29
 
 Patch for the QR codes (`AUTH_QR_LOGIN`). No migration, no new setting, no change of

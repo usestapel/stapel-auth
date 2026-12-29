@@ -295,6 +295,28 @@ The warning carries the error's own message plus one sentence: *"Declared postur
 
 **Since 0.38.0 the stage is also the DEFAULT, not only the excuse.** Under `stage="prototype"` a service that has not set `USE_MOCK_SMS_OTP`/`USE_MOCK_EMAIL_OTP` itself resolves both to `True` and accepts `MOCK_OTP_CODE`; `live` and "no posture at all" are unchanged at `False`. The reason is a fleet, not a preference: this module's OTP services run inside every service that verifies a phone or an email, and only the one that MOUNTS the auth module tends to carry a `STAPEL_AUTH` block. On a client fleet the auth service mocked and the profiles service — which runs `PhoneVerificationService` for contact verification — did not, so contact verification issued real codes into an unconfigured SMS provider and no phone could ever be verified. One deployment now has one answer. A service that really does have a provider for one channel still pins it off, and that departure is reported as `stapel_auth.W013` (a Warning: allowed, written down) instead of being inherited silently. The resolution is read at consumption, never captured at import, so a settings module that spreads the preset after this package is first imported still gets the right answer.
 
+#### Who the mock code does not speak for (0.58.5)
+
+`accounts.has_elevated_rights(user)` is true for:
+
+| Has | Example |
+|---|---|
+| `is_superuser` or `is_staff` | the first account of a deployment |
+| a staff role: `StaffRoleAssignment`, the `staff_roles` field, a group named `role:*` | `editor` |
+| a Django permission of its own | `user.user_permissions` |
+| a Django group that carries a permission | `moderators` |
+
+Active or not. It is false for a group without permissions and for a role the application
+keeps in its own models (the owner of a workspace, the chair of a meeting, the admin of an
+`Organization`). A custom authentication backend's computed permissions are not asked for.
+
+On a mocked channel a contact such an account has, confirmed or not, is sent a real code
+(`otp.services.needs_real_code`), and `MOCK_OTP_CODE` is a wrong code for it, whichever
+endpoint asks. Code of a host that verifies a code and then writes to a signed-in account
+passes it through `otp.services.spoken_for(channel, code, account)` first: the service
+knows whose contact the code went to, not who is acting. Without a mocked channel nothing
+is looked up.
+
 `GET /<auth>/api/v1/capabilities/` carries the same fact as `posture.stage` (`"live"` / `"prototype"` / `null`) next to `posture.preset`, so a monitor can tell an unlaunched stand from production without reading its settings.
 
 ### Deployment requirement — the client IP behind a proxy (`STAPEL_SECURITY['TRUSTED_PROXY_HEADER']`)
