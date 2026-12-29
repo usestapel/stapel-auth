@@ -13,6 +13,9 @@ no new setting, no change of a route, a body or an error key. stapel-core `>=0.1
    everywhere and not only at sign-in. Those are superusers, staff, holders of a staff
    role, and accounts with a Django permission, their own or through a group. Give the
    stand a mail or SMS provider for their addresses, or let them sign in with a password.
+   A front end draws as many boxes for the code as `MOCK_OTP_CODE` has digits
+   (`GET capabilities/`), so make it `OTP_LENGTH` digits long (6 by default) for these
+   people to be able to type the real one.
 3. A tester whose account is in a Django group with permissions no longer signs in with
    the mock code. Take the permission or the group off a test account that should.
    Every other account, a workspace owner or a meeting chair included, uses the mock
