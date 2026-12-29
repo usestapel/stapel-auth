@@ -317,6 +317,12 @@ passes it through `otp.services.spoken_for(channel, code, account)` first: the s
 knows whose contact the code went to, not who is acting. Without a mocked channel nothing
 is looked up.
 
+A service that mirrors accounts (`stapel_auth.projection`, or rows made from the token)
+knows `is_superuser`, `is_staff` and the `staff_roles` of staff, and no Django permissions
+or groups: those are not in the token or the events. If it verifies codes on a mocked
+channel, an account that is elevated by a permission or a group alone counts as ordinary
+there. Give such an account `is_staff` or keep the mocked channel off in that service.
+
 `GET /<auth>/api/v1/capabilities/` carries the same fact as `posture.stage` (`"live"` / `"prototype"` / `null`) next to `posture.preset`, so a monitor can tell an unlaunched stand from production without reading its settings.
 
 ### Deployment requirement — the client IP behind a proxy (`STAPEL_SECURITY['TRUSTED_PROXY_HEADER']`)

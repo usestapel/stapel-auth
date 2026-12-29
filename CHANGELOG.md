@@ -13,6 +13,9 @@ no new setting, no change of a route, a body or an error key. stapel-core `>=0.1
    everywhere and not only at sign-in. Those are superusers, staff, holders of a staff
    role, and accounts with a Django permission, their own or through a group. Give the
    stand a mail or SMS provider for their addresses, or let them sign in with a password.
+   For an account that has no password, on a stand without a provider, set one on the
+   server: `manage.py changepassword <username>` (with `AUTH_PASSWORD_LOGIN` on). The
+   password reset does not serve these accounts there.
    A front end draws as many boxes for the code as `MOCK_OTP_CODE` has digits
    (`GET capabilities/`), so make it `OTP_LENGTH` digits long (6 by default) for these
    people to be able to type the real one.

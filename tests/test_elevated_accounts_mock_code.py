@@ -329,3 +329,12 @@ def test_without_a_mock_nobodys_rights_are_looked_up(sent):
         assert post(
             client, "email_verify", email=OWN["email"], code=sent[OWN["email"]]
         ).status_code == 200
+
+
+@pytest.mark.parametrize("grant", [_own_permission, _group_with_a_permission], ids=name)
+def test_a_mirroring_service_is_not_told_about_permissions(grant):
+    from stapel_auth.user_projection import projection_payload
+
+    payload = projection_payload(account(grant))
+    assert (payload["is_staff"], payload["is_superuser"]) == (False, False)
+    assert not {"permissions", "user_permissions", "groups", "staff_roles"} & set(payload)
