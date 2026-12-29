@@ -101,6 +101,17 @@ def test_a_rejected_share_code_stays_rejected(owner):
     assert sessions(owner.user) == before
 
 
+def test_a_share_code_scanned_by_another_account_ends_for_everybody(owner):
+    key = share(owner)
+    before = sessions(owner.user)
+    conflict = scan(signed_in("other@example.com"), key)
+    assert conflict.status_code == 302 and "error=account_conflict" in conflict["Location"]
+    for _ in range(3):
+        assert_refused(scan(APIClient(), key))
+    assert state(owner, key) == "rejected"
+    assert sessions(owner.user) == before
+
+
 def test_a_share_code_is_scanned_once(owner):
     key = share(owner)
     first = scan(APIClient(), key)
