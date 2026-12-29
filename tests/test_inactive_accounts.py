@@ -889,6 +889,19 @@ def test_other_columns_changed_meanwhile_stay_changed(name):
     assert (row.onboarding_completed, row.bio) == (True, "after")
 
 
+@pytest.mark.parametrize("name", OWN_ROW)
+def test_a_demotion_meanwhile_stays(name):
+    row, present = OWN_ROW[name][0]()
+    User.objects.filter(pk=row.pk).update(is_staff=True, bio="before")
+    # The codes of these doors are mocked, which staff does not get.
+    with patch.object(accounts, "has_elevated_rights", return_value=False):
+        resp = present(lambda: User.objects.filter(pk=row.pk).update(is_staff=False, bio="after"))
+    assert resp.status_code in (200, 201, 302), resp.content
+    assert "error=" not in resp.headers.get("Location", "")
+    row.refresh_from_db()
+    assert (row.is_staff, row.bio) == (False, "after")
+
+
 @pytest.mark.parametrize("caller", ["member", "guest"])
 def test_an_account_handed_over_meanwhile_is_not_taken_back(caller):
     """A row with an unproved e-mail and a password adds a phone while the
