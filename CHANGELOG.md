@@ -8,15 +8,17 @@ a route, a body or an error key. stapel-core `>=0.109.4`.
 ### Upgrade
 
 Nothing to configure and no front-end release needed. Codes on screen during the
-upgrade keep working. QR codes live in Django's default cache: with more than one
+upgrade keep working. The change is in force once every process runs 0.58.4: finish the
+rollout before relying on it. QR codes live in Django's default cache: with more than one
 process it has to be a shared one (Redis, Memcached, the database), as before.
 
 ### Fixed
 
 - **A QR code ends once and for good.** `scan` and `confirm` are served only while the
   code is `pending`. After a rejection, a completed scan or a confirmation they answer
-  400 `error.400.qr_fulfilled`, for both types of code. `status` keeps answering
-  `rejected` until the code expires.
+  400 `error.400.qr_fulfilled`, for both types of code; once a confirmed device has
+  collected its session, 404 `error.404.qr_not_found`, as before. `status` keeps
+  answering `rejected` until the code expires.
 - **Of simultaneous requests for one code exactly one takes effect**: two scans, two
   confirmations, or a rejection next to either. The others get the same 400; `reject`
   answers 200 as before and changes nothing when the code has already ended.
