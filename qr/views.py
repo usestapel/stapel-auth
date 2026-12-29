@@ -238,6 +238,13 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             # The polling device's session, once: the key is deleted after.
             # The tokens leave only with a session row behind them.
             if access_token:
+                if not QRAuthService.collect(key):
+                    # Another poll of this device is being answered with them.
+                    return StapelResponse(
+                        self.get_status_response_serializer_class()(
+                            QRStatusResponse(status=QRStatus.PENDING)
+                        )
+                    )
                 released = self._create_polled_session(request, key, data)
                 QRAuthService.delete(key)
                 if not released:
@@ -274,7 +281,11 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                 set_auth_hint_cookie(response)
             return response
 
-        dto = QRStatusResponse(status=QRStatus.PENDING)
+        dto = QRStatusResponse(
+            status=QRStatus.PENDING
+            if data["status"] == QRStatus.PENDING
+            else QRStatus.EXPIRED
+        )
         return StapelResponse(self.get_status_response_serializer_class()(dto))
 
     @staticmethod
@@ -356,7 +367,7 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         data = QRAuthService.get(key)
         if data is None:
             return StapelErrorResponse(404, ERR_404_QR_NOT_FOUND)
-        if data["status"] == QRStatus.FULFILLED:
+        if data["status"] != QRStatus.PENDING:
             return StapelErrorResponse(400, ERR_400_QR_FULFILLED)
 
         qr_type = data["type"]
@@ -398,7 +409,8 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
                         )
                     )
                 # Issue tokens for the owner and log in the scanner
-                QRAuthService.fulfill_session_share(key, scanner_user_id=owner.id)
+                if not QRAuthService.fulfill_session_share(key, scanner_user_id=owner.id):
+                    return StapelErrorResponse(400, ERR_400_QR_FULFILLED)
                 # Browser navigation (a phone camera followed this URL): a
                 # denial lands on the front-end challenge screen carrying the
                 # next step, not on a JSON body (sessions/guard.py).
@@ -435,11 +447,13 @@ class QRAuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
             if str(scanner.id) == str(owner.id):
                 # Same user already logged in — no new session, just redirect
-                QRAuthService.fulfill_session_share(key, scanner_user_id=scanner.id)
+                if not QRAuthService.fulfill_session_share(key, scanner_user_id=scanner.id):
+                    return StapelErrorResponse(400, ERR_400_QR_FULFILLED)
                 return HttpResponseRedirect(redirect_url)
 
             # Different user — mark QR rejected, let the generator know, redirect scanner to conflict
-            QRAuthService.reject(key)
+            if not QRAuthService.reject(key):
+                return StapelErrorResponse(400, ERR_400_QR_FULFILLED)
             from stapel_auth.hosts import frontend_url_for
 
             _frontend = frontend_url_for(request)
@@ -524,12 +538,8 @@ Issues tokens for the waiting device. The device polling `/status` will receive 
         access_token, refresh_token = create_tokens_for_user(
             request.user, session_id=new_session_id()
         )
-        # Mints around the choke point (bypass roster): the scanner is handing
-        # the waiting device a session on this account, so this account is
-        # logging in — on the other device — right now.
-        stamp_last_login(request.user)
         session = current_session(request)
-        QRAuthService.fulfill_login_request(
+        confirmed = QRAuthService.fulfill_login_request(
             key,
             approver_user_id=request.user.id,
             access_token=access_token,
@@ -538,6 +548,15 @@ Issues tokens for the waiting device. The device polling `/status` will receive 
             approver_authenticated_at=inherit(session).as_record(),
             approver_session_id=getattr(session, "pk", None),
         )
+        if not confirmed:
+            self._discard_pair(
+                request, {"access_token": access_token, "refresh_token": refresh_token}
+            )
+            return StapelErrorResponse(400, ERR_400_QR_FULFILLED)
+        # Mints around the choke point (bypass roster): the scanner is handing
+        # the waiting device a session on this account, so this account is
+        # logging in — on the other device — right now.
+        stamp_last_login(request.user)
         from stapel_auth.dto import SimpleStatusResponse
 
         return StapelResponse(

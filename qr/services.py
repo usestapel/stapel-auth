@@ -12,6 +12,10 @@ class QRAuthService:
     Types:
       session_share  – logged-in user shares session with a scanner.
       login_request  – unauth device requests login approval from a logged-in scanner.
+
+    A code leaves PENDING once (:meth:`_end`). Whoever does not win that step
+    gets ``False`` and must refuse; the state it ended in stays until the
+    record expires.
     """
     PREFIX = "qr_auth"
     TTL = 300  # 5 minutes
@@ -63,14 +67,35 @@ class QRAuthService:
         cache.set(cls._key(key), _json.dumps(data), cls.TTL)
 
     @classmethod
-    def fulfill_session_share(cls, key: str, *, scanner_user_id) -> bool:
+    def _end(cls, key: str, status: QRStatus, **fields) -> bool:
+        """Move *key* from PENDING to *status*, with *fields* written along.
+
+        ``False``, with nothing written, from any other state and for all but
+        one of simultaneous callers: the marker is taken with ``cache.add``
+        (:func:`stapel_auth.counters.claim`), which only one of them wins, and
+        only the winner writes the record.
+        """
+        from stapel_auth.counters import claim
+
         data = cls.get(key)
-        if not data or data['status'] != QRStatus.PENDING:
+        if not data or data.get("status") != QRStatus.PENDING:
             return False
-        data['status'] = QRStatus.FULFILLED
-        data['fulfilled_user_id'] = str(scanner_user_id)
-        cls._update(key, data)
+        if not claim(f"{cls._key(key)}:ended", cls.TTL):
+            return False
+        cls._update(key, {**data, **fields, "status": status})
         return True
+
+    @classmethod
+    def collect(cls, key: str) -> bool:
+        """Take the tokens of a fulfilled ``login_request``: ``True`` for one
+        caller per key."""
+        from stapel_auth.counters import claim
+
+        return claim(f"{cls._key(key)}:collected", cls.TTL)
+
+    @classmethod
+    def fulfill_session_share(cls, key: str, *, scanner_user_id) -> bool:
+        return cls._end(key, QRStatus.FULFILLED, fulfilled_user_id=str(scanner_user_id))
 
     @classmethod
     def fulfill_login_request(cls, key: str, *, approver_user_id, access_token: str, refresh_token: str,
@@ -80,17 +105,15 @@ class QRAuthService:
         ``authenticated_at`` (``Inherited.as_record()``), which the polling
         device's session inherits. ``approver_session_id``: that session; the
         tokens are released while it is live (:meth:`redeemable`)."""
-        data = cls.get(key)
-        if not data or data['status'] != QRStatus.PENDING:
-            return False
-        data['status'] = QRStatus.FULFILLED
-        data['fulfilled_user_id'] = str(approver_user_id)
-        data['access_token'] = access_token
-        data['refresh_token'] = refresh_token
-        data['approver_authenticated_at'] = approver_authenticated_at
-        data['approver_session_id'] = str(approver_session_id) if approver_session_id else None
-        cls._update(key, data)
-        return True
+        return cls._end(
+            key,
+            QRStatus.FULFILLED,
+            fulfilled_user_id=str(approver_user_id),
+            access_token=access_token,
+            refresh_token=refresh_token,
+            approver_authenticated_at=approver_authenticated_at,
+            approver_session_id=str(approver_session_id) if approver_session_id else None,
+        )
 
     @staticmethod
     def redeemable(user_id, session_id) -> bool:
@@ -104,12 +127,7 @@ class QRAuthService:
 
     @classmethod
     def reject(cls, key: str) -> bool:
-        data = cls.get(key)
-        if not data or data['status'] != QRStatus.PENDING:
-            return False
-        data['status'] = QRStatus.REJECTED
-        cls._update(key, data)
-        return True
+        return cls._end(key, QRStatus.REJECTED)
 
     @classmethod
     def delete(cls, key: str) -> None:

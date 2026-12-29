@@ -112,6 +112,21 @@ ones — answers a flagged account with a `requires=password_change` challenge,
 and this route is its only resolver. Without a challenge token minted by one of
 those doors it refuses.
 
+### A QR code ends once
+
+A code leaves `pending` in one step, `qr.services.QRAuthService._end`, for `fulfilled` or
+`rejected`; `scan`, `confirm` and `reject` go through it and act only when it says so.
+Any other state, one this version does not know included, refuses. The step is a
+`cache.add` on the default cache, so it is as atomic as the backend's `add`:
+
+| Backend | Simultaneous requests for one code |
+|---|---|
+| Redis (`SET NX`), Memcached (`add`) | one wins, across processes and hosts |
+| Database | one wins: the key is the table's primary key |
+| Local memory | one wins inside a process. Another process does not have the code at all and answers `404` / `expired`, so more than one worker needs a shared cache |
+| File based | not atomic: Django checks and writes in two steps. Not for more than one worker or thread |
+| Dummy | stores nothing: no code works |
+
 ### Session plumbing follows any sign-in door — `ANY_SIGN_IN_FLAGS`
 
 `me/`, `logout/` and `verify/` (block `account`) serve whoever holds a session,
