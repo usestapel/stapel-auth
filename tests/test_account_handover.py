@@ -165,11 +165,11 @@ def test_an_account_with_a_blocker_is_never_handed_over(name, password):
         held.save()
     BLOCKERS[name](held)
 
-    # A contact a staff account carries never answers to the mock code.
+    # A contact of an account with elevated rights never answers to the mock code.
     client = APIClient()
     client.post(reverse("email_request"), {"email": EMAIL})
     mocked = client.post(reverse("email_verify"), {"email": EMAIL, "code": CODE})
-    assert (mocked.status_code == 400) is (name in ("is_staff", "is_superuser"))
+    assert (mocked.status_code == 400) is (name not in ("group", "membership_without_a_subject"))
     if mocked.status_code == 400:
         with patch("stapel_auth.otp.services.EmailVerificationService.verify_code", return_value={"success": True}):
             resp = client.post(reverse("email_verify"), {"email": EMAIL, "code": "123456"})

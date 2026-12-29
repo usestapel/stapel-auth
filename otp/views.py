@@ -84,7 +84,9 @@ from stapel_auth.otp.services import (
     EmailVerificationService,
     PhoneVerificationService,
     merge_anonymous_into,
+    needs_real_code,
     promote_anonymous_session,
+    spoken_for,
 )
 from stapel_auth.registration import (
     BEHAVIOR_REQUEST,
@@ -649,13 +651,13 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             if reserved and signed_in:
                 return StapelErrorResponse(409, ERR_409_EMAIL_RESERVED)
 
-            # Whoever proves an address a staff account carries signs in to it or
+            # Whoever proves an address an account with elevated rights has signs in to it or
             # takes the address off it: never on the mock code.
-            force_real_otp = False
+            # Nor may it put a contact on such an account that is signed in here.
             target_user = holder_for_proof("email", email)
-            if any(u.is_staff or u.is_superuser for u in users_by_contact("email", email)):
-                force_real_otp = True
-                logger.info(f"Admin account detected for {email}, forcing real OTP")
+            force_real_otp = needs_real_code("email", email, request_user)
+            if force_real_otp:
+                logger.info("Account with elevated rights: a real code is sent")
 
             # Registration gate (#86). Only the branch that would END in a new
             # account is affected: an existing address is a login, and an
@@ -810,7 +812,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
             # Verify code
             verification_service = EmailVerificationService()
-            result = verification_service.verify_code(email, code)
+            result = verification_service.verify_code(
+                email, spoken_for("email", code, request.user)
+            )
 
             # Handle verification errors (REJECTED status)
             if isinstance(result, dict):
@@ -1099,13 +1103,13 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
             if reserved and signed_in:
                 return StapelErrorResponse(409, ERR_409_PHONE_RESERVED)
 
-            # Whoever proves a number a staff account carries signs in to it or
+            # Whoever proves a number an account with elevated rights has signs in to it or
             # takes the number off it: never on the mock code.
-            force_real_otp = False
+            # Nor may it put a contact on such an account that is signed in here.
             target_user = holder_for_proof("phone", phone)
-            if any(u.is_staff or u.is_superuser for u in users_by_contact("phone", phone)):
-                force_real_otp = True
-                logger.info(f"Admin account detected for {phone}, forcing real OTP")
+            force_real_otp = needs_real_code("phone", phone, request_user)
+            if force_real_otp:
+                logger.info("Account with elevated rights: a real code is sent")
 
             # Registration gate (#86) — same shape as email/request above.
             deliver = not reserved
@@ -1230,7 +1234,9 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
 
             # Verify code
             verification_service = PhoneVerificationService()
-            result = verification_service.verify_code(phone, code)
+            result = verification_service.verify_code(
+                phone, spoken_for("phone", code, request.user)
+            )
 
             # Handle verification errors (REJECTED status)
             if isinstance(result, dict):

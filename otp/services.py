@@ -11,6 +11,7 @@ life has no business in a row.
 """
 from django.conf import settings
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
 from contextvars import ContextVar
 from datetime import timedelta
 import hashlib
@@ -308,6 +309,46 @@ def issued_code_length(channel: str, *, force_real: bool = False) -> int:
     return int(auth_settings.OTP_LENGTH)
 
 
+def is_mocked(channel: str) -> bool:
+    """Whether *channel* (``email``, ``phone``) issues ``MOCK_OTP_CODE``."""
+    from stapel_auth.conf import auth_settings
+
+    return bool(getattr(auth_settings, _MOCK_FLAG_BY_CHANNEL[channel]))
+
+
+def needs_real_code(channel: str, identifier: str, account=None) -> bool:
+    """Whether a mocked *channel* must still send a real code to *identifier*:
+    an account with elevated rights (``accounts.has_elevated_rights``) has this
+    contact, or is the *account* the code is asked for."""
+    from stapel_auth.accounts import carried_with_elevated_rights, has_elevated_rights
+
+    return is_mocked(channel) and (
+        has_elevated_rights(account) or carried_with_elevated_rights(channel, identifier)
+    )
+
+
+def spoken_for(channel: str, code, account) -> str:
+    """*code* as :meth:`_OtpCodeService.verify_code` may be asked about it when
+    *account* is the one acting.
+
+    The service itself knows only whose contact the code went to. A caller that
+    writes to a signed-in *account*, or checks a step for it, passes the code
+    through here: the mock code comes back as an empty one, which is a wrong
+    code like any other, when that account has elevated rights.
+    """
+    from stapel_auth.accounts import has_elevated_rights
+    from stapel_auth.conf import auth_settings
+
+    code = str(code or '')
+    if (
+        is_mocked(channel)
+        and constant_time_compare(code, str(auth_settings.MOCK_OTP_CODE))
+        and has_elevated_rights(account)
+    ):
+        return ''
+    return code
+
+
 def _result_for(check, *, block_duration: int) -> dict:
     """Translate a store verdict into this service's result envelope.
 
@@ -427,8 +468,14 @@ class _OtpCodeService:
 
         Returns the store's receipt on success, an error envelope when a limit
         or a block refuses the send, and ``None`` when nothing could be sent.
+
+        On a mocked channel the code is a real one, and sent, when an account
+        with elevated rights has *identifier* (:func:`needs_real_code`),
+        whoever asks and whatever for.
         """
         try:
+            if self.use_mock_otp and not force_real_otp:
+                force_real_otp = needs_real_code(self.channel, identifier)
             wait = self.store.send_wait(
                 identifier,
                 cooldown=self.resend_cooldown,
@@ -527,6 +574,9 @@ class _OtpCodeService:
         A match spends the entry, so a code works exactly once. A miss bumps
         the attempt counter that lives inside the same entry — one lifetime for
         both, so a fresh code always arrives with a fresh budget.
+
+        The mock code is a wrong one for a contact an account with elevated
+        rights has, also when it was issued before the account had it.
         """
         try:
             # The store keeps the attempt count inside the code entry and
@@ -550,6 +600,12 @@ class _OtpCodeService:
                 self.store.discard(identifier)
                 logger.warning(f"Guess budget spent for {self.channel}")
                 return {'error': 'blocked', 'retry_after': retry_after}
+            if (
+                self.use_mock_otp
+                and constant_time_compare(str(code), str(self.mock_code))
+                and needs_real_code(self.channel, identifier)
+            ):
+                code = ''
             check = self.store.check(
                 identifier, code, block_seconds=self.block_duration
             )
@@ -664,6 +720,11 @@ class EmailVerificationService(_OtpCodeService):
         ))
 
 
+def _for_account(channel: str, identifier: str, account) -> dict:
+    """The send arguments a code asked for by a signed-in *account* adds."""
+    return {'force_real_otp': True} if needs_real_code(channel, identifier, account) else {}
+
+
 class AuthenticatorChangeService:
     """
     Service for authenticator (phone/email) change flows.
@@ -687,12 +748,16 @@ class AuthenticatorChangeService:
             target = user.phone
             if not target:
                 return {'error': 'no_current_value', 'message': 'No phone number on this account.'}
-            result = self.phone_service.send_verification_code(target, device_id)
+            result = self.phone_service.send_verification_code(
+                target, device_id, **_for_account('phone', target, user)
+            )
         else:
             target = user.email
             if not target:
                 return {'error': 'no_current_value', 'message': 'No email address on this account.'}
-            result = self.email_service.send_verification_code(target, device_id)
+            result = self.email_service.send_verification_code(
+                target, device_id, **_for_account('email', target, user)
+            )
 
         if isinstance(result, dict) and result.get('error'):
             return result
@@ -713,6 +778,7 @@ class AuthenticatorChangeService:
         if not target:
             return {'error': 'no_current_value'}
 
+        code = spoken_for(change_type, code, user)
         if change_type == 'phone':
             result = self.phone_service.verify_code(target, code)
         else:
@@ -769,9 +835,13 @@ class AuthenticatorChangeService:
         request_obj.save(update_fields=['new_value'])
 
         if change_type == 'phone':
-            result = self.phone_service.send_verification_code(new_value)
+            result = self.phone_service.send_verification_code(
+                new_value, **_for_account('phone', new_value, user)
+            )
         else:
-            result = self.email_service.send_verification_code(new_value)
+            result = self.email_service.send_verification_code(
+                new_value, **_for_account('email', new_value, user)
+            )
 
         if isinstance(result, dict) and result.get('error'):
             return result
@@ -795,7 +865,7 @@ class AuthenticatorChangeService:
         ):
             return {'error': 'value_mismatch', 'message': 'New value does not match the change request.'}
 
-        result = self._verify_new_value(change_type, new_value, code)
+        result = self._verify_new_value(change_type, new_value, spoken_for(change_type, code, user))
         if isinstance(result, dict) and not result.get('success'):
             return result
 
@@ -833,7 +903,10 @@ class AuthenticatorChangeService:
             return {'error': 'not_available'}
 
         service = self.phone_service if change_type == 'phone' else self.email_service
-        result = service.send_verification_code(new_value, device_id, client_ip=client_ip)
+        result = service.send_verification_code(
+            new_value, device_id, client_ip=client_ip,
+            **_for_account(change_type, new_value, user),
+        )
         if isinstance(result, dict) and result.get('error'):
             return result
         if result is None:
@@ -864,7 +937,7 @@ class AuthenticatorChangeService:
         if not self.is_value_available(new_value, change_type, exclude_user=user):
             return {'error': 'not_available'}
 
-        result = self._verify_new_value(change_type, new_value, code)
+        result = self._verify_new_value(change_type, new_value, spoken_for(change_type, code, user))
         if not result.get('success'):
             return result
 

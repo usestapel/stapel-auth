@@ -881,12 +881,12 @@ def test_a_password_changed_meanwhile_stays_changed(name):
 @pytest.mark.parametrize("name", OWN_ROW)
 def test_other_columns_changed_meanwhile_stay_changed(name):
     row, present = OWN_ROW[name][0]()
-    User.objects.filter(pk=row.pk).update(is_staff=True, bio="before")
-    resp = present(lambda: User.objects.filter(pk=row.pk).update(is_staff=False, bio="after"))
+    User.objects.filter(pk=row.pk).update(bio="before")
+    resp = present(lambda: User.objects.filter(pk=row.pk).update(onboarding_completed=True, bio="after"))
     assert resp.status_code in (200, 201, 302), resp.content
     assert "error=" not in resp.headers.get("Location", "")
     row.refresh_from_db()
-    assert (row.is_staff, row.bio) == (False, "after")
+    assert (row.onboarding_completed, row.bio) == (True, "after")
 
 
 @pytest.mark.parametrize("caller", ["member", "guest"])

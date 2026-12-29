@@ -418,6 +418,56 @@ def _is_privileged(user) -> bool:
     )
 
 
+def has_elevated_rights(user) -> bool:
+    """Whether *user* may do more in this deployment than an ordinary account,
+    so that only a code that was really sent speaks for it
+    (:func:`otp.services.spoken_for <stapel_auth.otp.services.spoken_for>`).
+
+    Yes for ``is_superuser``, ``is_staff``, a staff role
+    (``StaffRoleAssignment``, the ``staff_roles`` field, a group named
+    ``role:*``), a Django permission of the account's own, and a group that
+    carries a permission; whether or not the account is active.
+
+    No for a group without permissions, and for anything the application keeps
+    in models of its own: the owner of a workspace or the chair of a meeting is
+    an ordinary account here. Permissions a custom authentication backend
+    computes are not asked for.
+    """
+    from django.apps import apps
+    from django.db.models import Q
+
+    if user is None or getattr(user, "pk", None) is None:
+        return False
+    if (
+        getattr(user, "is_superuser", False)
+        or getattr(user, "is_staff", False)
+        or getattr(user, "staff_roles", None)
+    ):
+        return True
+    if hasattr(user, "user_permissions") and user.user_permissions.exists():
+        return True
+    if hasattr(user, "groups") and user.groups.filter(
+        Q(permissions__isnull=False) | Q(name__startswith="role:")
+    ).exists():
+        return True
+    # A service that only runs the code services does not install this app.
+    if not apps.is_installed("stapel_auth"):
+        return False
+    from stapel_auth.models import StaffRoleAssignment
+
+    return StaffRoleAssignment.objects.filter(user=user).exists()
+
+
+def carried_with_elevated_rights(kind: str, value: str) -> bool:
+    """Whether an account with elevated rights has this contact, proved or
+    not."""
+    from django.contrib.auth import get_user_model
+
+    if not value or kind not in {f.name for f in get_user_model()._meta.get_fields()}:
+        return False
+    return any(has_elevated_rights(user) for user in users_by_contact(kind, value))
+
+
 def _handover_relations(user_model):
     """``(label, relation)`` of every model with a relation to the user."""
     for relation in user_model._meta.get_fields(include_hidden=True):
@@ -999,6 +1049,7 @@ __all__ = [
     "account_for_proof",
     "authenticate_by_email",
     "authenticate_released",
+    "carried_with_elevated_rights",
     "claim_by_proof",
     "contact_reserved",
     "contact_taken",
@@ -1008,6 +1059,7 @@ __all__ = [
     "credentials_removed",
     "domain_vouches",
     "find_user_by_email",
+    "has_elevated_rights",
     "holder_for_proof",
     "is_erased",
     "lock_active",

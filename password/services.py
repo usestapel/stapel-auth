@@ -245,13 +245,15 @@ class PasswordService:
 
     @staticmethod
     def _check_mock_admin(user) -> None:
-        """Block OTP flows for staff/superuser accounts when mock OTP is active."""
+        """Block OTP flows for an account with elevated rights
+        (``accounts.has_elevated_rights``) when mock OTP is active."""
+        from stapel_auth.accounts import has_elevated_rights
         from stapel_auth.conf import auth_settings
         from stapel_auth.errors import ERR_403_MOCK_OTP_ADMIN
 
-        if (user.is_staff or user.is_superuser) and (
+        if (
             auth_settings.USE_MOCK_EMAIL_OTP or auth_settings.USE_MOCK_SMS_OTP
-        ):
+        ) and has_elevated_rights(user):
             raise StapelServiceError(403, ERR_403_MOCK_OTP_ADMIN)
 
     @staticmethod
