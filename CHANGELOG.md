@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.58.3] - 2026-12-29
 
 Patch. No migration, no new setting, no change of a route. One new error key.
 stapel-core `>=0.109.4`.
