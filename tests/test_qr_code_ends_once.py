@@ -204,6 +204,44 @@ def test_a_scan_during_a_rejection_wins(owner, monkeypatch, after_read):
 
 
 @both_reads
+def test_a_rejection_during_a_scan_of_the_same_account_wins(owner, monkeypatch, after_read):
+    key = share(owner)
+    late, won = overlap(
+        monkeypatch, after_read, lambda: scan(owner, key), lambda: owner.post(url("reject", key))
+    )
+    assert won.status_code == 200
+    assert_refused(late)
+    assert state(owner, key) == "rejected"
+
+
+@both_reads
+def test_the_tokens_of_a_confirmation_that_came_second_are_revoked(owner, monkeypatch, after_read):
+    from stapel_core.django.jwt.provider import jwt_provider
+
+    from stapel_auth import staff_roles
+
+    device, other = APIClient(), signed_in("other@example.com")
+    key = ask(device)
+    made = {}
+    real = staff_roles.create_tokens_for_user
+
+    def create(user, **kwargs):
+        pair = real(user, **kwargs)
+        made[user.pk] = pair
+        return pair
+
+    monkeypatch.setattr(staff_roles, "create_tokens_for_user", create)
+    late, _ = overlap(
+        monkeypatch, after_read,
+        lambda: owner.post(url("confirm", key)), lambda: other.post(url("confirm", key)),
+    )
+    assert_refused(late)
+    revoked = [jwt_provider.is_blacklisted(token) for token in made.get(owner.user.pk, ())]
+    assert revoked == [True, True]
+    assert not any(jwt_provider.is_blacklisted(token) for token in made[other.user.pk])
+
+
+@both_reads
 def test_two_confirmations_at_once_let_the_device_into_one_account(owner, monkeypatch, after_read):
     device, other = APIClient(), signed_in("other@example.com")
     key = ask(device)
