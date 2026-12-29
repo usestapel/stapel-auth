@@ -23,7 +23,8 @@ process it has to be a shared one (Redis, Memcached, the database), as before.
   confirmations, or a rejection next to either. The others get the same 400; `reject`
   answers 200 as before and changes nothing when the code has already ended.
 - Two overlapping `status` requests of a device whose sign-in was confirmed deliver one
-  session. The second answers `pending`.
+  session. The second answers `pending`, or `expired` once the session has been
+  collected, as before.
 
 ## [0.58.3] - 2026-12-29
 
