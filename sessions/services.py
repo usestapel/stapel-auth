@@ -1033,8 +1033,8 @@ class SessionService:
             ).first()
             if row is None:
                 return True
-            if flipped and row['expiry_announced_at'] is None:
-                # Announced as expired already: its end is known.
+            known = row['expiry_announced_at'] is not None and row['expires_at'] <= timezone.now()
+            if flipped and not known:  # announced as expired, and not renewed since
                 _emit_session_revoked(row['user_id'], pk)
         return revoke_session_tokens(pk, row['jti'], row['expires_at'], row['access_jti'])
 

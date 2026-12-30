@@ -207,6 +207,28 @@ def test_a_session_announced_as_expired_is_not_announced_again():
     assert revocations(session.pk) == []
 
 
+def test_a_session_renewed_after_the_announcement_is_announced_as_revoked_once():
+    session = Signed()
+    UserSession.objects.filter(pk=session.pk).update(expiry_announced_at=timezone.now())
+    renewed = refresh(session.refresh)
+    assert renewed.status_code == 200
+    for _ in range(2):
+        assert_done(logout(body=session.refresh))
+    assert len(revocations(session.pk)) == 1
+
+
+def test_a_replaced_revoke_session_that_returns_nothing_has_ended_it(monkeypatch):
+    real = SessionService.revoke_session
+
+    def replaced(session):
+        real(session)
+
+    monkeypatch.setattr(SessionService, "revoke_session", staticmethod(replaced))
+    session = Signed()
+    assert_done(logout(body=session.refresh))
+    session.assert_over()
+
+
 def test_a_second_logout_is_harmless():
     session = Signed()
     for _ in range(3):
@@ -529,6 +551,18 @@ def test_the_cookies_need_an_accepted_origin_next_to_a_body_that_does_not_verify
         session.assert_over()
     else:
         assert_browser_untouched(answer, session)
+
+
+@pytest.mark.parametrize("headers", [{}, {"HTTP_ORIGIN": "https://other.example"}], ids=["none", "foreign"])
+@pytest.mark.parametrize("cookies, status", [((ACCESS, REFRESH), 403), ((ACCESS,), 403), ((REFRESH,), 200)], ids=str)
+def test_the_authenticator_asks_the_access_cookie_for_its_origin_first(settings, headers, cookies, status):
+    settings.STAPEL_JWT_COOKIE_CSRF = True
+    session = Signed()
+    for name in {ACCESS, REFRESH} - set(cookies):
+        del session.browser.cookies[name]
+    answer = logout(session.browser, "unusable", **headers)
+    assert answer.status_code == status
+    assert_browser_untouched(answer, session)
 
 
 @pytest.mark.parametrize("same_account, without", [(False, ()), (True, ()), (False, (SESSION_CLAIM,))])

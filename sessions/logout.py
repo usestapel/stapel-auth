@@ -137,7 +137,8 @@ class LogoutRequest:
         done = target.looked_up
         if target.session is not None:
             try:
-                done = SessionService.revoke_session(target.session)
+                # A host's replacement that returns nothing has ended it.
+                done = SessionService.revoke_session(target.session) is not False
             except Exception:
                 logger.exception("logout: session %s could not be ended", target.session_id)
                 done = False

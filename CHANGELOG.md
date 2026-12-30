@@ -7,12 +7,17 @@ error key. stapel-core `>=0.109.4`.
 
 ### Upgrade
 
-Nothing to configure and no front-end release needed. The change is in force once every
-process runs 0.58.6.
+Nothing to configure. The change is in force once every process runs 0.58.6. No
+front-end release is needed, with one exception: a client whose logout request carries
+neither cookies nor a token has to name the session, by `refresh_token` in the body or by
+the `Authorization` header. For `@stapel/auth-react` see its own CHANGELOG.
 
 A client may now be answered 503 `error.503.logout_incomplete`. `@stapel/auth-react`
 signs the person out on the screen whatever the answer. A client of your own should do
-the same and send the same request again until the answer is 200.
+the same. If its request names the session by itself (body or header), it sends the same
+request again until the answer is 200. A request that names no session is answered 200 too
+and confirms nothing, so a cookie client cannot repeat after the 503: its cookies are
+cleared.
 
 ### Changed
 
@@ -27,17 +32,20 @@ the same and send the same request again until the answer is 200.
   `Authorization` header, else the cookies. When the body or the header names another
   session than the cookies sent with the request are of, that session goes on and its
   cookies stay. Cookies the browser did not send (`SameSite`) cannot be told apart, and
-  the answer clears them.
+  the answer clears them; with a `JWT_REFRESH_COOKIE_PATH` other than `/` it clears none
+  for a request that sends no cookies. A body token that verifies and is no session token
+  (a delegated one) leaves the cookies sent with it.
 - **A `refresh_token` in the body that does not verify counts as not given**: the header
-  or the cookies name the session. Nothing is ended or cleared, and the answer is 200,
-  when that token states another session than the cookies are of (it was not found by its
-  token; this browser's session is left alone), and, with `STAPEL_JWT_COOKIE_CSRF` on,
-  when the request has no accepted origin.
+  or the cookies name the session. When the header names none, nothing is ended or cleared
+  in two cases: that token states another session than the cookies are of (200: it was not
+  found by its token; this browser's session is left alone), and, with
+  `STAPEL_JWT_COOKIE_CSRF` on, the request has no accepted origin (403 when the access
+  cookie is sent, 200 otherwise).
 - **"Successfully logged out" means that the session named is over**, except in the cases
   above. When the database or the revocation store did not take the change, the answer is
   503 `error.503.logout_incomplete`, with the cookies cleared all the same (unless they
-  are shown to be of another session). A repeat is safe. A session that is over already,
-  and a token that verifies for no session, are answered 200.
+  are shown to be of another session). A repeat is safe. A session that is over already, a
+  token that verifies for no session, and a request that names none are answered 200.
 - The cookies are cleared with the path, domain and `SameSite` they were set with
   (`JWT_REFRESH_COOKIE_PATH`, `JWT_COOKIE_SAMESITE`).
 - With `STAPEL_AUTH["ALLOW_UNTRACKED_REFRESH"]` on, no token of a session that is over is
@@ -45,8 +53,9 @@ the same and send the same request again until the answer is 200.
 - `user.session_revoked` is written once for a session that two requests end at the same
   moment.
 - A session already announced as expired (`user.session_expired`) is not announced as
-  revoked by a later logout.
-- The log lines of a logout name the session and no part of a token.
+  revoked by a later logout, unless a refresh has renewed it since.
+- stapel-auth's own log lines of a logout name the session and no part of a token.
+  stapel-core logs the first eight characters of each `jti` it blacklists.
 
 ### Fixed
 

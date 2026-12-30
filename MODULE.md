@@ -156,11 +156,13 @@ counts as not given.
 |---|---|---|
 | The session was ended, or was over already | 200 | cleared |
 | The token verifies and has no session row | 200, once its jti is blacklisted | cleared |
+| The body's token verifies and is no session token (a delegated one) | 200, once its jti is blacklisted; no session is ended | those sent are left |
+| The request names no session (no token, or none that verifies) | 200; it confirms nothing | cleared; none with `STAPEL_JWT_COOKIE_CSRF` on, unless a token cookie is sent from an accepted origin |
 | The body or the header names another session than the cookies sent are of | as above, for the session named | left, and that session goes on |
 | The body's token does not verify, and no `Authorization` header names a session | as without a body: the cookies' session | cleared |
 | The same, and that token states another `sid` than the cookies' session, or another account | 200; nothing is ended: the session it states was not found by its token, and this browser's own is left alone | left |
-| The same, with `STAPEL_JWT_COOKIE_CSRF` on and no accepted origin | 200; nothing is ended | left |
-| The database or the revocation store failed | 503 `error.503.logout_incomplete`; send it again | as in the rows above |
+| The same, with `STAPEL_JWT_COOKIE_CSRF` on and no accepted origin | 403 from core's authenticator when the access cookie is sent, 200 otherwise; nothing is ended | left |
+| The database or the revocation store failed | 503 `error.503.logout_incomplete`; a request that names the session by its body or header is sent again until it is answered 200 | as in the rows above |
 
 What is still accepted after a 503, until a repeat succeeds:
 
@@ -170,12 +172,14 @@ What is still accepted after a 503, until a repeat succeeds:
 | Database, a refresh token presented | that token is refused; one that a refresh has replaced it with is accepted | the one presented with it is refused, others of the session until they expire |
 | Database, only an access token presented | accepted | the one presented is refused, others of the session until they expire |
 
-A cookie client has nothing left to repeat with. A cache backend configured to swallow
+A cookie client cannot repeat: the 503 cleared its cookies, and a request without them
+names no session, is answered 200 and confirms nothing. A cache backend configured to swallow
 its errors reports no failure, so the answer is 200 there.
 
 Cookies are left on the evidence of the request alone: when it sends cookies shown to be
 of another session. Those a browser holds back (`SameSite` on a cross-site request) are
-not seen, and the answer clears them. A token that does not verify is read for what it
+not seen, and the answer clears them; with a `JWT_REFRESH_COOKIE_PATH` other than `/` it
+clears none for a request that sends no cookies. A token that does not verify is read for what it
 states only to leave a session alone, never to end one.
 
 Set-Cookie works by the name of the cookie: a logout answered after somebody else signed
@@ -189,7 +193,8 @@ cookie, as `JWTCookieAuthentication` does for the access cookie
 (`sessions/cookie_origin.py`). Accepted: an `Origin`, or without one a `Referer`,
 of the host itself or of `CSRF_TRUSTED_ORIGINS`; or
 `X-Requested-With: XMLHttpRequest`. With none of them the answer is 403. A token
-in the body is not subject to the check. A view of a host that acts on the refresh
+in the body is not subject to this check; an access cookie sent with it still is, by the
+authenticator. A view of a host that acts on the refresh
 cookie calls `enforce_refresh_cookie_origin(request, token_from_body)` the same way.
 
 `GET token/refresh/` (and `HEAD`) with the token of the cookie follows
@@ -215,8 +220,8 @@ With the setting on, `POST logout/` clears the token cookies and the hint cookie
 they are not of another session, above) in two cases (`logout_leaves_cookies`): the
 request carried a token that verifies (in the body, the cookie or the `Authorization`
 header), or the browser sent a token cookie and the request has an accepted origin.
-Otherwise the answer is the same 200 and no cookie changes. With the setting off every
-logout clears them, unless they are of another session.
+Otherwise no cookie changes. With the setting off every logout clears them, with the
+exceptions above.
 
 Stays with its channel: `email/change/*` and `phone/change/*` (they prove and
 rewrite the e-mail or phone a channel signs in with, by that channel's
