@@ -143,6 +143,35 @@ Always on, whatever the doors: `token/refresh/`, `sessions/*`, `jwt/status/`,
 `security/*`, `verification/*`, `password/forced-change/`, `capabilities/`,
 `site/`.
 
+**What a logout ends.** `POST logout/` (`sessions/logout.py`) ends one session: that of
+the body's `refresh_token`, else of the `Authorization` header, else of the cookies.
+`SessionService.session_of(claims)` finds it from the claims of any verified refresh or
+access token: by `sid`, by the refresh jti or the one before it, by the access-token
+ledger, and only among the sessions of the token's user. A replaced or an expired token
+names its session too; all it can do is end it.
+
+| Request | Answer | Cookies |
+|---|---|---|
+| The session was ended, or was over already | 200 | cleared |
+| The token verifies and has no session row | 200, once its jti is blacklisted | cleared |
+| The body or the header names another session than the cookies are of | as above, for the session named | left, and that session goes on |
+| The body's token does not verify, and no `Authorization` header names a session | 200; nothing is ended | left if they are of a session, cleared otherwise |
+| The database or the revocation store failed | 503 `error.503.logout_incomplete`; send it again | as in the rows above |
+
+What is still accepted after a 503, until a repeat succeeds:
+
+| Store that failed | Refresh | Access tokens |
+|---|---|---|
+| Revocation store | refused: the session row is revoked | refused while the store is down (`STAPEL_BLACKLIST_FAIL_OPEN` off), then accepted until they expire (`JWT_ACCESS_TOKEN_LIFETIME`) |
+| Database | the token presented is refused; one that a refresh has replaced it with is accepted | the one presented is refused, others of the session until they expire |
+
+A cookie client has nothing left to repeat with. A cache backend configured to swallow
+its errors reports no failure, so the answer is 200 there.
+
+Set-Cookie works by the name of the cookie: a logout answered after somebody else signed
+in in the same browser takes their cookies if it was sent before that sign-in. A client
+waits for the answer, for a bounded time, before it signs anybody in, in every tab.
+
 **The refresh cookie and `STAPEL_JWT_COOKIE_CSRF`.** With that stapel-core setting
 on, `POST token/refresh/` and `POST logout/` apply core's cookie-session `Origin`
 check (`enforce_cookie_csrf`, 403) when the refresh token they act on came from the
@@ -172,11 +201,12 @@ On this 403 a client shows sign-in, or renews with `POST` and
 whose origin is in `CSRF_TRUSTED_ORIGINS` is served with `GET` too: browsers send its
 `Origin` on a request to another origin.
 
-With the setting on, `POST logout/` clears the token cookies and the hint cookie in
-two cases (`logout_leaves_cookies`): the request carried a token that verifies (in the
-body, the cookie or the `Authorization` header), or the browser sent a token cookie
-and the request has an accepted origin. Otherwise the answer is the same 200 and no
-cookie changes. With the setting off every logout clears them.
+With the setting on, `POST logout/` clears the token cookies and the hint cookie (when
+they are not of another session, above) in two cases (`logout_leaves_cookies`): the
+request carried a token that verifies (in the body, the cookie or the `Authorization`
+header), or the browser sent a token cookie and the request has an accepted origin.
+Otherwise the answer is the same 200 and no cookie changes. With the setting off every
+logout clears them, unless they are of another session.
 
 Stays with its channel: `email/change/*` and `phone/change/*` (they prove and
 rewrite the e-mail or phone a channel signs in with, by that channel's

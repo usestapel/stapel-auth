@@ -24,13 +24,13 @@ pip install stapel-auth
 
 | Fact | Value |
 |---|---|
-| Version | `0.58.5` |
+| Version | `0.58.6` |
 | Python | `>=3.11` (3.11, 3.12, 3.13, 3.14) |
 | HTTP operations | 127 |
 | Config axes | 39 |
 | Usage surface | 24 |
 | Extension points | 8 |
-| Error codes | 155 |
+| Error codes | 156 |
 | Documented flows | 4 |
 | Fleet dependencies | [`stapel-core`](https://github.com/usestapel/stapel-core) · [`stapel-gdpr`](https://github.com/usestapel/stapel-gdpr) (optional) · [`stapel-notifications`](https://github.com/usestapel/stapel-notifications) (optional) |
 

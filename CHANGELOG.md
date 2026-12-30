@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.58.6] - 2026-12-30
+
+Patch for `POST logout/`. No migration, no new setting, no change of a route. One new
+error key. stapel-core `>=0.109.4`.
+
+### Upgrade
+
+Nothing to configure and no front-end release needed. The change is in force once every
+process runs 0.58.6.
+
+A client may now be answered 503 `error.503.logout_incomplete`. `@stapel/auth-react`
+signs the person out on the screen whatever the answer. A client of your own should do
+the same and send the same request again until the answer is 200.
+
+### Changed
+
+- **A logout ends the session its token names**, whichever token of the session that is:
+  the current refresh token, one that a refresh has replaced since, one past its expiry,
+  or an access token. Every refresh and access token the session handed out stops
+  working. A session may therefore be ended by an earlier token of its own.
+- **It ends no other session.** The body's `refresh_token` names it, else the
+  `Authorization` header, else the cookies. When the body or the header names another
+  session than the browser's cookies are of, that browser's session, access token and
+  cookies stay as they are.
+- **"Successfully logged out" means that the session is over.** When the database or the
+  revocation store did not take the change, the answer is 503
+  `error.503.logout_incomplete`, with the cookies cleared all the same (unless they are
+  of another session). A repeat is safe. A session that is over already, and a token that
+  verifies for no session, are answered 200.
+- An access token whose signature does not verify revokes nothing at `logout/`.
+- The cookies are cleared with the path, domain and `SameSite` they were set with
+  (`JWT_REFRESH_COOKIE_PATH`, `JWT_COOKIE_SAMESITE`).
+- With `STAPEL_AUTH["ALLOW_UNTRACKED_REFRESH"]` on, no token of a session that is over is
+  taken for an untracked one.
+- `user.session_revoked` is written once for a session that two requests end at the same
+  moment.
+- The log lines of a logout name the session and no part of a token.
+
 ## [0.58.5] - 2026-12-29
 
 Patch for deployments with a mocked code channel (posture stage `prototype`, or
