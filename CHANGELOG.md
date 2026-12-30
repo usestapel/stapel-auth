@@ -29,7 +29,6 @@ the same and send the same request again until the answer is 200.
   `error.503.logout_incomplete`, with the cookies cleared all the same (unless they are
   of another session). A repeat is safe. A session that is over already, and a token that
   verifies for no session, are answered 200.
-- An access token whose signature does not verify revokes nothing at `logout/`.
 - The cookies are cleared with the path, domain and `SameSite` they were set with
   (`JWT_REFRESH_COOKIE_PATH`, `JWT_COOKIE_SAMESITE`).
 - With `STAPEL_AUTH["ALLOW_UNTRACKED_REFRESH"]` on, no token of a session that is over is

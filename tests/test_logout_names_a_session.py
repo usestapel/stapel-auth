@@ -496,10 +496,11 @@ def test_an_access_cookie_the_authenticator_did_not_ask_for_its_origin_names_not
     from stapel_auth.otp.views import AuthViewSet
 
     settings.STAPEL_JWT_COOKIE_CSRF = True
-    monkeypatch.setattr(AuthViewSet, "authentication_classes", [])
     session = Signed()
     del session.browser.cookies[REFRESH]
-    answer = logout(session.browser)
+    with monkeypatch.context() as host:
+        host.setattr(AuthViewSet, "authentication_classes", [])
+        answer = logout(session.browser)
     assert_done(answer)
     assert_browser_untouched(answer, session)
     logout(session.browser, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
