@@ -1288,6 +1288,14 @@
     "owner": "stapel_gdpr"
   },
   {
+    "code": "error.503.logout_incomplete",
+    "status": 503,
+    "params": [],
+    "remediation": "retry",
+    "en": "The sign-out is not confirmed yet. Please try again in a moment.",
+    "owner": "stapel_auth"
+  },
+  {
     "code": "error.503.mandate_unavailable",
     "status": 503,
     "params": [],

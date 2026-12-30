@@ -391,10 +391,11 @@ def _session_uuid(value):
         return None
 
 
-def _blacklist_jti(jti: str, expires_at) -> None:
-    """Put a JTI into Redis blacklist. expires_at is datetime or unix timestamp."""
+def _blacklist_jti(jti: str, expires_at) -> bool:
+    """Put a JTI into Redis blacklist. expires_at is datetime or unix timestamp.
+    False when the store did not take it; a token past its expiry needs none."""
     if not jti:
-        return
+        return True
     try:
         import datetime as _dt
         from stapel_core.core.token_blacklist import TokenBlacklist
@@ -403,9 +404,11 @@ def _blacklist_jti(jti: str, expires_at) -> None:
             expires_at = _dt.datetime.fromtimestamp(expires_at, tz=_dt.timezone.utc)
         ttl = expires_at - _dt.datetime.now(_dt.timezone.utc)
         if ttl.total_seconds() > 0:
-            blacklist.blacklist_token(jti, ttl)
+            return bool(blacklist.blacklist_token(jti, ttl))
+        return True
     except Exception:
         logging.getLogger(__name__).exception('_blacklist_jti failed')
+        return False
 
 
 def _access_claims(access_token: str):
@@ -460,29 +463,28 @@ def notify_account_event(event: str, user_id, **details) -> None:
 
 
 def revoke_session_tokens(session_pk, refresh_jti: str, refresh_expires_at,
-                          access_jti: str = '') -> int:
+                          access_jti: str = '') -> bool:
     """Blacklist every credential a revoked session can still present.
 
     The refresh jti, and every access token recorded for the session
     (:meth:`SessionService.record_access`) that has not expired yet — not only
-    the last one. Returns how many access jtis were blacklisted. Called after
+    the last one. Returns whether the store took all of them. Called after
     the transaction that flipped ``is_revoked``: the blacklist is not
     transactional.
     """
     from stapel_auth.models import SessionAccessToken
 
-    _blacklist_jti(refresh_jti, refresh_expires_at)
+    taken = [_blacklist_jti(refresh_jti, refresh_expires_at)]
     now = timezone.now()
     live = list(
         SessionAccessToken.objects.filter(session_id=session_pk, expires_at__gt=now)
         .values_list('jti', 'expires_at')
     )
-    for jti, expires_at in live:
-        _blacklist_jti(jti, expires_at)
+    taken += [_blacklist_jti(jti, expires_at) for jti, expires_at in live]
     if access_jti and access_jti not in {jti for jti, _ in live}:
         # Recorded before the ledger existed: bounded by the refresh expiry.
-        _blacklist_jti(access_jti, refresh_expires_at)
-    return len(live)
+        taken.append(_blacklist_jti(access_jti, refresh_expires_at))
+    return all(taken)
 
 
 def record_minted_access(refresh_payload: dict, access_token: str) -> None:
@@ -887,8 +889,8 @@ class SessionService:
             return None
         session = UserSession.objects.filter(jti=jti).first()
         if session is None:
-            live = bool(auth_settings.ALLOW_UNTRACKED_REFRESH) or (
-                cls.graced_session(jti, user_id=user_id) is not None
+            live = cls.graced_session(jti, user_id=user_id) is not None or (
+                bool(auth_settings.ALLOW_UNTRACKED_REFRESH) and cls.session_of(claims) is None
             )
         else:
             live = (
@@ -995,42 +997,70 @@ class SessionService:
         exists for the JTI (same contract as before). The outbox event is
         emitted only when the flag actually flips (idempotent re-revokes stay
         silent)."""
-        from django.db import transaction
-
         from stapel_auth.models import UserSession
-        with transaction.atomic():
-            session = (
-                UserSession.objects.filter(jti=jti)
-                .values('pk', 'user_id', 'is_revoked', 'jti', 'access_jti', 'expires_at')
-                .first()
-            )
-            if session is None:
-                return False
-            if not session['is_revoked']:
-                UserSession.objects.filter(pk=session['pk']).update(is_revoked=True)
-                _emit_session_revoked(session['user_id'], session['pk'])
-        revoke_session_tokens(
-            session['pk'], session['jti'], session['expires_at'], session['access_jti']
-        )
+
+        pk = UserSession.objects.filter(jti=jti).values_list('pk', flat=True).first()
+        if pk is None:
+            return False
+        SessionService._end(pk)
         return True
 
     @staticmethod
-    def revoke_session(session) -> None:
-        """Revoke one concrete session row (the per-device "revoke this
-        session" surface). Emits atomically with the flag flip (once), then
-        blacklists the refresh jti and every live access token recorded for
-        the session."""
+    def revoke_session(session) -> bool:
+        """Revoke one concrete session row (a logout, the per-device "revoke
+        this session" surface). Emits atomically with the flag flip (once),
+        then blacklists the refresh jti and every live access token recorded
+        for the session; idempotent, so a repeat re-asserts. Returns whether
+        the blacklist took all of them."""
+        ended = SessionService._end(session.pk)
+        session.is_revoked = True
+        return ended
+
+    @staticmethod
+    def _end(pk) -> bool:
+        """The write behind both: the row's update waits for a rotation in
+        flight, and the jti is read after it, so the tokens blacklisted are
+        the session's last ones and the event is written once."""
         from django.db import transaction
+
+        from stapel_auth.models import UserSession
+
         with transaction.atomic():
-            if not session.is_revoked:
-                session.is_revoked = True
-                session.save(update_fields=['is_revoked'])
-                _emit_session_revoked(session.user_id, session.pk)
-        # Every credential the session can still present, the access tokens
-        # it handed out included — idempotent, so a repeat revoke re-asserts.
-        revoke_session_tokens(
-            session.pk, session.jti, session.expires_at, session.access_jti
-        )
+            rows = UserSession.objects.filter(pk=pk)
+            flipped = rows.filter(is_revoked=False).update(is_revoked=True)
+            row = rows.values('user_id', 'jti', 'access_jti', 'expires_at').first()
+            if row is None:
+                return True
+            if flipped:
+                _emit_session_revoked(row['user_id'], pk)
+        return revoke_session_tokens(pk, row['jti'], row['expires_at'], row['access_jti'])
+
+    @staticmethod
+    def session_of(claims: dict):
+        """The ``UserSession`` a token belongs to, or None. *claims* are those
+        of a token whose signature was verified.
+
+        Any token of the session finds it, also one that rotation superseded:
+        by ``sid`` (in every pair since 0.54.0), by the refresh jti or the one
+        before it, by the access jti. The row has to be the token's user's.
+        """
+        from django.db.models import Q
+        from stapel_core.core.jwt_handler import SESSION_CLAIM
+
+        from stapel_auth.models import SessionAccessToken, UserSession
+
+        kind, user_id, jti = (claims.get(k) for k in ('token_type', 'user_id', 'jti'))
+        if kind not in ('refresh', 'access') or not user_id:
+            return None
+        own = UserSession.objects.filter(user_id=user_id)
+        sid = _session_uuid(claims.get(SESSION_CLAIM))
+        session = own.filter(pk=sid).first() if sid is not None else None
+        if session is not None or not jti:
+            return session
+        if kind == 'refresh':
+            return own.filter(Q(jti=jti) | Q(previous_jti=jti)).first()
+        recorded = SessionAccessToken.objects.filter(jti=jti).values('session_id')
+        return own.filter(Q(pk__in=recorded) | Q(access_jti=jti)).first()
 
     @staticmethod
     def revoke_all(user, except_jti: str = None):
@@ -1042,8 +1072,13 @@ class SessionService:
             qs = qs.exclude(jti=except_jti)
         with transaction.atomic():
             lock_user(user.pk)  # before the list: see lock_user
-            sessions = list(qs.values('pk', 'jti', 'access_jti', 'expires_at'))
-            qs.update(is_revoked=True)
+            # Locked: a rotation or another end in flight finishes first, so
+            # the tokens listed are the last ones and the event is written once.
+            sessions = list(
+                qs.select_for_update().order_by('pk')
+                .values('pk', 'jti', 'access_jti', 'expires_at')
+            )
+            UserSession.objects.filter(pk__in=[s['pk'] for s in sessions]).update(is_revoked=True)
             for s in sessions:
                 _emit_session_revoked(user.pk, s['pk'])
         # Redis blacklisting is non-transactional — outside the atomic block.
@@ -1310,8 +1345,8 @@ def refresh_is_honoured(payload: dict) -> bool:
     Registered with stapel-core's ``register_refresh_check`` (apps.ready), so
     every mint-from-refresh, including JWTAuthMiddleware's, gets the same
     answer the refresh view gives: the session's current jti and not
-    revoked, or its previous jti inside the rotation grace window, or an
-    untracked jti only when ALLOW_UNTRACKED_REFRESH is on.
+    revoked, or its previous jti inside the rotation grace window, or a token
+    of no session only when ALLOW_UNTRACKED_REFRESH is on.
     """
     from stapel_auth.conf import auth_settings
     from stapel_auth.models import UserSession
@@ -1324,5 +1359,6 @@ def refresh_is_honoured(payload: dict) -> bool:
         return not row["is_revoked"]
     if SessionService.graced_session(jti, user_id=payload.get("user_id")) is not None:
         return True
-    tracked_elsewhere = UserSession.objects.filter(previous_jti=jti).exists()
-    return bool(auth_settings.ALLOW_UNTRACKED_REFRESH) and not tracked_elsewhere
+    if not auth_settings.ALLOW_UNTRACKED_REFRESH:
+        return False
+    return SessionService.session_of(payload) is None

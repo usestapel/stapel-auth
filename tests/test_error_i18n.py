@@ -132,6 +132,8 @@ _MACHINE_RU = {
         "входа, а не из подключённого приложения.",
     "error.403.refresh_origin_unproven":
         "Не удалось продлить сеанс с этой страницы. Войдите, чтобы продолжить.",
+    "error.503.logout_incomplete":
+        "Выход ещё не подтверждён. Попробуйте ещё раз чуть позже.",
 }
 
 _MACHINE_ES = {
@@ -208,6 +210,9 @@ _MACHINE_ES = {
     "error.403.refresh_origin_unproven":
         "No se pudo renovar la sesión desde esta página. Inicia sesión para "
         "continuar.",
+    "error.503.logout_incomplete":
+        "El cierre de sesión aún no está confirmado. Inténtalo de nuevo en un "
+        "momento.",
 }
 
 #: language -> machine-translation table, consulted for the keys the

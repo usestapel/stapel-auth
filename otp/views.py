@@ -2083,17 +2083,35 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         return request.build_absolute_uri(path)
 
     @extend_schema(
-        description="Logout user and blacklist both access and refresh tokens",
+        description=(
+            "Ends one session: that of `refresh_token` in the body, else of the "
+            "`Authorization` header, else of the cookies. Any refresh or access "
+            "token of the session names it, one that a refresh has replaced or "
+            "that has expired included. Every token the session handed out stops "
+            "working. A repeat is safe and answers 200, as does a token whose "
+            "session is over already.\n\n"
+            "503 `error.503.logout_incomplete`: something of the session may "
+            "still be accepted; send the same request again until it is answered "
+            "200.\n\n"
+            "Both answers clear the token cookies, unless these are of another "
+            "session than the one the body or the header names. Set-Cookie works "
+            "by the name of the cookie, so a client waits for this answer before "
+            "it signs anybody in in the same browser."
+        ),
         request=inline_serializer(
             name="LogoutRequest",
             fields={
                 "refresh_token": serializers.CharField(
                     required=False,
-                    help_text="Refresh token to blacklist (optional, will also use cookie if available)",
+                    help_text="Refresh token of the session to end (optional: the Authorization header or the cookies are used without it)",
                 ),
             },
         ),
-        responses={200: LogoutResponseSerializer, 400: StapelErrorSerializer},
+        responses={
+            200: LogoutResponseSerializer,
+            400: StapelErrorSerializer,
+            503: StapelErrorSerializer,
+        },
     )
     # No IsAuthenticated: a client whose access token already expired logs
     # out with its refresh token alone (body or cookie), and an anonymous
@@ -2106,147 +2124,27 @@ class AuthViewSet(SerializerSeamsMixin, viewsets.GenericViewSet):
         return self._logout(request)
 
     def _logout(self, request):
-        """Internal method to handle logout and blacklist tokens"""
+        """End the session the request names (``sessions.logout``)."""
+        from stapel_auth.sessions.cookie_origin import enforce_refresh_cookie_origin
+        from stapel_auth.sessions.logout import LogoutRequest, clear_session_cookies
+
         try:
-            from datetime import datetime
-            from datetime import timezone as dt_timezone
-
-            from stapel_core.core.jwt_handler import JWTHandler
-            from stapel_core.core.token_blacklist import TokenBlacklist
-            from stapel_core.django.jwt.utils import (
-                extract_jwt_from_request,
-                jwt_cookie_names,
-                load_jwt_config_from_settings,
-            )
-
-            # Extract tokens from cookies/headers
-            access_token, refresh_token_cookie = extract_jwt_from_request(request)
-
-            # Also check request body for refresh token (POST only)
-            refresh_token_body = None
+            body_token = None
             if request.method == "POST":
-                refresh_token_body = require_object_body(request.data).get("refresh_token")
+                body_token = require_object_body(request.data).get("refresh_token")
+            enforce_refresh_cookie_origin(request, body_token)
 
-            from stapel_auth.sessions.cookie_origin import (
-                enforce_refresh_cookie_origin,
-                logout_leaves_cookies,
-            )
-
-            enforce_refresh_cookie_origin(request, refresh_token_body)
-
-            # Use cookie refresh token if body not provided
-            refresh_token = refresh_token_body or refresh_token_cookie
-
-            blacklist = TokenBlacklist()
-
-            config = load_jwt_config_from_settings()
-            jwt_handler = JWTHandler(config)
-
-            # Blacklist access token
-            if access_token:
-                try:
-                    payload = jwt_handler.decode_token(access_token, verify=False)
-                    if payload and "jti" in payload:
-                        jti = payload["jti"]
-                        exp = payload.get("exp")
-                        logger.info(f"Access token JTI: {jti[:8]}..., exp: {exp}")
-                        if exp:
-                            expires_in = datetime.fromtimestamp(
-                                exp, tz=dt_timezone.utc
-                            ) - datetime.now(dt_timezone.utc)
-                            if expires_in.total_seconds() > 0:
-                                success = blacklist.blacklist_token(jti, expires_in)
-                                logger.info(
-                                    f"Blacklisted access token {jti[:8]}...: {success}"
-                                )
-                            else:
-                                logger.warning(
-                                    "Access token already expired, not blacklisting"
-                                )
-                except Exception as e:
-                    logger.warning(f"Failed to blacklist access token: {e}")
-
-            # Whether the request carried a token that verifies.
-            ended = False
-
-            # Blacklist refresh token and revoke session
-            if refresh_token:
-                try:
-                    # Verified: this jti revokes a session row, and an
-                    # unsigned token naming somebody else's jti must not.
-                    payload = jwt_handler.decode_token(refresh_token)
-                    if payload and "jti" in payload:
-                        ended = True
-                        jti = payload["jti"]
-                        exp = payload.get("exp")
-                        logger.info(f"Refresh token JTI: {jti[:8]}..., exp: {exp}")
-                        if exp:
-                            expires_in = datetime.fromtimestamp(
-                                exp, tz=dt_timezone.utc
-                            ) - datetime.now(dt_timezone.utc)
-                            if expires_in.total_seconds() > 0:
-                                success = blacklist.blacklist_token(jti, expires_in)
-                                logger.info(
-                                    f"Blacklisted refresh token {jti[:8]}...: {success}"
-                                )
-                            else:
-                                logger.warning(
-                                    "Refresh token already expired, not blacklisting"
-                                )
-                        # Revoke session in DB so it disappears from active list immediately
-                        from stapel_auth.sessions.services import SessionService as _SS
-
-                        _SS.revoke_by_jti(jti)
-                except Exception as e:
-                    logger.warning(f"Failed to blacklist refresh token: {e}")
-            else:
-                # A bearer client that sends no refresh token: end the session
-                # its (verified) access token belongs to, so its refresh token
-                # stops working too instead of outliving the logout.
-                from stapel_auth.sessions.services import (
-                    SessionService as _SS,
-                    current_session,
+            named = LogoutRequest(request, body_token)
+            if named.end():
+                dto = LogoutResponse(message="Successfully logged out")
+                response = Response(
+                    self.get_logout_response_serializer_class()(dto).data,
+                    status=status.HTTP_200_OK,
                 )
-
-                try:
-                    session = current_session(request)
-                    if session is not None:
-                        _SS.revoke_session(session)
-                except Exception as e:
-                    logger.warning(f"Failed to revoke the caller's session: {e}")
-
-            # A bearer, never the access cookie: core's authenticator has
-            # asked that one for its origin already.
-            if not ended and access_token and not request.COOKIES.get(jwt_cookie_names()[0]):
-                try:
-                    ended = bool(jwt_handler.decode_token(access_token))
-                except Exception as e:
-                    logger.warning(f"Failed to verify access token: {e}")
-
-            # Create response
-            dto = LogoutResponse(message="Successfully logged out")
-            response = Response(
-                self.get_logout_response_serializer_class()(dto).data,
-                status=status.HTTP_200_OK,
-            )
-
-            if logout_leaves_cookies(request, ended):
-                return response
-
-            # Clear JWT cookies
-            cookie_name = getattr(settings, "JWT_COOKIE_NAME", "stapel_jwt")
-            refresh_cookie_name = getattr(
-                settings, "JWT_REFRESH_COOKIE_NAME", "stapel_refresh_jwt"
-            )
-            cookie_domain = getattr(settings, "JWT_COOKIE_DOMAIN", None)
-
-            response.delete_cookie(cookie_name, path="/", domain=cookie_domain)
-            response.delete_cookie(refresh_cookie_name, path="/", domain=cookie_domain)
-
-            from stapel_auth.hint_cookie import clear_auth_hint_cookie
-
-            clear_auth_hint_cookie(response)
-
+            else:
+                response = StapelErrorResponse(503, ERR_503_LOGOUT_INCOMPLETE)
+            if not named.leaves_cookies():
+                clear_session_cookies(response)
             return response
         except (PermissionDenied, ValidationError):
             raise

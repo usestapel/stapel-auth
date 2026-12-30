@@ -95,16 +95,18 @@ def set_auth_hint_cookie(response) -> None:
 
 
 def clear_auth_hint_cookie(response) -> None:
-    """Delete the hint cookie. Call wherever the JWT session cookies are
-    cleared (logout, session revoke of the current session)."""
+    """Delete the hint cookie, at the refresh cookie's path. Call wherever the
+    JWT session cookies are cleared (logout, session revoke of the current
+    session)."""
     from django.conf import settings
+    from stapel_core.django.jwt.utils import jwt_refresh_cookie_path
 
     cookie_domain = getattr(settings, "JWT_COOKIE_DOMAIN", None)
     cookie_samesite = getattr(settings, "JWT_COOKIE_SAMESITE", "Lax")
 
     response.delete_cookie(
         HINT_COOKIE_NAME,
-        path="/",
+        path=jwt_refresh_cookie_path(),
         domain=cookie_domain,
         samesite=cookie_samesite,
     )

@@ -86,5 +86,9 @@
   "error.423.account_locked": {
     "hash": "3a0f64a9dea72d27",
     "text": "Учётная запись временно заблокирована из-за слишком большого числа неудачных попыток. Повторите попытку через {retry_after_display} ({retry_after} с, около {retry_after_minutes} мин)."
+  },
+  "error.503.logout_incomplete": {
+    "hash": "5f6fa833c087b249",
+    "text": "Выход ещё не подтверждён. Попробуйте ещё раз чуть позже."
   }
 }

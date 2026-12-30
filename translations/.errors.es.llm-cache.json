@@ -94,5 +94,9 @@
   "error.423.account_locked": {
     "hash": "3a0f64a9dea72d27",
     "text": "Cuenta bloqueada temporalmente por demasiados intentos fallidos. Inténtalo de nuevo en {retry_after_display} ({retry_after} s, unos {retry_after_minutes} min)."
+  },
+  "error.503.logout_incomplete": {
+    "hash": "5f6fa833c087b249",
+    "text": "El cierre de sesión aún no está confirmado. Inténtalo de nuevo en un momento."
   }
 }

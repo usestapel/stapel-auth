@@ -704,7 +704,7 @@ class LogoutBranchTests(APITestCase):
     def test_logout_refresh_already_expired(self):
         with patch(
             _DECODE, return_value={"jti": "refreshjti", "exp": self._past_exp()}
-        ), patch("stapel_auth.sessions.services.SessionService.revoke_by_jti"):
+        ):
             resp = self.client.post(
                 reverse("logout"), {"refresh_token": "reftok"}
             )
@@ -712,7 +712,7 @@ class LogoutBranchTests(APITestCase):
 
     def test_logout_outer_exception_returns_500(self):
         with patch(
-            "stapel_core.django.jwt.utils.extract_jwt_from_request",
+            "stapel_auth.sessions.logout.LogoutRequest",
             side_effect=Exception("kaboom"),
         ):
             resp = self.client.post(reverse("logout"), {})

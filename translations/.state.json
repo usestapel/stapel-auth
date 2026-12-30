@@ -360,6 +360,10 @@
       "hash": "6401f8f4d83cb35c",
       "origin": "seed:stapel-builtin"
     },
+    "error.503.logout_incomplete": {
+      "hash": "5f6fa833c087b249",
+      "origin": "llm"
+    },
     "error.503.verification_unavailable": {
       "hash": "fe5322f1493265c7",
       "origin": "imported"
@@ -729,6 +733,10 @@
     "error.500.send_failed": {
       "hash": "6401f8f4d83cb35c",
       "origin": "seed:stapel-builtin"
+    },
+    "error.503.logout_incomplete": {
+      "hash": "5f6fa833c087b249",
+      "origin": "llm"
     },
     "error.503.verification_unavailable": {
       "hash": "fe5322f1493265c7",

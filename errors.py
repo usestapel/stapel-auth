@@ -30,6 +30,8 @@ ERR_401_REFRESH_INVALID = 'error.401.refresh_invalid'
 ERR_401_REFRESH_NOT_PROVIDED = 'error.401.refresh_not_provided'
 ERR_401_REFRESH_REVOKED = 'error.401.refresh_revoked'
 ERR_401_USER_NOT_FOUND = 'error.401.user_not_found'
+# POST logout/: a store failed, the session may not be over (sessions/logout.py)
+ERR_503_LOGOUT_INCOMPLETE = 'error.503.logout_incomplete'
 ERR_400_NOT_AVAILABLE = 'error.400.not_available'
 ERR_400_NO_CURRENT_VALUE = 'error.400.no_current_value'
 ERR_400_INVALID_CHANGE_TOKEN = 'error.400.invalid_change_token'
@@ -155,6 +157,7 @@ AUTH_ERRORS = {
     ERR_401_REFRESH_NOT_PROVIDED: 'Refresh token not provided',
     ERR_401_REFRESH_REVOKED: 'Token has been revoked',
     ERR_401_USER_NOT_FOUND: 'User not found',
+    ERR_503_LOGOUT_INCOMPLETE: 'The sign-out is not confirmed yet. Please try again in a moment.',
     ERR_400_NOT_AVAILABLE: 'This value is already registered or reserved.',
     ERR_400_NO_CURRENT_VALUE: 'No current value on this account.',
     ERR_400_INVALID_CHANGE_TOKEN: 'Invalid or expired change token.',
@@ -281,6 +284,7 @@ AUTH_REMEDIATION = {
     ERR_401_REFRESH_NOT_PROVIDED: 'reauthenticate',
     ERR_401_REFRESH_REVOKED: 'reauthenticate',
     ERR_401_USER_NOT_FOUND: 'reauthenticate',
+    ERR_503_LOGOUT_INCOMPLETE: 'retry',
     # Contact/username conflicts — pick a different value
     ERR_409_EMAIL_TAKEN: 'fix_input',
     ERR_409_EMAIL_RESERVED: 'fix_input',

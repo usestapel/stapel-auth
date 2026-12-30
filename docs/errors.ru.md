@@ -1,6 +1,6 @@
 # Errors — Русский
 
-`155` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
+`156` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.ru.json`.
 
 | Код | Статус | Параметры | Действие | Текст |
 |---|---|---|---|---|
@@ -157,5 +157,6 @@
 | `error.500.internal` | 500 | — | `contact_support` | Что-то пошло не так |
 | `error.500.send_failed` | 500 | — | `retry` | Не удалось отправить код подтверждения |
 | `error.503.gdpr.closure_unavailable` | 503 | — | `retry` | Закрытие учётной записи временно недоступно. Повторите попытку позже. |
+| `error.503.logout_incomplete` | 503 | — | `retry` | Выход ещё не подтверждён. Попробуйте ещё раз чуть позже. |
 | `error.503.mandate_unavailable` | 503 | — | `retry` | Не удалось проверить доступ к рабочему пространству |
 | `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | Сейчас не удалось выполнить проверку. Пожалуйста, попробуйте через минуту. |

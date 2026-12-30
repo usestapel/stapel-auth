@@ -546,8 +546,13 @@ class CustomTokenRefreshView(SerializerSeamsMixin, viewsets.GenericViewSet):
                 # `False` means "no tracked session row for this jti". That
                 # used to be accepted as a pre-session-tracking legacy token;
                 # it is also exactly the state a forged jti lands in, so the
-                # exception is opt-in and off by default (AUTH-02).
-                if rotated is False and auth_settings.ALLOW_UNTRACKED_REFRESH:
+                # exception is opt-in and off by default (AUTH-02). An earlier
+                # token of a session that is over is not one.
+                if (
+                    rotated is False
+                    and auth_settings.ALLOW_UNTRACKED_REFRESH
+                    and SessionService.session_of(_payload) is None
+                ):
                     logger.warning(
                         "Refreshing an untracked session for user %s — "
                         "STAPEL_AUTH['ALLOW_UNTRACKED_REFRESH'] is on",

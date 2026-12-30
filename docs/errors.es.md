@@ -1,6 +1,6 @@
 # Errors — Español
 
-`155` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
+`156` error keys. Canonical texts live in the code (`register_service_errors`); localized texts in `translations/errors.es.json`.
 
 | Código | Estado | Parámetros | Acción | Texto |
 |---|---|---|---|---|
@@ -157,5 +157,6 @@
 | `error.500.internal` | 500 | — | `contact_support` | Algo salió mal |
 | `error.500.send_failed` | 500 | — | `retry` | No se pudo enviar el código de verificación |
 | `error.503.gdpr.closure_unavailable` | 503 | — | `retry` | El cierre de la cuenta no está disponible temporalmente. Inténtalo de nuevo más tarde. |
+| `error.503.logout_incomplete` | 503 | — | `retry` | El cierre de sesión aún no está confirmado. Inténtalo de nuevo en un momento. |
 | `error.503.mandate_unavailable` | 503 | — | `retry` | No se puede verificar el mandato del espacio de trabajo |
 | `error.503.verification_unavailable` | 503 | — | `wait_and_retry` | Ahora mismo no hemos podido completar la comprobación. Inténtalo de nuevo en un momento. |

@@ -3216,7 +3216,7 @@
     "/auth/api/v1/logout/": {
       "post": {
         "operationId": "auth_api_v1_logout_create",
-        "description": "Logout user and blacklist both access and refresh tokens\n\n**Permissions:** `DenyEnrollOnly`",
+        "description": "Ends one session: that of `refresh_token` in the body, else of the `Authorization` header, else of the cookies. Any refresh or access token of the session names it, one that a refresh has replaced or that has expired included. Every token the session handed out stops working. A repeat is safe and answers 200, as does a token whose session is over already.\n\n503 `error.503.logout_incomplete`: something of the session may still be accepted; send the same request again until it is answered 200.\n\nBoth answers clear the token cookies, unless these are of another session than the one the body or the header names. Set-Cookie works by the name of the cookie, so a client waits for this answer before it signs anybody in in the same browser.\n\n**Permissions:** `DenyEnrollOnly`",
         "tags": [
           "Session"
         ],
@@ -3275,6 +3275,19 @@
               }
             },
             "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "",
+            "x-stapel-errors": [
+              "error.503.logout_incomplete"
+            ]
           },
           "403": {
             "content": {
@@ -14095,7 +14108,7 @@
         "properties": {
           "refresh_token": {
             "type": "string",
-            "description": "Refresh token to blacklist (optional, will also use cookie if available)"
+            "description": "Refresh token of the session to end (optional: the Authorization header or the cookies are used without it)"
           }
         }
       },

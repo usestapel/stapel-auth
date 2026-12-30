@@ -236,26 +236,6 @@ class LegacyNoJtiRefreshTests(APITestCase):
 
 
 # =============================================================================
-# otp/views.py — logout swallows session-revoke failures
-# =============================================================================
-
-
-class LogoutRevokeFaultTests(APITestCase):
-    def test_logout_swallows_revoke_by_jti_failure(self):
-        user = _make_user()
-        access, refresh = jwt_provider.create_tokens(user)
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        with patch(
-            "stapel_auth.sessions.services.SessionService.revoke_by_jti",
-            side_effect=Exception("db down"),
-        ):
-            resp = self.client.post(
-                reverse("logout"), {"refresh_token": refresh}, format="json"
-            )
-        self.assertEqual(resp.status_code, 200)
-
-
-# =============================================================================
 # password/views.py — lockout branches + register validation branches
 # =============================================================================
 
