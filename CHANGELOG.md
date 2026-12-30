@@ -19,23 +19,38 @@ the same and send the same request again until the answer is 200.
 - **A logout ends the session its token names**, whichever token of the session that is:
   the current refresh token, one that a refresh has replaced since, one past its expiry,
   or an access token. Every refresh and access token the session handed out stops
-  working. A session may therefore be ended by an earlier token of its own.
+  working. A session may therefore be ended by an earlier token of its own. The
+  exception is a refresh token issued before 0.54.0 (it has no `sid`) that has been
+  replaced twice or more: its session cannot be found, and the answer is 200. The last
+  of these expire one `JWT_REFRESH_TOKEN_LIFETIME` after the upgrade to 0.54.0.
 - **It ends no other session.** The body's `refresh_token` names it, else the
   `Authorization` header, else the cookies. When the body or the header names another
-  session than the browser's cookies are of, that browser's session, access token and
-  cookies stay as they are.
-- **"Successfully logged out" means that the session is over.** When the database or the
-  revocation store did not take the change, the answer is 503
-  `error.503.logout_incomplete`, with the cookies cleared all the same (unless they are
-  of another session). A repeat is safe. A session that is over already, and a token that
-  verifies for no session, are answered 200.
+  session than the cookies sent with the request are of, that session goes on and its
+  cookies stay. Cookies the browser did not send (`SameSite`) cannot be told apart, and
+  the answer clears them.
+- **A `refresh_token` in the body that does not verify counts as not given**: the header
+  or the cookies name the session. Nothing is ended or cleared, and the answer is 200,
+  when that token states another session than the cookies are of (it was not found by its
+  token; this browser's session is left alone), and, with `STAPEL_JWT_COOKIE_CSRF` on,
+  when the request has no accepted origin.
+- **"Successfully logged out" means that the session named is over**, except in the cases
+  above. When the database or the revocation store did not take the change, the answer is
+  503 `error.503.logout_incomplete`, with the cookies cleared all the same (unless they
+  are shown to be of another session). A repeat is safe. A session that is over already,
+  and a token that verifies for no session, are answered 200.
 - The cookies are cleared with the path, domain and `SameSite` they were set with
   (`JWT_REFRESH_COOKIE_PATH`, `JWT_COOKIE_SAMESITE`).
 - With `STAPEL_AUTH["ALLOW_UNTRACKED_REFRESH"]` on, no token of a session that is over is
   taken for an untracked one.
 - `user.session_revoked` is written once for a session that two requests end at the same
   moment.
+- A session already announced as expired (`user.session_expired`) is not announced as
+  revoked by a later logout.
 - The log lines of a logout name the session and no part of a token.
+
+### Fixed
+
+- A token whose signature does not verify no longer changes the blacklist.
 
 ## [0.58.5] - 2026-12-29
 

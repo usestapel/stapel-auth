@@ -1,8 +1,9 @@
 """Which session a logout request names, ending it, and whose cookies are cleared.
 
 The request names one session: by the refresh token in its body, else by the
-``Authorization`` header, else by the browser's cookies. Only that one is ended,
-and a browser that holds the cookies of another keeps them.
+``Authorization`` header, else by the browser's cookies. A body token that does
+not verify is no token. Only the session named is ended, and a browser that holds
+the cookies of another keeps them.
 """
 import logging
 
@@ -30,9 +31,9 @@ class PresentedToken:
         except Exception:
             logger.exception("logout: the session of a token could not be read")
             self.looked_up = False
-        sid = None
-        if claims.get("token_type") in ("refresh", "access"):
-            sid = _session_uuid(claims.get(SESSION_CLAIM))
+        #: A delegated token carries a ``sid`` for the record only.
+        self.of_a_session = claims.get("token_type") in ("refresh", "access")
+        sid = _session_uuid(claims.get(SESSION_CLAIM)) if self.of_a_session else None
         #: Equal for two tokens of one session, whichever pair each is from.
         self.session_id = self.session.pk if self.session is not None else sid
 
@@ -49,14 +50,15 @@ class PresentedToken:
         return cls(claims) if claims else None
 
     def same_session(self, other) -> bool:
+        """False once the two are shown to be of different sessions: by their
+        session ids, or, where one has none to compare (issued before 0.54.0
+        and not found, or a pair without a row), by their accounts."""
         if self.session_id is not None and other.session_id is not None:
             return self.session_id == other.session_id
         if self.jti and self.jti == other.jti:
             return True
-        # Two tokens of one account, neither of a tracked session: a pair.
         return (
-            self.session_id is None and other.session_id is None
-            and self.looked_up and other.looked_up
+            self.of_a_session and other.of_a_session
             and bool(self.user_id) and self.user_id == other.user_id
         )
 
@@ -65,10 +67,31 @@ class PresentedToken:
         return not self.expires_at or _blacklist_jti(self.jti, self.expires_at)
 
 
+def _states_another(body_token, held) -> bool:
+    """Whether a body token that does not verify says it is of another session
+    than *held*, a token of the browser's cookies: a late logout whose signing
+    key is gone. Its claims are nobody's word, so all this may do is leave the
+    cookies' session alone."""
+    from stapel_core.django.jwt.provider import jwt_provider
+
+    try:
+        stated = jwt_provider.handler.decode_token(body_token, verify=False) or {}
+    except Exception:
+        return False
+    sid = _session_uuid(stated.get(SESSION_CLAIM))
+    user_id = str(stated.get("user_id") or "")
+    if held is None:
+        return bool(sid or user_id)
+    if sid is not None and held.session_id is not None and sid != held.session_id:
+        return True
+    return bool(user_id) and user_id != held.user_id
+
+
 class LogoutRequest:
     """*request* with the refresh token of its body, if any.
 
-    Its caller has applied ``enforce_refresh_cookie_origin``."""
+    Its caller has applied ``enforce_refresh_cookie_origin``, which asks nothing
+    of a request with a body token, one that does not verify included."""
 
     def __init__(self, request, body_token):
         from stapel_core.django.jwt.authentication import (
@@ -88,16 +111,21 @@ class LogoutRequest:
         body = read(body_token)
         bearer_names = self.bearer is not None and self.bearer.session_id is not None
         #: The caller chose the token, the browser did not attach it.
-        self.explicit = bool(body_token) or bearer_names
+        self.explicit = body is not None or bearer_names
+        self.states_another = False
         if self.explicit:
-            self.target = body or (self.bearer if bearer_names else None)
+            self.target = body or self.bearer
             return
-        # The refresh cookie has been asked for its origin, and the access
-        # cookie by core's authenticator, where the host uses that one.
+        held = self.refresh_cookie or self.access_cookie
+        if body_token and _states_another(body_token, held):
+            self.states_another = True
+            self.target = None
+            return
+        # Without a body token the refresh cookie has been asked for its origin
+        # already, and the access cookie by core's authenticator, where the host
+        # uses that one.
         proven = not cookie_csrf_enforced() or cookie_origin_proof_ok(request)
-        self.target = (
-            self.refresh_cookie or (self.access_cookie if proven else None) or self.bearer
-        )
+        self.target = (held if proven else None) or self.bearer
 
     def end(self) -> bool:
         """End the session named. False when a store failed, so that something
@@ -130,9 +158,9 @@ class LogoutRequest:
 
         from .cookie_origin import logout_leaves_cookies
 
-        if self.explicit:
+        if self.explicit or self.states_another:
             held = [each for each in (self.access_cookie, self.refresh_cookie) if each]
-            if any(self.target is None or not each.same_session(self.target) for each in held):
+            if any(self.states_another or not each.same_session(self.target) for each in held):
                 return True
             if not held and not self.refresh_cookie_sent and jwt_refresh_cookie_path() != "/":
                 return True  # there may be one this path does not show

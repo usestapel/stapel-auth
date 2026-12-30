@@ -198,6 +198,15 @@ def test_a_bearer_ends_its_session(is_expired):
     assert refresh(token).status_code == 401 and not usable(access)
 
 
+def test_a_session_announced_as_expired_is_not_announced_again():
+    session = Signed()
+    UserSession.objects.filter(pk=session.pk).update(expires_at=timezone.now() - timedelta(minutes=1))
+    assert SessionService.announce_expired() == 1
+    assert_done(logout(body=expired(session.refresh)))
+    assert UserSession.objects.get(pk=session.pk).is_revoked
+    assert revocations(session.pk) == []
+
+
 def test_a_second_logout_is_harmless():
     session = Signed()
     for _ in range(3):
@@ -435,6 +444,20 @@ def test_an_incomplete_logout_leaves_the_cookies_of_another(failure):
     assert_browser_untouched(answer, second)
 
 
+@pytest.mark.parametrize("cookies_with_sid", [True, False])
+def test_cookies_not_shown_to_be_of_another_session_are_cleared(cookies_with_sid):
+    session = Signed()
+    body = session.without_sid()
+    if not cookies_with_sid:
+        session.browser.cookies[REFRESH] = body
+        session.browser.cookies[ACCESS] = signed(claims(session.access), without=(SESSION_CLAIM,))
+    with patch.object(UserSession.objects, "filter", side_effect=OperationalError("down")):
+        assert_incomplete(logout(session.browser, body))
+    assert not usable(session.access) and refresh(session.refresh).status_code == 401
+    assert_done(logout(body=body))
+    session.assert_over()
+
+
 @pytest.mark.parametrize("cookies", ["same", "renewed", "earlier"])
 def test_a_body_of_the_browsers_own_session_clears_its_cookies(cookies):
     session = Signed()
@@ -451,12 +474,98 @@ def test_a_body_of_the_browsers_own_session_clears_its_cookies(cookies):
     session.assert_over()
 
 
-@pytest.mark.parametrize("body", ["unusable", 5])
-def test_an_unreadable_body_ends_nothing(body):
+def resigned(token, *, without=(), **changes):
+    """*token* under a key that is not ours, or not any more."""
+    import jwt
+
+    body = {k: v for k, v in {**claims(token), **changes}.items() if k not in without}
+    return jwt.encode(body, "some-other-key-of-enough-length-000", algorithm="HS256")
+
+
+@pytest.mark.parametrize("csrf", [False, True])
+@pytest.mark.parametrize("how", ["unusable", 5, "a.b.c", "own", "own without sid"])
+def test_a_body_that_does_not_verify_is_as_no_body(settings, csrf, how):
+    settings.STAPEL_JWT_COOKIE_CSRF = csrf
     session = Signed()
-    answer = logout(session.browser, body)
+    body = {
+        "own": resigned(session.refresh),
+        "own without sid": resigned(session.refresh, without=(SESSION_CLAIM,)),
+    }.get(how, how)
+    proof = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"} if csrf else {}
+    answer = logout(session.browser, body, **proof)
     assert_done(answer)
-    assert_browser_untouched(answer, session)
+    assert_cleared(answer)
+    session.assert_over()
+    assert not usable(session.access) and refresh(session.refresh).status_code == 401
+
+
+@pytest.mark.parametrize("cookies", [(ACCESS, REFRESH), (REFRESH,), (ACCESS,)], ids=str)
+@pytest.mark.parametrize("headers, accepted", [
+    ({"HTTP_ORIGIN": "http://testserver"}, True),
+    ({"HTTP_ORIGIN": "https://app.example.com"}, True),
+    ({"HTTP_ORIGIN": "https://other.example"}, False),
+    ({"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"}, True),
+    ({"HTTP_REFERER": "http://testserver/account/"}, True),
+    ({}, False),
+], ids=["same origin", "allowed origin", "foreign origin", "no Origin, own header",
+        "no Origin, own Referer", "no Origin, nothing"])
+def test_the_cookies_need_an_accepted_origin_next_to_a_body_that_does_not_verify(
+    settings, monkeypatch, headers, accepted, cookies
+):
+    from stapel_auth.otp.views import AuthViewSet
+
+    settings.STAPEL_JWT_COOKIE_CSRF = True
+    settings.CSRF_TRUSTED_ORIGINS = ["https://app.example.com"]
+    session = Signed()
+    for name in {ACCESS, REFRESH} - set(cookies):
+        del session.browser.cookies[name]
+    with monkeypatch.context() as host:
+        # The rule is the view's own, whatever authenticates before it.
+        host.setattr(AuthViewSet, "authentication_classes", [])
+        answer = logout(session.browser, "unusable", **headers)
+    assert_done(answer)
+    if accepted:
+        assert_cleared(answer)
+        session.assert_over()
+    else:
+        assert_browser_untouched(answer, session)
+
+
+@pytest.mark.parametrize("same_account, without", [(False, ()), (True, ()), (False, (SESSION_CLAIM,))])
+def test_a_body_that_does_not_verify_but_states_another_session_ends_nothing(same_account, without):
+    first = Signed()
+    second = Signed(first.user if same_account else None)
+    answer = logout(second.browser, resigned(first.refresh, without=without))
+    assert_done(answer)
+    assert_browser_untouched(answer, second)
+    first.assert_live()
+
+
+@pytest.mark.parametrize("stated", ["sid", "user", "both", "jti"])
+@pytest.mark.parametrize("sender", ["own cookies", "no cookies", "own bearer"])
+def test_unverified_claims_never_end_or_clear_more_than_no_body_does(stated, sender):
+    other, mine = Signed(), Signed()
+    theirs = claims(other.refresh)
+    changes = {
+        "sid": {SESSION_CLAIM: theirs[SESSION_CLAIM]},
+        "user": {"user_id": theirs["user_id"]},
+        "both": {SESSION_CLAIM: theirs[SESSION_CLAIM], "user_id": theirs["user_id"]},
+        "jti": {"jti": theirs["jti"]},
+    }[stated]
+    client = mine.browser if sender == "own cookies" else APIClient()
+    headers = bearer(mine.access) if sender == "own bearer" else {}
+    answer = logout(client, resigned(mine.refresh, **changes), **headers)
+    assert_done(answer)
+    other.assert_live()
+    if sender == "own bearer" or (sender, stated) == ("own cookies", "jti"):
+        mine.assert_over()  # as without a body
+    else:
+        mine.assert_live()
+
+
+def test_a_narrower_refresh_path_hides_a_cookie_the_body_may_not_be_of(settings):
+    settings.JWT_REFRESH_COOKIE_PATH = "/auth/api/v1/token/"
+    assert not logout(body=resigned(Signed().refresh)).cookies
 
 
 def test_with_an_unreadable_body_the_bearer_names_the_session():

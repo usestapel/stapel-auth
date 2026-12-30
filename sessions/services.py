@@ -1028,10 +1028,13 @@ class SessionService:
         with transaction.atomic():
             rows = UserSession.objects.filter(pk=pk)
             flipped = rows.filter(is_revoked=False).update(is_revoked=True)
-            row = rows.values('user_id', 'jti', 'access_jti', 'expires_at').first()
+            row = rows.values(
+                'user_id', 'jti', 'access_jti', 'expires_at', 'expiry_announced_at'
+            ).first()
             if row is None:
                 return True
-            if flipped:
+            if flipped and row['expiry_announced_at'] is None:
+                # Announced as expired already: its end is known.
                 _emit_session_revoked(row['user_id'], pk)
         return revoke_session_tokens(pk, row['jti'], row['expires_at'], row['access_jti'])
 

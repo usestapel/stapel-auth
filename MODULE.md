@@ -148,14 +148,18 @@ the body's `refresh_token`, else of the `Authorization` header, else of the cook
 `SessionService.session_of(claims)` finds it from the claims of any verified refresh or
 access token: by `sid`, by the refresh jti or the one before it, by the access-token
 ledger, and only among the sessions of the token's user. A replaced or an expired token
-names its session too; all it can do is end it.
+names its session too; all it can do is end it. A refresh token issued before 0.54.0 (no
+`sid`) that has been replaced twice or more finds none. A body token that does not verify
+counts as not given.
 
 | Request | Answer | Cookies |
 |---|---|---|
 | The session was ended, or was over already | 200 | cleared |
 | The token verifies and has no session row | 200, once its jti is blacklisted | cleared |
-| The body or the header names another session than the cookies are of | as above, for the session named | left, and that session goes on |
-| The body's token does not verify, and no `Authorization` header names a session | 200; nothing is ended | left if they are of a session, cleared otherwise |
+| The body or the header names another session than the cookies sent are of | as above, for the session named | left, and that session goes on |
+| The body's token does not verify, and no `Authorization` header names a session | as without a body: the cookies' session | cleared |
+| The same, and that token states another `sid` than the cookies' session, or another account | 200; nothing is ended: the session it states was not found by its token, and this browser's own is left alone | left |
+| The same, with `STAPEL_JWT_COOKIE_CSRF` on and no accepted origin | 200; nothing is ended | left |
 | The database or the revocation store failed | 503 `error.503.logout_incomplete`; send it again | as in the rows above |
 
 What is still accepted after a 503, until a repeat succeeds:
@@ -163,10 +167,16 @@ What is still accepted after a 503, until a repeat succeeds:
 | Store that failed | Refresh | Access tokens |
 |---|---|---|
 | Revocation store | refused: the session row is revoked | refused while the store is down (`STAPEL_BLACKLIST_FAIL_OPEN` off), then accepted until they expire (`JWT_ACCESS_TOKEN_LIFETIME`) |
-| Database | the token presented is refused; one that a refresh has replaced it with is accepted | the one presented is refused, others of the session until they expire |
+| Database, a refresh token presented | that token is refused; one that a refresh has replaced it with is accepted | the one presented with it is refused, others of the session until they expire |
+| Database, only an access token presented | accepted | the one presented is refused, others of the session until they expire |
 
 A cookie client has nothing left to repeat with. A cache backend configured to swallow
 its errors reports no failure, so the answer is 200 there.
+
+Cookies are left on the evidence of the request alone: when it sends cookies shown to be
+of another session. Those a browser holds back (`SameSite` on a cross-site request) are
+not seen, and the answer clears them. A token that does not verify is read for what it
+states only to leave a session alone, never to end one.
 
 Set-Cookie works by the name of the cookie: a logout answered after somebody else signed
 in in the same browser takes their cookies if it was sent before that sign-in. A client
