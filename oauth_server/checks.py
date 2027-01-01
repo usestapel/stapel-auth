@@ -75,6 +75,10 @@
 - ``stapel_auth.E032`` — the activity log cannot be served:
   ``ACTIVITY_TOPIC`` is not a topic name, or is set with no service in
   ``ACTIVITY_SERVICES``, or a service name or bound resource is invalid.
+- ``stapel_auth.E036`` — a ``DCR_ALLOWED_REDIRECT_URIS`` key is not an
+  absolute ``https`` URL on a listable host, or a value is not a non-blank
+  display name. With the key empty the listed-address registration stays
+  off (404); with one entry that fails this check, mounting is refused.
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 - ``stapel_auth.W017`` — no door of this library can issue a first, non-guest
@@ -83,7 +87,7 @@
   first-party session consent needs. A Warning: a host with its own sign-in
   is a valid deployment, and an Error would stop ``migrate``.
 
-E009–E018, E020, E022–E024 and E026–E032 are also verified when ``get_oauth_server_urls()`` builds the URL
+E009–E018, E020, E022–E024, E026–E032 and E036 are also verified when ``get_oauth_server_urls()`` builds the URL
 patterns (:func:`mount_refusal`): Django runs no system checks at WSGI/ASGI
 boot, so the factory refuses to mount a server whose posture is not the
 builder's.
@@ -103,6 +107,7 @@ from .config import (
     build_oauth2_provider_settings,
     connection_lifetime_problems,
     connections_url_problems,
+    dcr_problems,
     notification_problems,
     activity_problems,
     default_scope_problems,
@@ -202,7 +207,7 @@ def settings_drift() -> list[str]:
 
 
 def posture_errors() -> list:
-    """E009–E018, E020, E022–E024 and E026–E032 for a server whose gate is on. Settings only: no URLconf."""
+    """E009–E018, E020, E022–E024, E026–E032 and E036 for a server whose gate is on. Settings only: no URLconf."""
     if not _installed():
         return [
             checks.Error(
@@ -296,6 +301,18 @@ def posture_errors() -> list:
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E031"))
     for message in activity_problems(config):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E032"))
+    for message in dcr_problems(config):
+        errors.append(
+            checks.Error(
+                f"STAPEL_AUTH['OAUTH_SERVER']: {message}.",
+                hint=(
+                    "DCR_ALLOWED_REDIRECT_URIS keys are absolute https URLs "
+                    "(no userinfo, no fragment) on a hostname with at least "
+                    "two labels; each value is a non-blank display name."
+                ),
+                id="stapel_auth.E036",
+            )
+        )
     for message in connection_lifetime_problems(config):
         errors.append(checks.Error(f"STAPEL_AUTH['OAUTH_SERVER']: {message}.", id="stapel_auth.E027"))
     if _accepts_delegated():

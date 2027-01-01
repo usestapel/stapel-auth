@@ -1,5 +1,100 @@
 # Changelog
 
+## [Unreleased]
+
+An assistant that publishes no client-metadata document and lets nobody type a
+client id (Mistral Le Chat, some others) could not connect at all: stock
+dynamic client registration stays off in this library. This release adds an
+operator-scoped registration route that accepts RFC 7591 requests, but only
+for exact return addresses the operator listed by name.
+
+### Upgrade
+
+Nothing to configure. The registration route stays off while
+`STAPEL_AUTH["OAUTH_SERVER"]["DCR_ALLOWED_REDIRECT_URIS"]` is empty (its
+default): `POST /register_client/` answers 404 and the RFC 8414 metadata
+document is byte-identical to the one 0.58.6 served. An operator that wants
+to admit one assistant lists its exact https return address under a vouched
+name and restarts the process, and the route and the `registration_endpoint`
+field of the metadata come on together. Django-oauth-toolkit's own DCR views
+stay disabled (`FIXED["DCR_ENABLED"] = False`) and are never mounted; there
+is no RFC 7592 management endpoint and no registration access token.
+
+Before you list the first address, read *Listed-address client registration*
+in MODULE.md: an assistant you already serve through its metadata document may
+choose registration once it is announced, and is refused until its own address
+is listed.
+
+One caveat for a host that once ran django-oauth-toolkit's own registration
+outside this library: an `Application` row whose `registration_source` is
+`dcr` is suspended unless all its stored addresses are listed under one name.
+Nothing is deleted or revoked; listing the addresses restores the row.
+
+### Added
+
+- **`OAUTH_SERVER["DCR_ALLOWED_REDIRECT_URIS"]`**: a dict mapping an exact
+  https return address to the operator-vouched name of the assistant that
+  owns it. Empty (the default) turns the listed-address registration off.
+  Several addresses may carry the same name (one assistant with two callbacks).
+- **`POST /register_client/`** (RFC 7591), name `register-client`: off (404)
+  while the setting is empty. On, it accepts one JSON object at most 16 KiB
+  long carrying `redirect_uris` (1..10 distinct strings, exact keys of the
+  setting, all under one listed name), an optional `grant_types` (must hold
+  `authorization_code`), an optional `response_types` (must hold `code`); every
+  other member is ignored. One shared public `Application` row per set of
+  listed addresses, identified by a deterministic `client_id` (`"dcr-"` +
+  sha256 of the sorted addresses joined by `"\n"`, first 40 hex), so the
+  number of rows cannot grow past what the operator listed and the same
+  request returns the same row. `client_type` public, `authorization_grant_type`
+  authorization-code, `registration_source` dcr, `name` the listed name; the
+  default `client_secret` is kept so no caller can authenticate as this
+  public client. The 201 body never carries a `client_secret`, a registration
+  access token or a management URL (RFC 7592 stays off).
+- **`registration_endpoint`** field in the RFC 8414 metadata, added by
+  `ServerMetadataView` only while the setting is non-empty.
+- **`validators.dcr_client_admitted`** and **`validators.client_admitted`**
+  (a single entry point over `cimd_client_admitted` and `dcr_client_admitted`),
+  called from `_load_application` and from `views._client_admitted`: a DCR
+  row is served only while every stored address is still listed under one
+  name, at authorize, the consent POST, token (code and refresh), revoke,
+  introspection and token exchange. The refusal is a suspension, never
+  revocation.
+- **Boot check `stapel_auth.E036`**: each `DCR_ALLOWED_REDIRECT_URIS` key
+  must be an absolute `https` URL on a hostname with at least two labels
+  (no userinfo, no fragment, optional port 1..65535, a path required,
+  printable ASCII without spaces, lowercase scheme and hostname as written);
+  each name must be 1..`NAME_LIMIT` printable characters, not blank, not
+  reduced to nothing by `consent.display_name`. Reported by `posture_errors`,
+  so mounting also refuses.
+
+### Changed
+
+- The consent page for a DCR row shows the operator's name from the setting
+  (through `display_name`), not the row's stored `name` and not the name the
+  client sent. Renaming the entry changes the page at once.
+  `VERIFIED_CLIENT_NAMES` is not consulted for DCR rows. The "claimed name"
+  row in `identity_block` is omitted for DCR rows: the operator's name is
+  the one signal, and nothing the client sent is stored.
+- `_load_application` logs a DCR refusal with its own INFO line naming
+  `DCR_ALLOWED_REDIRECT_URIS`; the CIMD line is kept unchanged.
+- MODULE.md gains a "Listed-address client registration" section for
+  operators (how to add an assistant, what delisting does, which clients
+  it is not for, and the security answer to "a stranger registers with the
+  vendor's genuine address and lures a person").
+
+### Security
+
+- The route is bounded by `DCR_ALLOWED_REDIRECT_URIS`, so open registration
+  is not possible: strangers cannot make `Application` rows grow and cannot
+  insert a row whose name the consent page would trust.
+- An exact-string address compare (no normalisation, no host match) prevents
+  a stranger from registering a different path on a vendor's host.
+- The registration route is CSRF-exempt and accepts no cookie credentials:
+  it does not touch the signed-in user's session.
+- `FIXED["DCR_ENABLED"] = False` stands: django-oauth-toolkit's own DCR
+  views (which would hand out a far-future registration access token and a
+  management URL) are never mounted.
+
 ## [0.58.6] - 2026-12-30
 
 Patch for `POST logout/`. No migration, no new setting, no change of a route. One new
