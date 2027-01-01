@@ -76,9 +76,12 @@
   ``ACTIVITY_TOPIC`` is not a topic name, or is set with no service in
   ``ACTIVITY_SERVICES``, or a service name or bound resource is invalid.
 - ``stapel_auth.E036`` — a ``DCR_ALLOWED_REDIRECT_URIS`` key is not an
-  absolute ``https`` URL on a listable host, or a value is not a non-blank
-  display name. With the key empty the listed-address registration stays
-  off (404); with one entry that fails this check, mounting is refused.
+  absolute ``https`` URL on a listable host that can be served exactly as
+  it is written (at most 2048 characters, no backslash and no ``.`` or
+  ``..`` segment, no parameter of the answer in the query), a value is not
+  a non-blank display name, or one name carries more than ten addresses.
+  With the key empty the listed-address registration stays off (404);
+  with one entry that fails this check, mounting is refused.
 - ``stapel_auth.W016`` — the ``oauth2_provider`` logger is at DEBUG: DOT logs
   the success redirect, authorization code included, at that level.
 - ``stapel_auth.W017`` — no door of this library can issue a first, non-guest
@@ -306,9 +309,11 @@ def posture_errors() -> list:
             checks.Error(
                 f"STAPEL_AUTH['OAUTH_SERVER']: {message}.",
                 hint=(
-                    "DCR_ALLOWED_REDIRECT_URIS keys are absolute https URLs "
-                    "(no userinfo, no fragment) on a hostname with at least "
-                    "two labels; each value is a non-blank display name."
+                    "DCR_ALLOWED_REDIRECT_URIS keys are absolute https URLs of at "
+                    "most 2048 characters on a hostname with at least two labels "
+                    "(no userinfo, fragment, backslash or '.' / '..' segment, no "
+                    "parameter of the answer in the query); each value is a "
+                    "non-blank display name, for at most ten addresses."
                 ),
                 id="stapel_auth.E036",
             )

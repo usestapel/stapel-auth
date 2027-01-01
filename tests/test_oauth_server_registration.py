@@ -379,10 +379,12 @@ def test_non_string_entry_refused(oauth_server, settings):
 
 
 def test_eleven_entries_refused(oauth_server, settings):
-    _config_with(settings, {f"https://assistant.example/callback{n}": LISTED_NAME for n in range(11)})
+    """Refused by the length of the request, before the list is asked."""
+    _config_with(settings, {LISTED_URI: LISTED_NAME})
     response = _post_register([f"https://assistant.example/callback{n}" for n in range(11)])
     assert response.status_code == 400
     assert _error(response) == "invalid_redirect_uri"
+    assert "between 1 and 10" in response.json()["error_description"]
 
 
 def test_a_repeated_address_counts_once(oauth_server, settings):
@@ -553,16 +555,17 @@ def test_delisting_suspends_everywhere(oauth_server, settings, signed_in, client
     assert restored.status_code == 200, restored.content
 
 
-def test_one_of_two_addresses_taken_off_suspends(oauth_server, settings, signed_in, client):
+@pytest.mark.parametrize("left", [LISTED_URI, OTHER_URI], ids=["first-left", "second-left"])
+def test_one_of_two_addresses_taken_off_suspends(oauth_server, settings, signed_in, client, left):
     _config_with(settings, {LISTED_URI: LISTED_NAME, OTHER_URI: LISTED_NAME})
     data = _post_register([LISTED_URI, OTHER_URI]).json()
     client_id = data["client_id"]
     # Take one address off; the row's set no longer matches the listed set
-    # under one name -> admission refused.
-    _config_with(settings, {LISTED_URI: LISTED_NAME})
+    # under one name -> admission refused, whichever of the two is left.
+    _config_with(settings, {left: LISTED_NAME})
     _, challenge = pkce_pair()
     page = signed_in.get(
-        "/authorize/", authorize_params(client_id, redirect_uri=LISTED_URI, challenge=challenge)
+        "/authorize/", authorize_params(client_id, redirect_uri=left, challenge=challenge)
     )
     assert page.status_code == 400
 
@@ -859,6 +862,185 @@ def test_mount_refusal_names_e036(oauth_server, settings):
 
     messages = mount_refusal()
     assert any("stapel_auth.E036" in m for m in messages)
+
+
+# ------------------------------------------------------------ rules no case above reaches
+
+
+@pytest.mark.parametrize(
+    "address, name, reason",
+    [
+        ("https://assistant.example:0/cb", LISTED_NAME, "port must be in 1..65535"),
+        ("https://assistant.example:08443/cb", LISTED_NAME, "address as written must begin with"),
+        (LISTED_URI, "​⁠", "name would render as nothing"),
+        (LISTED_URI, "Verified", "name would render as nothing"),
+    ],
+)
+def test_e036_names_the_broken_rule(address, name, reason):
+    from stapel_auth.oauth_server.config import dcr_problems
+
+    problems = dcr_problems({**CONFIG, "DCR_ALLOWED_REDIRECT_URIS": {address: name}})
+    assert len(problems) == 1
+    assert reason in problems[0]
+
+
+def test_a_listed_address_with_a_port_is_served_and_only_that_port(oauth_server, settings):
+    _config_with(settings, {"https://assistant.example:8443/cb": LISTED_NAME})
+    assert "stapel_auth.E036" not in _check_ids()
+    assert _register({"redirect_uris": ["https://assistant.example:8443/cb"]}).status_code == 201
+    for other in ("https://assistant.example/cb", "https://assistant.example:8444/cb"):
+        response = _register({"redirect_uris": [other]})
+        assert response.status_code == 400
+        assert _error(response) == "invalid_redirect_uri"
+    assert _row_count() == 1
+
+
+@pytest.mark.parametrize("field", ["grant_types", "response_types"])
+@pytest.mark.parametrize(
+    "value",
+    ["authorization_code code", {"authorization_code": 1, "code": 1}, ["authorization_code", "code", 7]],
+    ids=["text", "object", "number-inside"],
+)
+def test_grants_and_response_types_must_be_lists_of_strings(oauth_server, settings, field, value):
+    _config_with(settings, {LISTED_URI: LISTED_NAME})
+    response = _register({"redirect_uris": [LISTED_URI], field: value})
+    assert response.status_code == 400
+    assert _error(response) == "invalid_client_metadata"
+    assert _row_count() == 0
+
+
+def test_a_body_that_cannot_be_read_is_refused(oauth_server, settings, monkeypatch):
+    from django.http import HttpRequest, UnreadablePostError
+
+    def lost(self, *args, **kwargs):
+        raise UnreadablePostError("connection lost")
+
+    _config_with(settings, {LISTED_URI: LISTED_NAME})
+    monkeypatch.setattr(HttpRequest, "read", lost)
+    response = _register({"redirect_uris": [LISTED_URI]})
+    assert response.status_code == 400
+    assert _error(response) == "invalid_client_metadata"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [LISTED_URI, {7: LISTED_NAME}, {LISTED_URI: 7}, {LISTED_URI: None}],
+    ids=["text", "number-as-address", "number-as-name", "no-name"],
+)
+def test_a_wrong_typed_list_is_e023_business_and_counts_as_empty(oauth_server, settings, value):
+    from stapel_auth.oauth_server.config import dcr_problems, listed_name_for_addresses
+
+    updated = {**CONFIG, "DCR_ALLOWED_REDIRECT_URIS": value}
+    settings.STAPEL_AUTH = {**settings.STAPEL_AUTH, "OAUTH_SERVER": updated}
+    assert "stapel_auth.E023" in _check_ids()
+    assert dcr_problems(updated) == []
+    assert listed_name_for_addresses(updated, [LISTED_URI]) is None
+
+
+# ------------------------------------------------------------ an address is served exactly as listed
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "HTTPS://assistant.example/oauth/callback",
+        "https://ASSISTANT.example/oauth/callback",
+        "https://assistant.example:/oauth/callback",
+        "https://assistant.example:443/oauth/callback",
+        "https://assistant.example/oauth/callback?",
+        "https://assistant.example/oauth/x/../callback",
+    ],
+)
+def test_authorize_takes_a_listed_address_only_as_written(oauth_server, settings, signed_in, asked):
+    """RFC 9700 §2.1 asks for exact string matching; the toolkit compares
+    parsed parts, and the first three spellings passed it."""
+    _config_with(settings, {LISTED_URI: LISTED_NAME})
+    client_id = _post_register([LISTED_URI]).json()["client_id"]
+    _, challenge = pkce_pair()
+    page = signed_in.get("/authorize/", authorize_params(client_id, redirect_uri=asked, challenge=challenge))
+    assert page.status_code == 400
+    assert "Location" not in page
+
+
+def test_exact_spelling_is_asked_of_registered_clients_only(oauth_server, signed_in):
+    """A client made by hand keeps the toolkit's comparison."""
+    make_application(client_id="by-hand", confidential=False, redirect_uris=(LISTED_URI,))
+    _, challenge = pkce_pair()
+    page = signed_in.get(
+        "/authorize/",
+        authorize_params("by-hand", redirect_uri="https://ASSISTANT.example/oauth/callback", challenge=challenge),
+    )
+    assert page.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "address, reason",
+    [
+        ("https://assistant.example/" + "a" * 2023, "longer than 2048 characters"),
+        ("https://assistant.example/oauth/../other", "'.' or '..' segment"),
+        ("https://assistant.example/oauth/%2e%2E/other", "'.' or '..' segment"),
+        ("https://assistant.example/oauth/.", "'.' or '..' segment"),
+        ("https://assistant.example/oauth\\other", "backslash"),
+        ("https://assistant.example/cb?code=stale", "'code'"),
+        ("https://assistant.example/cb?tenant=1&state", "'state'"),
+        ("https://assistant.example/cb?%69ss=x", "'iss'"),
+    ],
+)
+def test_e036_refuses_an_address_that_cannot_be_served_as_listed(address, reason):
+    from stapel_auth.oauth_server.config import dcr_problems
+
+    problems = dcr_problems({**CONFIG, "DCR_ALLOWED_REDIRECT_URIS": {address: LISTED_NAME}})
+    assert len(problems) == 1
+    assert reason in problems[0]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://assistant.example/" + "a" * 2022,
+        "https://assistant.example/a..b/.well-known/c.",
+        "https://assistant.example/cb?tenant=1&decoder=2",
+    ],
+    ids=["2048-characters", "dots-inside-names", "a-query-of-its-own"],
+)
+def test_an_address_at_the_edge_of_e036_reaches_consent(oauth_server, settings, signed_in, address):
+    _config_with(settings, {address: LISTED_NAME})
+    assert "stapel_auth.E036" not in _check_ids()
+    client_id = _post_register([address]).json()["client_id"]
+    _, challenge = pkce_pair()
+    page = signed_in.get("/authorize/", authorize_params(client_id, redirect_uri=address, challenge=challenge))
+    assert page.status_code == 200
+
+
+def test_e036_ten_addresses_under_one_name_at_most(oauth_server, settings):
+    """Every set of addresses is a row, so the length of the list has to be
+    bounded: twenty addresses would let strangers create 616,665 rows."""
+    ten = {f"https://a{n}.assistant.example/cb": LISTED_NAME for n in range(10)}
+    _config_with(settings, {**ten, OTHER_URI: OTHER_NAME})
+    assert "stapel_auth.E036" not in _check_ids()
+    _config_with(settings, {**ten, OTHER_URI: LISTED_NAME})
+    assert "stapel_auth.E036" in _check_ids()
+
+
+def test_listed_addresses_under_two_names_are_logged(oauth_server, settings, caplog):
+    _config_with(settings, {LISTED_URI: LISTED_NAME, OTHER_URI: OTHER_NAME})
+    with caplog.at_level("INFO", logger="stapel_auth.oauth_server.registration"):
+        assert _register({"redirect_uris": [LISTED_URI, OTHER_URI]}).status_code == 400
+    messages = [r.getMessage() for r in caplog.records if r.name == "stapel_auth.oauth_server.registration"]
+    assert len(messages) == 1
+    assert LISTED_URI in messages[0] and OTHER_URI in messages[0]
+
+
+def test_a_renamed_assistant_keeps_its_client(oauth_server, settings):
+    """The row belongs to the addresses: a new name for them must not cut
+    off the people who are connected."""
+    _config_with(settings, {LISTED_URI: LISTED_NAME})
+    before = _post_register([LISTED_URI]).json()
+    _config_with(settings, {LISTED_URI: OTHER_NAME})
+    after = _post_register([LISTED_URI]).json()
+    assert after["client_id"] == before["client_id"]
+    assert after["client_name"] == OTHER_NAME
+    assert _row_count() == 1
 
 
 # ------------------------------------------------------------ the Mistral replay

@@ -249,6 +249,16 @@ class StapelOAuth2Validator(OAuth2Validator):
     def validate_redirect_uri(self, client_id, redirect_uri, request, *args, **kwargs):
         if not redirect_scheme_allowed(redirect_uri):
             return False
+        client = request.client
+        if (
+            client.registration_source == client.RegistrationSource.DCR
+            and redirect_uri not in client.redirect_uris.split()
+        ):
+            # The toolkit compares the parsed scheme, host and port, so
+            # "https://ASSISTANT.example/cb" would pass for
+            # "https://assistant.example/cb". A listed address is served
+            # exactly as it is listed.
+            return False
         return super().validate_redirect_uri(client_id, redirect_uri, request, *args, **kwargs)
 
     def get_default_redirect_uri(self, client_id, request, *args, **kwargs):

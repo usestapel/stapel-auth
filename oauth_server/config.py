@@ -32,7 +32,8 @@ compares the effective ``oauth2_settings`` with this builder's output at boot.
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from collections import Counter
+from urllib.parse import parse_qsl, urlsplit
 
 #: Keys of ``STAPEL_AUTH["OAUTH_SERVER"]`` and their defaults.
 CONFIG_DEFAULTS: dict = {
@@ -726,6 +727,18 @@ def activity_problems(config: dict) -> list[str]:
 #: spaces, so a space inside an address would be unrecoverable).
 _REGISTRATION_ADDRESS = re.compile(r"[\x21-\x7e]+")
 
+#: Longest address that can be listed (characters): ``authorize/`` and the
+#: ``redirect_uri`` columns take no longer one (``views.URI_MAX_LENGTH``).
+_REGISTRATION_ADDRESS_LIMIT = 2048
+
+#: Addresses one name may carry. A client is a row per SET of addresses that
+#: is registered, so each further address doubles the rows strangers can have
+#: created: ten make at most 1,023, twenty would make 616,665.
+ADDRESSES_PER_NAME_LIMIT = 10
+
+#: What an authorization response adds to the query of the return address.
+_ANSWER_PARAMETERS = frozenset({"code", "state", "iss", "error", "error_description", "error_uri"})
+
 
 def _registration_address_problem(address: str) -> str | None:
     """Why *address* may not be a DCR_ALLOWED_REDIRECT_URIS key (E036).
@@ -735,13 +748,18 @@ def _registration_address_problem(address: str) -> str | None:
     ``https://<hostname>[:<port>]/`` and carries a non-empty path, where
     *hostname* passes :data:`_HOSTNAME`, the optional port is 1..65535,
     there is no userinfo and no fragment, and every code point is
-    printable ASCII without a space. Loopback, ``http`` and private
+    printable ASCII without a space, at most
+    :data:`_REGISTRATION_ADDRESS_LIMIT` of them. The path holds nothing a
+    browser would rewrite, and the query no parameter of the answer.
+    Loopback, ``http`` and private
     schemes are refused on purpose: whichever program listens there
     receives the code, so no name can be vouched for -- such clients use
     CIMD or a hand-made registration instead.
     """
     if not address or not _REGISTRATION_ADDRESS.fullmatch(address):
         return "address is not printable ASCII without spaces"
+    if len(address) > _REGISTRATION_ADDRESS_LIMIT:
+        return f"address is longer than {_REGISTRATION_ADDRESS_LIMIT} characters"
     try:
         parts = urlsplit(address)
         port = parts.port
@@ -773,6 +791,16 @@ def _registration_address_problem(address: str) -> str | None:
     expected += "/"
     if not address.startswith(expected):
         return "address as written must begin with https://<hostname>[:<port>]/"
+    # A browser turns "\\" into "/" and resolves "." and ".." segments (also
+    # written %2e) before it follows the redirect: the answer would arrive at
+    # another page than the listed one.
+    if "\\" in address or any(
+        segment.lower().replace("%2e", ".") in (".", "..") for segment in parts.path.split("/")
+    ):
+        return "address must not hold a backslash, or a '.' or '..' segment in its path"
+    taken = _ANSWER_PARAMETERS.intersection(key for key, _ in parse_qsl(parts.query, keep_blank_values=True))
+    if taken:
+        return f"query must not hold {min(taken)!r}, which the answer adds itself"
     return None
 
 
@@ -825,7 +853,8 @@ def listed_name_for_addresses(config: dict, addresses) -> str | None:
 def dcr_problems(config: dict) -> list[str]:
     """DCR_ALLOWED_REDIRECT_URIS entries that cannot be served (E036).
 
-    One message per key and per name that does not pass. A non-dict value,
+    One message per key and per name that does not pass, and per name that
+    carries more than :data:`ADDRESSES_PER_NAME_LIMIT` addresses. A non-dict value,
     or an entry whose key or value is not a string, is E023's business and
     is ignored here: this function must not crash on wrong-typed inputs.
     """
@@ -848,5 +877,11 @@ def dcr_problems(config: dict) -> list[str]:
             problems.append(
                 f"DCR_ALLOWED_REDIRECT_URIS entry {address!r} has an invalid name "
                 f"{name!r}: {reason}"
+            )
+    for name, count in Counter(name for name in entries.values() if isinstance(name, str)).items():
+        if count > ADDRESSES_PER_NAME_LIMIT:
+            problems.append(
+                f"DCR_ALLOWED_REDIRECT_URIS lists {count} addresses under the name {name!r}; at most "
+                f"{ADDRESSES_PER_NAME_LIMIT} may share one (every set of them that is registered is a client row)"
             )
     return problems

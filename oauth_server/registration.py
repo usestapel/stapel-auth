@@ -11,7 +11,7 @@ operator's name instead.
 The client_id is deterministic -- ``"dcr-"`` + the first 40 hex characters
 of sha256 over the sorted distinct addresses joined by ``"\\n"`` -- so a
 replayed request gives the same answer, and the number of rows is bounded
-by the list: n addresses under one name make at most 2**n - 1 sets.
+by the list: E036 allows ten addresses under one name, at most 1,023 sets.
 
 No management access token, no management URL: RFC 7592 is off, and
 django-oauth-toolkit's own DCR views stay disabled (``DCR_ENABLED=False``
@@ -180,6 +180,10 @@ def validate_metadata(metadata: dict, config: dict) -> tuple[list[str], str]:
     name = listed_name_for_addresses(config, distinct)
     if name is None:
         # Every address is listed but they carry two or more names.
+        log.info(
+            "oauth_server: registration refused for listed addresses under different names: %r",
+            [uri[:MAX_LOG_URI_CHARS] for uri in distinct],
+        )
         raise ClientRegistrationError(
             "invalid_redirect_uri",
             "All redirect_uris must belong to the same listed client.",

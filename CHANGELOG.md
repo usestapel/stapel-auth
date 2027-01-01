@@ -2,11 +2,11 @@
 
 ## [Unreleased]
 
-An assistant that publishes no client-metadata document and lets nobody type a
-client id (Mistral Le Chat, some others) could not connect at all: stock
-dynamic client registration stays off in this library. This release adds an
-operator-scoped registration route that accepts RFC 7591 requests, but only
-for exact return addresses the operator listed by name.
+An assistant that publishes no client-metadata document and registers itself
+instead (Mistral Le Chat, some others) could not connect without a client made
+by hand: stock dynamic client registration stays off in this library. This
+release adds an operator-scoped registration route that accepts RFC 7591
+requests, but only for exact return addresses the operator listed by name.
 
 ### Upgrade
 
@@ -45,8 +45,8 @@ Nothing is deleted or revoked; listing the addresses restores the row.
   listed addresses, identified by a deterministic `client_id` (`"dcr-"` +
   sha256 of the sorted addresses joined by `"\n"`, first 40 hex), so the
   same request returns the same row, and the number of rows is bounded by
-  the list: n addresses under one name make at most 2^n - 1 sets.
-  `client_type` public, `authorization_grant_type`
+  the list: ten addresses under one name, the most the boot check allows,
+  make at most 1,023 sets. `client_type` public, `authorization_grant_type`
   authorization-code, `registration_source` dcr, `name` the listed name; the
   default `client_secret` is kept so no caller can authenticate as this
   public client. The 201 body never carries a `client_secret`, a registration
@@ -62,17 +62,19 @@ Nothing is deleted or revoked; listing the addresses restores the row.
   revocation.
 - **Boot check `stapel_auth.E036`**: each `DCR_ALLOWED_REDIRECT_URIS` key
   must be an absolute `https` URL on a hostname with at least two labels
-  (no userinfo, no fragment, optional port 1..65535, a path required,
-  printable ASCII without spaces, lowercase scheme and hostname as written);
-  each name must be 1..`NAME_LIMIT` printable characters, not blank, not
-  reduced to nothing by `consent.display_name`. Reported by `posture_errors`,
-  so mounting also refuses.
+  (no userinfo, no fragment, optional port 1..65535, a path required and
+  without a backslash or a `.` / `..` segment, no parameter of the answer in
+  the query, printable ASCII without spaces, at most 2048 characters,
+  lowercase scheme and hostname as written); each name must be
+  1..`NAME_LIMIT` printable characters, not blank, not reduced to nothing by
+  `consent.display_name`, and may carry at most ten addresses. Reported by
+  `posture_errors`, so mounting also refuses.
 
 ### Changed
 
 - The consent page for a DCR row shows the operator's name from the setting
   (through `display_name`), not the row's stored `name` and not the name the
-  client sent. Renaming the entry changes the page at once.
+  client sent. A renamed entry shows its new name from the restart on.
   `VERIFIED_CLIENT_NAMES` is not consulted for DCR rows. The "claimed name"
   row in `identity_block` is omitted for DCR rows: the operator's name is
   the one signal, and nothing the client sent is stored.
@@ -90,7 +92,10 @@ Nothing is deleted or revoked; listing the addresses restores the row.
   the operator did not list, and cannot choose the name the consent page
   shows.
 - An exact-string address compare (no normalisation, no host match) prevents
-  a stranger from registering a different path on a vendor's host.
+  a stranger from registering a different path on a vendor's host. A
+  registered client's address is compared the same way at `authorize/`, where
+  django-oauth-toolkit alone would take another spelling of the scheme or the
+  host; other clients keep the toolkit's comparison.
 - The registration route is CSRF-exempt and accepts no cookie credentials:
   it does not touch the signed-in user's session.
 - `FIXED["DCR_ENABLED"] = False` stands: django-oauth-toolkit's own DCR
