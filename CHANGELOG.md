@@ -44,8 +44,9 @@ Nothing is deleted or revoked; listing the addresses restores the row.
   other member is ignored. One shared public `Application` row per set of
   listed addresses, identified by a deterministic `client_id` (`"dcr-"` +
   sha256 of the sorted addresses joined by `"\n"`, first 40 hex), so the
-  number of rows cannot grow past what the operator listed and the same
-  request returns the same row. `client_type` public, `authorization_grant_type`
+  same request returns the same row, and the number of rows is bounded by
+  the list: n addresses under one name make at most 2^n - 1 sets.
+  `client_type` public, `authorization_grant_type`
   authorization-code, `registration_source` dcr, `name` the listed name; the
   default `client_secret` is kept so no caller can authenticate as this
   public client. The 201 body never carries a `client_secret`, a registration
@@ -85,8 +86,9 @@ Nothing is deleted or revoked; listing the addresses restores the row.
 ### Security
 
 - The route is bounded by `DCR_ALLOWED_REDIRECT_URIS`, so open registration
-  is not possible: strangers cannot make `Application` rows grow and cannot
-  insert a row whose name the consent page would trust.
+  is not possible: a stranger cannot add an `Application` row for an address
+  the operator did not list, and cannot choose the name the consent page
+  shows.
 - An exact-string address compare (no normalisation, no host match) prevents
   a stranger from registering a different path on a vendor's host.
 - The registration route is CSRF-exempt and accepts no cookie credentials:

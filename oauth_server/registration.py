@@ -9,9 +9,9 @@ own ``client_name`` is ignored on purpose, the consent page shows the
 operator's name instead.
 
 The client_id is deterministic -- ``"dcr-"`` + the first 40 hex characters
-of sha256 over the sorted distinct addresses joined by ``"\\n"`` -- so the
-number of rows cannot grow past what the operator listed and a replayed
-request gives the same answer.
+of sha256 over the sorted distinct addresses joined by ``"\\n"`` -- so a
+replayed request gives the same answer, and the number of rows is bounded
+by the list: n addresses under one name make at most 2**n - 1 sets.
 
 No management access token, no management URL: RFC 7592 is off, and
 django-oauth-toolkit's own DCR views stay disabled (``DCR_ENABLED=False``
