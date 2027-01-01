@@ -1,6 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [0.59.0] - 2027-01-01
+
+Minor. No migration; one new setting, off by default, one new route, one new boot
+check. stapel-core `>=0.109.4`.
 
 An assistant that publishes no client-metadata document and registers itself
 instead (Mistral Le Chat, some others) could not connect without a client made
