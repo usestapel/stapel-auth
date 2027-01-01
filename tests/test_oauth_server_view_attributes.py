@@ -48,6 +48,11 @@ def _pairs():
         # No stock token-exchange view: it is a resource-server endpoint like
         # introspection and carries the same attributes.
         ("TokenExchangeView", dot.IntrospectTokenView, ours.TokenExchangeView),
+        # The registration view must carry the same view-function attributes
+        # as the stock DCR view (``login_required = False``, ``csrf_exempt``,
+        # ``never_cache``) so that behind Django's ``LoginRequiredMiddleware``
+        # it answers without a redirect to the login page.
+        ("ClientRegistrationView", dot.DynamicClientRegistrationView, ours.ClientRegistrationView),
     ]
 
 
@@ -62,7 +67,7 @@ def test_every_view_carries_its_stock_counterparts_attributes():
         expected = {**_attributes(stock), **EXPECTED_DIFFERENCES.get(name, {})}
         assert _attributes(ours) == expected, name
         seen += 1
-    assert seen == 6
+    assert seen == 7
 
 
 def test_the_table_sees_login_not_required_where_django_has_it():

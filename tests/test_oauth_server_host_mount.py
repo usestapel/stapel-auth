@@ -171,9 +171,9 @@ def _errors(result):
 CORE_E004 = "stapel_core.mounts.E004"
 CORE_I001 = "stapel_core.mounts.I001"
 
-#: The server's six routes, each named once by I001 per mount.
+#: The server's seven routes, each named once by I001 per mount.
 SERVER_ROUTES = ["authorize/", "token/", "revoke_token/", "introspect/", "token_exchange/",
-                 ".well-known/oauth-authorization-server"]
+                 "register_client/", ".well-known/oauth-authorization-server"]
 
 
 @pytest.mark.parametrize("shape", ON_SHAPES)

@@ -22,7 +22,8 @@ Two halves:
 - ``FIXED`` — security posture the builder always writes and a host cannot
   configure (PKCE S256 only, no implicit or password grant, RFC 9207 ``iss``,
   hashed token storage, refresh rotation with family revocation and no grace
-  window, no DCR, no OIDC, consent on every authorization).
+  window, no stock DCR (listed-address registration has its own route),
+  no OIDC, consent on every authorization).
 - ``CONFIG_DEFAULTS`` — the keys a host sets.
 
 django-oauth-toolkit ignores a misspelt key silently, so ``stapel_auth.E010``
@@ -31,7 +32,8 @@ compares the effective ``oauth2_settings`` with this builder's output at boot.
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from collections import Counter
+from urllib.parse import parse_qsl, urlsplit
 
 #: Keys of ``STAPEL_AUTH["OAUTH_SERVER"]`` and their defaults.
 CONFIG_DEFAULTS: dict = {
@@ -147,6 +149,14 @@ CONFIG_DEFAULTS: dict = {
     # Days an ended connection, and any activity row, is kept before the
     # sweep deletes it. Bounds RETENTION_DAYS_BOUNDS.
     "RETENTION_DAYS": 30,
+    # Exact redirect-address -> operator-vouched name mapping for the
+    # listed-address client registration (:mod:`.registration`). Empty
+    # (the default) turns the registration endpoint off: ``register_client/``
+    # answers 404 for every method and ``registration_endpoint`` is absent
+    # from the RFC 8414 document. Addresses are compared by exact string
+    # equality, never normalised; stock django-oauth-toolkit DCR stays off
+    # (``FIXED["DCR_ENABLED"] = False``) because it has no such list.
+    "DCR_ALLOWED_REDIRECT_URIS": {},
 }
 
 VALIDATOR_CLASS = "stapel_auth.oauth_server.validators.StapelOAuth2Validator"
@@ -206,7 +216,9 @@ FIXED: dict = {
     "COMPLIANT_BCP_RFC9700_REDIRECT_URI_MATCHING": True,
     "ALLOWED_REDIRECT_URI_SCHEMES": ["http", "https"],
     "ALLOW_LOCALHOST_LOOPBACK": True,
-    # Registration only through metadata documents from allowlisted hosts.
+    # Stock django-oauth-toolkit DCR is off; the operator-scoped
+    # listed-address registration (DCR_ALLOWED_REDIRECT_URIS) uses its own
+    # route (views.ClientRegistrationView), not DOT's DCR views.
     "DCR_ENABLED": False,
     "CIMD_METADATA_FETCHER": METADATA_FETCHER,
     "CIMD_REGISTRATION_PERMISSION_CLASSES": [CIMD_PERMISSION],
@@ -317,6 +329,7 @@ CONFIG_TYPES: dict = {
     "ACTIVITY_MAX_ROWS_PER_CONNECTION": ("an int (not a bool)", _is_int),
     "ACTIVITY_MAX_NEW_ROWS_PER_MINUTE": ("an int (not a bool)", _is_int),
     "RETENTION_DAYS": ("an int (not a bool)", _is_int),
+    "DCR_ALLOWED_REDIRECT_URIS": ("a dict of str to str", _is_str_mapping),
 }
 
 #: Keys holding a dotted path (or a callable) that must import (E015).
@@ -706,4 +719,169 @@ def activity_problems(config: dict) -> list[str]:
         for resource in bound:
             if resource not in resources:
                 problems.append(f"ACTIVITY_SERVICES[{name!r}] binds {resource!r}, which is not one of RESOURCES")
+    return problems
+
+
+#: A printable ASCII URL, at least one character, no space and no C0 control
+#: (the toolkit's ``redirect_uris`` column stores addresses separated by
+#: spaces, so a space inside an address would be unrecoverable).
+_REGISTRATION_ADDRESS = re.compile(r"[\x21-\x7e]+")
+
+#: Longest address that can be listed (characters): ``authorize/`` and the
+#: ``redirect_uri`` columns take no longer one (``views.URI_MAX_LENGTH``).
+_REGISTRATION_ADDRESS_LIMIT = 2048
+
+#: Addresses one name may carry. A client is a row per SET of addresses that
+#: is registered, so each further address doubles the rows strangers can have
+#: created: ten make at most 1,023, twenty would make 616,665.
+ADDRESSES_PER_NAME_LIMIT = 10
+
+#: What an authorization response adds to the query of the return address.
+_ANSWER_PARAMETERS = frozenset({"code", "state", "iss", "error", "error_description", "error_uri"})
+
+
+def _registration_address_problem(address: str) -> str | None:
+    """Why *address* may not be a DCR_ALLOWED_REDIRECT_URIS key (E036).
+
+    Required shape of the address AS WRITTEN (no normalisation of the
+    listed string happens at compare time): starts with
+    ``https://<hostname>[:<port>]/`` and carries a non-empty path, where
+    *hostname* passes :data:`_HOSTNAME`, the optional port is 1..65535,
+    there is no userinfo and no fragment, and every code point is
+    printable ASCII without a space, at most
+    :data:`_REGISTRATION_ADDRESS_LIMIT` of them. The path holds nothing a
+    browser would rewrite, and the query no parameter of the answer.
+    Loopback, ``http`` and private
+    schemes are refused on purpose: whichever program listens there
+    receives the code, so no name can be vouched for -- such clients use
+    CIMD or a hand-made registration instead.
+    """
+    if not address or not _REGISTRATION_ADDRESS.fullmatch(address):
+        return "address is not printable ASCII without spaces"
+    if len(address) > _REGISTRATION_ADDRESS_LIMIT:
+        return f"address is longer than {_REGISTRATION_ADDRESS_LIMIT} characters"
+    try:
+        parts = urlsplit(address)
+        port = parts.port
+    except ValueError:
+        return "invalid port"
+    if parts.scheme != "https":
+        return "scheme must be https (lowercase, as written)"
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return "address must not carry userinfo"
+    if parts.fragment or "#" in address:
+        return "address must not carry a fragment"
+    if port is not None and not (1 <= port <= 65535):
+        return "port must be in 1..65535"
+    hostname = parts.hostname or ""
+    if not _HOSTNAME.fullmatch(hostname):
+        return "host must be a lowercase LDH hostname with at least two labels"
+    # Path is REQUIRED: a bare host would let the operator read the
+    # setting as a host list (which it is not) and a query-only URL has
+    # nowhere for the authorize redirect to land.
+    if not parts.path or not parts.path.startswith("/"):
+        return "address must carry a path"
+    # The written form must begin exactly with the lowercased authority
+    # plus a slash: catches ``HTTPS://``, ``https://Vendor.example/cb``,
+    # ``https://vendor.example:/cb`` (colon with empty port), and
+    # ``https://vendor.example?x=1`` (path replaced with a query).
+    expected = f"https://{hostname}"
+    if port is not None:
+        expected += f":{port}"
+    expected += "/"
+    if not address.startswith(expected):
+        return "address as written must begin with https://<hostname>[:<port>]/"
+    # A browser turns "\\" into "/" and resolves "." and ".." segments (also
+    # written %2e) before it follows the redirect: the answer would arrive at
+    # another page than the listed one.
+    if "\\" in address or any(
+        segment.lower().replace("%2e", ".") in (".", "..") for segment in parts.path.split("/")
+    ):
+        return "address must not hold a backslash, or a '.' or '..' segment in its path"
+    taken = _ANSWER_PARAMETERS.intersection(key for key, _ in parse_qsl(parts.query, keep_blank_values=True))
+    if taken:
+        return f"query must not hold {min(taken)!r}, which the answer adds itself"
+    return None
+
+
+def _registration_name_problem(name) -> str | None:
+    """Why *name* may not be a DCR_ALLOWED_REDIRECT_URIS value (E036):
+    1..``NAME_LIMIT`` printable characters, not blank, not reduced to
+    nothing by :func:`consent.display_name`."""
+    # Local import on purpose: ``consent`` pulls in Django html utilities
+    # and ``models``; keeping that out of this module's import chain lets
+    # a host's settings module import the builder safely.
+    from .consent import NAME_LIMIT, display_name
+
+    if not isinstance(name, str):
+        return "name must be a string"
+    if not name or len(name) > NAME_LIMIT:
+        return f"name must be between 1 and {NAME_LIMIT} characters"
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in name):
+        return "name holds a control character"
+    if not name.strip():
+        return "name is blank"
+    if not display_name(name, limit=NAME_LIMIT):
+        return "name would render as nothing on the consent page"
+    return None
+
+
+def listed_name_for_addresses(config: dict, addresses) -> str | None:
+    """The one listed name shared by every address in *addresses*, or
+    ``None`` when at least one is unlisted or the set carries two or more
+    names. Used by the registration view, by the validator's admission
+    rule (suspension when an address leaves the list) and by the consent
+    page (the name shown for a DCR row).
+    """
+    resolved = resolve_config(config)
+    entries = resolved["DCR_ALLOWED_REDIRECT_URIS"]
+    if not isinstance(entries, dict) or not addresses:
+        return None
+    names: set[str] = set()
+    for address in addresses:
+        if not isinstance(address, str) or address not in entries:
+            return None
+        value = entries[address]
+        if not isinstance(value, str):
+            return None
+        names.add(value)
+    if len(names) != 1:
+        return None
+    return next(iter(names))
+
+
+def dcr_problems(config: dict) -> list[str]:
+    """DCR_ALLOWED_REDIRECT_URIS entries that cannot be served (E036).
+
+    One message per key and per name that does not pass, and per name that
+    carries more than :data:`ADDRESSES_PER_NAME_LIMIT` addresses. A non-dict value,
+    or an entry whose key or value is not a string, is E023's business and
+    is ignored here: this function must not crash on wrong-typed inputs.
+    """
+    resolved = resolve_config(config)
+    entries = resolved["DCR_ALLOWED_REDIRECT_URIS"]
+    if not isinstance(entries, dict):
+        return []
+    problems: list[str] = []
+    for address, name in entries.items():
+        if not isinstance(address, str) or not isinstance(name, str):
+            continue  # E023
+        reason = _registration_address_problem(address)
+        if reason:
+            problems.append(
+                f"DCR_ALLOWED_REDIRECT_URIS address {address!r} is not an https URL "
+                f"this server can use: {reason}"
+            )
+        reason = _registration_name_problem(name)
+        if reason:
+            problems.append(
+                f"DCR_ALLOWED_REDIRECT_URIS entry {address!r} has an invalid name "
+                f"{name!r}: {reason}"
+            )
+    for name, count in Counter(name for name in entries.values() if isinstance(name, str)).items():
+        if count > ADDRESSES_PER_NAME_LIMIT:
+            problems.append(
+                f"DCR_ALLOWED_REDIRECT_URIS lists {count} addresses under the name {name!r}; at most "
+                f"{ADDRESSES_PER_NAME_LIMIT} may share one (every set of them that is registered is a client row)"
+            )
     return problems

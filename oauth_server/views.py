@@ -82,8 +82,9 @@ from oauthlib.common import add_params_to_uri
 from stapel_auth.utils import dummy_password_hash
 
 from . import consent
+from . import registration
 from .checks import login_url_problem, mount_refusal
-from .config import SERVED_GRANT_TYPES, default_resource
+from .config import SERVED_GRANT_TYPES, default_resource, listed_name_for_addresses
 from . import connections
 from .validators import (
     begin_token_request,
@@ -640,10 +641,22 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         return consent.render_page(self.request, consent.ERROR_TEMPLATE, context, texts, status=status)
 
     def verified_name(self, application) -> str | None:
-        """The operator-vouched name of a registered client, or None (never
-        for a metadata-document client)."""
-        if application.registration_source == application.RegistrationSource.CIMD:
+        """The operator-vouched name of a registered client, or None
+        (never for a metadata-document client).
+
+        For a DCR row the name comes from ``DCR_ALLOWED_REDIRECT_URIS``
+        through the row's stored addresses, so renaming the setting
+        entry changes the consent page at once.
+        ``VERIFIED_CLIENT_NAMES`` is not consulted for DCR rows -- the
+        list of addresses is the one source of truth.
+        """
+        source = application.registration_source
+        if source == application.RegistrationSource.CIMD:
             return None
+        if source == application.RegistrationSource.DCR:
+            addresses = application.redirect_uris.split() if application.redirect_uris else []
+            name = listed_name_for_addresses(server_config(), addresses)
+            return consent.display_name(name or "") or None
         return consent.display_name(server_config()["VERIFIED_CLIENT_NAMES"].get(application.client_id, "")) or None
 
     def shown_identity(self, application, data) -> dict:
@@ -671,19 +684,25 @@ class AuthorizationView(ServedByPosture, DotAuthorizationView):
         texts = consent.texts_for(request)
         config = server_config()
         from_document = application.registration_source == application.RegistrationSource.CIMD
+        from_listed = application.registration_source == application.RegistrationSource.DCR
         client_host = consent.ascii_host(urlsplit(application.client_id).hostname or "") if from_document else None
         verified_name = self.verified_name(application)
         redirect_host, loopback = consent.redirect_target(data["redirect_uri"])
         resources = [label for _, label in consent.resource_labels(data["resources"], config)]
         scopes = consent.scope_descriptions(data["scopes"], texts, config)
         read_only = consent.grant_is_read_only(data["scopes"], config)
+        # Nothing the client sent is shown for a DCR row: the address is
+        # the verified signal, the name is the operator's, and the row's
+        # stored ``name`` (which equals the listed name at create time)
+        # is not asserted on the page.
+        claimed_name = "" if from_listed else consent.display_name(application.name)
         identity = consent.identity_block(
             texts,
             client_host=client_host,
             verified_name=verified_name,
             redirect_host=redirect_host,
             loopback=loopback,
-            claimed_name=consent.display_name(application.name),
+            claimed_name=claimed_name,
             redirect_elsewhere=bool(
                 client_host
                 and not loopback
@@ -976,6 +995,50 @@ class ResourceServerEndpoint(ServedByPosture, View):
         return _oauth_error("invalid_client", 401, **{"WWW-Authenticate": f'Basic realm="{self.realm}"'})
 
 
+def _registration_error(error: str, description: str, *, status: int = 400) -> JsonResponse:
+    """RFC 7591 error body with ``Cache-Control: no-store``."""
+    response = JsonResponse({"error": error, "error_description": description}, status=status)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+@method_decorator(login_not_required, name="dispatch")
+@method_decorator(never_cache, name="dispatch")
+class ClientRegistrationView(ServedByPosture, View):
+    """RFC 7591 client registration restricted to the operator-listed
+    return addresses (``OAUTH_SERVER["DCR_ALLOWED_REDIRECT_URIS"]``).
+
+    Off (404 for every method, decided in :meth:`serve` after the posture
+    refusal) while the setting is empty, like the token-exchange route.
+    POST only when on; every refusal writes ``Cache-Control: no-store``.
+    Never a ``client_secret`` in the answer (public client), never a
+    registration access token or management URL: RFC 7592 stays off.
+    """
+
+    http_method_names = ["post"]
+
+    def serve(self, request, *args, **kwargs):
+        if not server_config()["DCR_ALLOWED_REDIRECT_URIS"]:
+            # Same body shape the token-exchange route uses when off:
+            # ``{"error": "not_found"}``, no description.
+            return _oauth_error("not_found", 404)
+        return super().serve(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        config = server_config()
+        try:
+            metadata = registration.parse_metadata_body(request)
+            sorted_addresses, listed_name = registration.validate_metadata(metadata, config)
+            application = registration.client_row(sorted_addresses, listed_name)
+        except registration.ClientRegistrationError as exc:
+            return _registration_error(exc.error, exc.description, status=exc.status)
+        payload = registration.response_payload(application, sorted_addresses, listed_name)
+        response = JsonResponse(payload, status=201)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
 def _access_token(value):
     """The stored access token whose checksum matches *value*, with its user
     and application, or None (also for a value no database can compare)."""
@@ -1000,14 +1063,18 @@ def _host_policy_refusal(user, *, step: str) -> str | None:
 
 
 def _client_admitted(token, request) -> bool:
-    """Whether the client the token was issued to is still admitted: a
-    metadata-document client whose host left the allowlist, or with CIMD
-    off, is not (a suspension: nothing is revoked, re-allowing restores)."""
+    """Whether the client the token was issued to is still admitted.
+
+    Suspends a CIMD client whose host left the allowlist (or with CIMD
+    off) and a DCR client whose address left ``DCR_ALLOWED_REDIRECT_URIS``
+    (or is no longer in it under one name): a suspension, nothing is
+    revoked, re-listing restores.
+    """
     application = token.application
     if application is None:
         return False
     validator = oauth2_settings.OAUTH2_VALIDATOR_CLASS()
-    return validator.cimd_client_admitted(application, request)
+    return validator.client_admitted(application, request)
 
 
 # Secrets and tokens stay out of error reports.
@@ -1199,6 +1266,11 @@ class ServerMetadataView(ServedByPosture, DotServerMetadataView):
 
     Stock DOT advertises the token endpoint's client authentication methods
     for introspection too; introspection never accepts ``none``.
+
+    Adds ``registration_endpoint`` only while
+    ``OAUTH_SERVER["DCR_ALLOWED_REDIRECT_URIS"]`` is non-empty (the listed
+    route exists only then). Stock DOT would add it on ``DCR_ENABLED``,
+    which ``FIXED`` keeps ``False``, so it never gets in here by itself.
     """
 
     def get(self, request, *args, **kwargs):
@@ -1210,5 +1282,9 @@ class ServerMetadataView(ServedByPosture, DotServerMetadataView):
         methods = data.get("introspection_endpoint_auth_methods_supported")
         if methods is not None:
             data["introspection_endpoint_auth_methods_supported"] = [m for m in methods if m != "none"]
+        if server_config()["DCR_ALLOWED_REDIRECT_URIS"]:
+            registration_url = self._get_endpoint_url(request, "register-client")
+            if registration_url:
+                data["registration_endpoint"] = registration_url
         response.content = json.dumps(data).encode()
         return response

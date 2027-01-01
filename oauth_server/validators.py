@@ -73,7 +73,7 @@ from oauth2_provider.settings import oauth2_settings
 from oauthlib.oauth2.rfc6749 import errors
 
 from . import connections
-from .config import SERVED_GRANT_TYPES, default_resource, resolve_config
+from .config import SERVED_GRANT_TYPES, default_resource, listed_name_for_addresses, resolve_config
 from .models import Connection, RedeemedAuthorizationCode
 
 log = logging.getLogger(__name__)
@@ -249,6 +249,16 @@ class StapelOAuth2Validator(OAuth2Validator):
     def validate_redirect_uri(self, client_id, redirect_uri, request, *args, **kwargs):
         if not redirect_scheme_allowed(redirect_uri):
             return False
+        client = request.client
+        if (
+            client.registration_source == client.RegistrationSource.DCR
+            and redirect_uri not in client.redirect_uris.split()
+        ):
+            # The toolkit compares the parsed scheme, host and port, so
+            # "https://ASSISTANT.example/cb" would pass for
+            # "https://assistant.example/cb". A listed address is served
+            # exactly as it is listed.
+            return False
         return super().validate_redirect_uri(client_id, redirect_uri, request, *args, **kwargs)
 
     def get_default_redirect_uri(self, client_id, request, *args, **kwargs):
@@ -272,14 +282,55 @@ class StapelOAuth2Validator(OAuth2Validator):
             permission().has_permission(request, client.client_id) for permission in permissions
         )
 
+    def dcr_client_admitted(self, client, request) -> bool:
+        """A DCR-registered row (listed-address registration) is usable
+        only while every stored address is still a
+        ``DCR_ALLOWED_REDIRECT_URIS`` key and they all carry one name.
+        Other rows are not affected.
+
+        This also suspends DCR rows some host may have created earlier
+        with the stock toolkit (``DCR_ENABLED=True`` off the builder's
+        path): without the list, :func:`listed_name_for_addresses`
+        returns ``None`` and the row is refused.
+        """
+        if client.registration_source != client.RegistrationSource.DCR:
+            return True
+        addresses = client.redirect_uris.split() if client.redirect_uris else []
+        return bool(addresses) and listed_name_for_addresses(server_config(), addresses) is not None
+
+    def client_admitted(self, client, request) -> bool:
+        """Both source-specific admission rules over *client*.
+
+        The one entry point called by :meth:`_load_application` (authorize,
+        token and revocation) and by :func:`.views._client_admitted`
+        (introspection and token exchange). Sources other than CIMD and
+        DCR go through untouched; each rule narrows only its own source.
+        """
+        return self.cimd_client_admitted(client, request) and self.dcr_client_admitted(client, request)
+
     def _load_application(self, client_id, request):
         # Every client lookup (authorize, token, revoke) goes through here.
         if not storable_text(client_id):
             request.client = None
             return None
         client = super()._load_application(client_id, request)
-        if client is not None and not self.cimd_client_admitted(client, request):
-            log.info("oauth_server: CIMD client %r refused: CIMD off or host no longer allowed", client_id)
+        if client is not None and not self.client_admitted(client, request):
+            if client.registration_source == client.RegistrationSource.CIMD:
+                log.info(
+                    "oauth_server: CIMD client %r refused: CIMD off or host no longer allowed",
+                    client_id,
+                )
+            elif client.registration_source == client.RegistrationSource.DCR:
+                log.info(
+                    "oauth_server: DCR client %r refused: return address no longer listed "
+                    "in DCR_ALLOWED_REDIRECT_URIS",
+                    client_id,
+                )
+            else:
+                log.info(
+                    "oauth_server: client %r refused by source-specific admission",
+                    client_id,
+                )
             request.client = None
             return None
         return client
